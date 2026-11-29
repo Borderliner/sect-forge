@@ -54,7 +54,7 @@ impl Editor {
         let modes = row_ui().gap_1().children(
             [(Mode::Romance, "Romance"), (Mode::Historical, "Records")].map(|(mode, label)| {
                 control(format!("attributes-{label}"), self.attribute_mode == mode)
-                    .h(px(24.))
+                    .h(ui_length(24.))
                     .px_2()
                     .child(label)
                     .on_click(cx.listener(move |this, _, _, cx| {
@@ -88,7 +88,7 @@ impl Editor {
                 .child(
                     row_ui().gap_2().child(modes).child(
                         control("attribute-breakdown", details)
-                            .h(px(24.))
+                            .h(ui_length(24.))
                             .px_2()
                             .child(if details {
                                 "Hide breakdown"

@@ -58,7 +58,7 @@ pub(super) fn write_project(path: &Path, config: Config) -> Result<()> {
     write_json(path, &config.validated()?).with_context(|| format!("Save {}", path.display()))
 }
 
-fn write_json(path: &Path, value: &impl Serialize) -> Result<()> {
+pub(super) fn write_json(path: &Path, value: &impl Serialize) -> Result<()> {
     let directory = path.parent().context("Missing file directory")?;
     let data = serde_json::to_vec_pretty(value)?;
     let mut file = tempfile::NamedTempFile::new_in(directory)?;

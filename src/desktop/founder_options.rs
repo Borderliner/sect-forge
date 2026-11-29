@@ -1,3 +1,4 @@
+use super::ui_length;
 use super::{
     Attribute, Button, CINNABAR, CLASSES, Career, Catalog, CatalogView, Context, Div, Editor,
     Entity, GOLD, Gender, Input, InputEvent, InputState, LINE, PAPER, SharedString, Stateful,
@@ -149,20 +150,20 @@ impl Editor {
             .collect();
         let page = self.catalog_page(Catalog::Careers, entries.len());
         let grid = self.career_view == CatalogView::Grid;
-        let columns = if window.viewport_size().width >= px(1200.) {
+        let columns = if window.viewport_size().width < px(900. * self.text_size.factor()) {
+            1
+        } else if window.viewport_size().width >= px(1200. * self.text_size.factor()) {
             3
         } else {
             2
         };
-        col()
-            .flex_1()
-            .min_h_0()
+        self.catalog_column()
             .gap_2()
             .child(
                 row_ui()
                     .items_center()
                     .gap_2()
-                    .min_h(px(26.))
+                    .min_h(ui_length(26.))
                     .flex_wrap()
                     .child(caption("In-game background"))
                     .child(body(current.to_owned()).text_color(rgb(tone)))
@@ -222,11 +223,11 @@ impl Editor {
         let preview = col()
             .flex_1()
             .min_w_0()
-            .when(grid, |preview| preview.min_h(px(32.)))
+            .when(grid, |preview| preview.min_h(ui_length(32.)))
             .children(modifiers.into_iter().map(|effect| {
                 body(effect)
-                    .text_size(px(12.))
-                    .line_height(px(16.))
+                    .text_size(ui_length(12.))
+                    .line_height(ui_length(16.))
                     .truncate()
             }));
         let details_key = key.clone();
@@ -247,16 +248,16 @@ impl Editor {
                     .child(
                         col()
                             .min_w_0()
-                            .when(grid, |name| name.min_h(px(34.)))
+                            .when(grid, |name| name.min_h(ui_length(34.)))
                             .when(!grid, |name| name.w(relative(0.28)).flex_shrink_0())
                             .child(
                                 body(career.title.clone())
                                     .text_color(rgb(PAPER))
                                     .font_weight(gpui::FontWeight::SEMIBOLD)
-                                    .line_height(px(17.)),
+                                    .line_height(ui_length(17.)),
                             )
                             .when_some(historical_name, |name, donor| {
-                                name.child(caption(donor).line_height(px(17.)))
+                                name.child(caption(donor).line_height(ui_length(17.)))
                             }),
                     )
                     .when(!expanded, |entry| {
@@ -331,7 +332,7 @@ impl Editor {
                                     body(effect.clone())
                                         .flex_1()
                                         .min_w_0()
-                                        .text_size(px(12.))
+                                        .text_size(ui_length(12.))
                                         .text_color(rgb(PAPER)),
                                 )
                         }))

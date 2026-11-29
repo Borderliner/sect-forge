@@ -1,3 +1,4 @@
+use super::ui_length;
 use std::collections::BTreeMap;
 
 use gpui::{Context, Div, ObjectFit, div, prelude::*, px, rgb};
@@ -163,7 +164,7 @@ impl Editor {
             ))
             .child(
                 control("gear-equippable", filters.equippable_only)
-                    .h(px(28.))
+                    .h(ui_length(28.))
                     .child(if filters.equippable_only {
                         "✓ Can equip"
                     } else {
@@ -224,12 +225,12 @@ impl Editor {
                         control(format!("slot-{slot}"), self.slot == slot)
                             .flex_1()
                             .min_w(px(122.))
-                            .min_h(px(58.))
+                            .min_h(ui_length(58.))
                             .h_auto()
                             .px_2()
                             .py_2()
                             .gap_2()
-                            .when(compact, |tile| tile.min_h(px(40.)).py_1())
+                            .when(compact, |tile| tile.min_h(ui_length(40.)).py_1())
                             .justify_start()
                             .when_some(item, |tile, item| {
                                 tile.child(div().flex_shrink_0().size(px(30.)).child(picture(

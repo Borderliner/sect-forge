@@ -46,6 +46,8 @@ mod game_font;
 mod map_portraits;
 mod name_generator;
 mod relationship_editor;
+mod text_size;
+use text_size::{TextSize, ui_length};
 #[cfg(windows)]
 mod updater;
 mod warlord_picker;
@@ -203,6 +205,8 @@ impl NameField {
 }
 
 struct Editor {
+    text_size: TextSize,
+    text_size_save_failed: bool,
     config: Config,
     game_path: Option<PathBuf>,
     artwork: Artwork,
@@ -266,6 +270,7 @@ struct Editor {
 impl Editor {
     fn heading(&self, text: impl Into<SharedString>, size: f32) -> Div {
         let text = text.into();
+        let size = size * self.text_size.factor();
         let height = px(size * 1.16);
         let element = row_ui()
             .min_w_0()
@@ -305,6 +310,7 @@ impl Editor {
         artwork: Artwork,
         game_path: Option<PathBuf>,
         heading_font: Option<GameHeadingFont>,
+        text_size: TextSize,
     ) -> Self {
         let defaults = Config::default();
         let config = Config {
@@ -451,6 +457,8 @@ impl Editor {
             }
         }));
         let mut editor = Self {
+            text_size,
+            text_size_save_failed: false,
             config,
             game_path,
             artwork,
@@ -1420,7 +1428,7 @@ impl Editor {
         self.fields[field as usize].update(cx, |input, cx| input.set_value(value, window, cx));
     }
 
-    fn rail(&self, cx: &mut Context<Self>) -> Div {
+    fn rail(&self, cx: &mut Context<Self>) -> Stateful<Div> {
         let status = if self.loading {
             "Reading game data"
         } else if self.library.is_some() {
@@ -1430,7 +1438,9 @@ impl Editor {
         };
         let colour = if self.library.is_some() { JADE } else { GOLD };
         col()
-            .w(px(RAIL_WIDTH))
+            .id("sidebar")
+            .overflow_y_scroll()
+            .w(ui_length(RAIL_WIDTH))
             .flex_shrink_0()
             .h_full()
             .bg(rgb(RAIL))
@@ -1451,7 +1461,7 @@ impl Editor {
                     )
                     .child(
                         div()
-                            .text_size(px(11.))
+                            .text_size(ui_length(11.))
                             .text_color(rgb(MUTED))
                             .child("TOTAL WAR · THREE KINGDOMS"),
                     ),
@@ -1463,14 +1473,14 @@ impl Editor {
                     .children(Page::ALL.map(|(page, title, glyph)| {
                         let selected = page == self.page;
                         control(format!("nav-{title}"), selected)
-                            .h(px(43.))
+                            .h(ui_length(43.))
                             .w_full()
                             .justify_start()
                             .gap_3()
                             .px_3()
                             .child(
                                 div()
-                                    .w(px(16.))
+                                    .w(ui_length(16.))
                                     .text_color(rgb(if selected { GOLD } else { MUTED }))
                                     .child(glyph),
                             )
@@ -1492,7 +1502,7 @@ impl Editor {
                             .items_center()
                             .justify_between()
                             .gap_2()
-                            .text_size(px(12.))
+                            .text_size(ui_length(12.))
                             .text_color(rgb(colour))
                             .child(
                                 row_ui()
@@ -1503,6 +1513,7 @@ impl Editor {
                             )
                             .child(caption(concat!("v", env!("CARGO_PKG_VERSION")))),
                     )
+                    .child(self.text_size_control(cx))
                     .children(self.update_notice(cx))
                     .child(
                         control("game-folder", false)
@@ -1620,11 +1631,12 @@ impl Editor {
             .child(body(description))
     }
 
-    fn identity(&self, cx: &mut Context<Self>) -> AnyElement {
+    fn identity(&self, window: &Window, cx: &mut Context<Self>) -> AnyElement {
+        let stacked = window.viewport_size().width < px(920. * self.text_size.factor());
         col().gap_6()
             .child(self.header("Faction identity", "Choose your colours and the kind of campaign you want to play."))
-            .child(row_ui().gap_6().items_start()
-                .child(col().flex_1().min_w_0().gap_5()
+            .child(row_ui().gap_6().items_start().when(stacked, |row| row.flex_col())
+                .child(col().flex_1().min_w_0().gap_5().when(stacked, |col| col.w_full().flex_none())
                     .child(panel().gap_4().child(self.heading("Banner", 30.))
                         .child(self.name_field(NameField::Faction, cx))
                         .child(row_ui().gap_4().child(self.colour_field(0, "Primary colour")).child(self.colour_field(1, "Secondary colour")))
@@ -1645,7 +1657,7 @@ impl Editor {
                             control(format!("variant-{}", variant.label()), selected).flex_1().min_w_0().h_auto().px_3().py_3()
                                 .flex_col().items_start().gap_1()
                                 .child(self.heading(variant.label(), 26.))
-                                .child(div().text_size(px(12.)).font_weight(gpui::FontWeight::NORMAL).text_color(rgb(MUTED))
+                                .child(div().text_size(ui_length(12.)).font_weight(gpui::FontWeight::NORMAL).text_color(rgb(MUTED))
                                     .child(match variant {
                                         Variant::Sect => "Found chapters, raise donations, and back a patron.",
                                         Variant::Cult => "Take raid contracts and expand the Bandit Network.",
@@ -1661,7 +1673,7 @@ impl Editor {
                         .when(self.config.variant == Variant::Warlord, |panel| panel.child(self.warlord_picker(cx)))
                         .child(self.toggle("sect-mode", "Sect Mode", if self.config.variant == Variant::Warlord { "Limit territorial control to one commandery." } else { "Hold one commandery and research paid alternatives to imported building materials." }, self.config.sect_mode,
                             |this, _| this.config.sect_mode = !this.config.sect_mode, cx))))
-                .child(self.banner()))
+                .child(self.banner().when(stacked, |banner| banner.w_full())))
             .into_any_element()
     }
 
@@ -1748,7 +1760,7 @@ impl Editor {
                             .gap_1()
                             .child(
                                 div()
-                                    .text_size(px(11.))
+                                    .text_size(ui_length(11.))
                                     .text_color(rgb(0xe9d3a4))
                                     .font_weight(gpui::FontWeight::SEMIBOLD)
                                     .child("190 CE · CAMPAIGN PREVIEW"),
@@ -1769,7 +1781,7 @@ impl Editor {
                     .gap_1()
                     .child(
                         div()
-                            .text_size(px(14.))
+                            .text_size(ui_length(14.))
                             .child(format!("{} {}", self.config.surname, self.config.forename)),
                     )
                     .child(body(format!(
@@ -1811,7 +1823,7 @@ impl Editor {
                     .items_center()
                     .gap_2()
                     .flex_shrink_0()
-                    .text_size(px(12.))
+                    .text_size(ui_length(12.))
                     .text_color(rgb(if enabled { JADE } else { MUTED }))
                     .child(if enabled { "On" } else { "Off" })
                     .child(
@@ -1864,9 +1876,11 @@ impl Editor {
         ];
         let officer = self.officer_editor.as_ref();
         let catalog = self.in_character_catalog();
-        let mut view = col()
-            .gap_5()
-            .when(catalog, |v| v.size_full().min_h_0().gap_2());
+        let mut view = if catalog {
+            self.catalog_column().w_full().gap_2()
+        } else {
+            col().gap_5()
+        };
         if let Some(e) = officer {
             let o = &self.config.officers[e.index];
             view = view.child(
@@ -2031,12 +2045,12 @@ impl Editor {
         };
         let disabled = self.config.founder_age == limit;
         Button::new(id)
-            .w(px(36.))
+            .w(ui_length(36.))
             .disabled(disabled)
             .tooltip(tooltip)
             .child(
                 div()
-                    .text_size(px(20.))
+                    .text_size(ui_length(20.))
                     .line_height(relative(1.))
                     .text_color(rgb(if disabled { MUTED } else { PAPER }))
                     .child(sign),
@@ -2064,9 +2078,8 @@ impl Editor {
             .source
             .as_ref()
             .map_or("Vanilla game", |source| filename(&source.path));
-        let header = col()
-            .flex_1()
-            .min_h_0()
+        let header = self
+            .catalog_column()
             .gap_2()
             .child(
                 row_ui()
@@ -2164,8 +2177,8 @@ impl Editor {
                 let playable = item.can_export;
                 let gender = Gender::from_label(item.gender);
                 control(format!("portrait-{key}"), current)
-                    .w(px(138.))
-                    .h(px(160.))
+                    .w(ui_length(138.))
+                    .h(px(110. + 50. * self.text_size.factor()))
                     .p_0()
                     .flex_col()
                     .justify_start()
@@ -2192,10 +2205,16 @@ impl Editor {
                             .py_1()
                             .gap_0()
                             .items_start()
-                            .child(div().w_full().truncate().text_size(px(12.)).child(label))
                             .child(
                                 div()
-                                    .text_size(px(10.))
+                                    .w_full()
+                                    .truncate()
+                                    .text_size(ui_length(12.))
+                                    .child(label),
+                            )
+                            .child(
+                                div()
+                                    .text_size(ui_length(10.))
                                     .text_color(rgb(if current { GOLD } else { MUTED }))
                                     .child(if current {
                                         "Selected"
@@ -2453,7 +2472,9 @@ impl Editor {
             })
             .collect::<Vec<_>>();
         let page = self.catalog_page(Catalog::Traits, entries.len());
-        let columns = if window.viewport_size().width >= px(1200.) {
+        let columns = if window.viewport_size().width < px(900. * self.text_size.factor()) {
+            1
+        } else if window.viewport_size().width >= px(1200. * self.text_size.factor()) {
             3
         } else {
             2
@@ -2484,7 +2505,7 @@ impl Editor {
                     this.edited(cx);
                 }))
         });
-        col().flex_1().min_h_0().gap_2()
+        self.catalog_column().gap_2()
             .child(panel().p_2().gap_1()
                 .child(row_ui().justify_between().items_center().gap_3()
                     .child(self.heading("Starting traits", 20.))
@@ -2497,7 +2518,7 @@ impl Editor {
                     .chain(TRAIT_CATEGORIES.map(|(category, label, tone)| (Some(category), label, tone)))
                     .map(|(category, label, tone)| {
                         control(format!("trait-category-{label}"), self.trait_category == category)
-                            .h(px(30.)).gap_2()
+                            .h(ui_length(30.)).gap_2()
                             .when(category.is_some(), |filter| filter.child(dot(tone, 7.)))
                             .child(label)
                             .on_click(cx.listener(move |this, _, _, cx| {
@@ -2570,7 +2591,12 @@ impl Editor {
                         ObjectFit::Contain,
                     )))
                     .when(grid, |header| {
-                        header.child(div().text_color(rgb(GOLD)).text_size(px(16.)).child(marker))
+                        header.child(
+                            div()
+                                .text_color(rgb(GOLD))
+                                .text_size(ui_length(16.))
+                                .child(marker),
+                        )
                     }),
             )
             .child(
@@ -2601,7 +2627,7 @@ impl Editor {
                         col()
                             .gap_1()
                             .font_weight(gpui::FontWeight::NORMAL)
-                            .text_size(px(12.))
+                            .text_size(ui_length(12.))
                             .text_color(rgb(PAPER))
                             .children(item.effects.iter().map(|effect| {
                                 row_ui()
@@ -2620,7 +2646,7 @@ impl Editor {
                     div()
                         .flex_shrink_0()
                         .text_color(rgb(GOLD))
-                        .text_size(px(16.))
+                        .text_size(ui_length(16.))
                         .child(marker),
                 )
             })
@@ -2664,11 +2690,13 @@ impl Editor {
             .collect::<Vec<_>>();
         entries.sort_by_cached_key(|(_, item)| (!item.fits(element), item.title.to_lowercase()));
         let page = self.catalog_page(Catalog::Equipment, entries.len());
-        col()
-            .flex_1()
-            .min_h_0()
+        self.catalog_column()
             .gap_2()
-            .child(self.equipped_loadout(catalog, window.viewport_size().height < px(780.), cx))
+            .child(self.equipped_loadout(
+                catalog,
+                window.viewport_size().height < px(780. * self.text_size.factor()),
+                cx,
+            ))
             .child(
                 row_ui()
                     .gap_2()
@@ -2765,7 +2793,7 @@ impl Editor {
                                         div()
                                             .flex_shrink_0()
                                             .text_color(rgb(GOLD))
-                                            .text_size(px(16.))
+                                            .text_size(ui_length(16.))
                                             .child(if current { "✓" } else { "+" }),
                                     )
                                     .on_click(cx.listener(
@@ -2798,6 +2826,14 @@ impl Editor {
         self.workshop_scroll.set_offset(point(px(0.), px(0.)));
     }
 
+    fn catalog_column(&self) -> Div {
+        if self.text_size == TextSize::Standard {
+            col().flex_1().min_h_0()
+        } else {
+            col().flex_grow().flex_shrink_0()
+        }
+    }
+
     fn catalog_results(&self, catalog: Catalog, contents: Div) -> Div {
         let scroll = if catalog == Catalog::Workshop {
             &self.workshop_scroll
@@ -2808,11 +2844,16 @@ impl Editor {
             .relative()
             .flex_1()
             .min_h_0()
+            .when(self.text_size != TextSize::Standard, |results| {
+                results.min_h(ui_length(144.))
+            })
             .min_w_0()
             .overflow_hidden()
             .child(
                 div()
                     .id(catalog.label())
+                    .absolute()
+                    .inset_0()
                     .size_full()
                     .flex()
                     .flex_col()
@@ -2988,8 +3029,11 @@ impl Editor {
         let site = self.starting_site();
         let viewport = window.viewport_size();
         let fit_height = (f32::from(viewport.height) - 402.).clamp(290., 600.);
-        let available_width =
-            (f32::from(viewport.width) - RAIL_WIDTH - PAGE_PAD * 2. - 256.).max(400.);
+        let available_width = (f32::from(viewport.width)
+            - RAIL_WIDTH * self.text_size.factor()
+            - PAGE_PAD * 2.
+            - 256.)
+            .max(220.);
         let fit = available_width.min(fit_height * 892. / 702.5);
         let width = fit * self.zoom;
         let height = width * 702.5 / 892.;
@@ -3078,7 +3122,7 @@ impl Editor {
                             .border(self.map_px(1.))
                             .border_color(rgb(secondary))
                             .bg(rgb(primary))
-                            .text_size(self.map_px(14.))
+                            .text_size(ui_length(14. * self.zoom))
                             .child(match face {
                                 Some(face) => img(face.clone())
                                     .size_full()
@@ -3281,7 +3325,7 @@ impl Editor {
                                             key == self.config.start_region,
                                         )
                                         .w_full()
-                                        .h(px(48.))
+                                        .h(ui_length(48.))
                                         .flex_shrink_0()
                                         .justify_start()
                                         .gap_2()
@@ -3295,7 +3339,7 @@ impl Editor {
                                                 .child(site.name.clone())
                                                 .child(
                                                     div()
-                                                        .text_size(px(11.))
+                                                        .text_size(ui_length(11.))
                                                         .text_color(rgb(MUTED))
                                                         .child(site.owner_label()),
                                                 ),
@@ -3337,7 +3381,7 @@ impl Editor {
             .whitespace_nowrap()
             .bg(rgb(INK))
             .px(self.map_px(padding_at_fit))
-            .text_size(self.map_px(11.))
+            .text_size(ui_length(11. * self.zoom))
             .line_height(relative(1.35))
     }
 
@@ -3437,7 +3481,7 @@ impl Editor {
                         .child(self.expanded_toggle(cx))
                         .child(col().gap_2().child(caption("Output folder"))
                             .child(row_ui().gap_2().items_center()
-                                .child(div().flex_1().min_w_0().text_size(px(12.)).text_color(rgb(MUTED)).child(self.output.display().to_string()))
+                                .child(div().flex_1().min_w_0().text_size(ui_length(12.)).text_color(rgb(MUTED)).child(self.output.display().to_string()))
                                 .child(control("output-folder", false).flex_shrink_0().child("Change…")
                                     .on_click(cx.listener(|this, _, window, cx| this.pick_output_folder(window, cx))))))
                         .child(summary_line("Filename", self.config.filename()))
@@ -3548,7 +3592,7 @@ impl Editor {
                 div()
                     .flex_1()
                     .min_w_0()
-                    .text_size(px(12.))
+                    .text_size(ui_length(12.))
                     .text_color(rgb(if self.exported.is_some() { JADE } else { MUTED }))
                     .child(message),
             )
@@ -3558,7 +3602,7 @@ impl Editor {
                     false,
                     self.page != Page::Review || can_export,
                 )
-                .h(px(39.))
+                .h(ui_length(39.))
                 .flex_shrink_0()
                 .px_4()
                 .bg(rgb(if self.page != Page::Review || can_export {
@@ -3650,7 +3694,7 @@ fn equipment_stat_lines(item: &game::Equipment, mode: Option<game::EquipmentMode
                     .py(px(2.))
                     .rounded(px(4.))
                     .bg(rgb(INK))
-                    .text_size(px(12.))
+                    .text_size(ui_length(12.))
                     .text_color(rgb(tone))
                     .child(stat.clone())
             }))
@@ -3693,7 +3737,7 @@ impl Render for Editor {
         let _subscriptions = &self.subscriptions;
         self.scale_factor = window.scale_factor();
         let content = match self.page {
-            Page::Identity => self.identity(cx),
+            Page::Identity => self.identity(window, cx),
             Page::Founder => self.founder(window, cx),
             Page::Settlement => self.settlement(window, cx),
             Page::Review => self.review(cx),
@@ -3704,7 +3748,7 @@ impl Render for Editor {
             .bg(rgb(INK))
             .text_color(rgb(PAPER))
             .font_family("DM Sans")
-            .text_size(px(14.))
+            .text_size(ui_length(14.))
             .child(self.rail(cx))
             .child(
                 col()
@@ -3713,7 +3757,7 @@ impl Render for Editor {
                     .h_full()
                     .child(
                         row_ui()
-                            .h(px(54.))
+                            .h(ui_length(54.))
                             .flex_shrink_0()
                             .px(px(PAGE_PAD))
                             .items_center()
@@ -3741,13 +3785,20 @@ impl Render for Editor {
                             ),
                     )
                     .child(if self.in_character_catalog() {
+                        // The outer scroll is only needed when the enlarged filters and results
+                        // cannot fit together. Results keep their own scroll position.
                         col()
+                            .id("catalog-workspace")
                             .flex_1()
                             .min_h_0()
-                            .overflow_hidden()
-                            .px(px(PAGE_PAD))
-                            .py_3()
-                            .child(content)
+                            .overflow_y_scroll()
+                            .child(
+                                self.catalog_column()
+                                    .min_h_full()
+                                    .px(px(PAGE_PAD))
+                                    .py_3()
+                                    .child(content),
+                            )
                             .into_any_element()
                     } else {
                         col()
@@ -3772,7 +3823,16 @@ impl Render for Editor {
                                 self.founder_tab,
                                 FounderTab::Officers | FounderTab::Relationships
                             ),
-                        |workspace| workspace.child(self.attribute_preview(cx)),
+                        |workspace| {
+                            workspace.child(
+                                div()
+                                    .id("attribute-preview-scroll")
+                                    .flex_shrink_0()
+                                    .max_h(relative(0.30))
+                                    .overflow_y_scroll()
+                                    .child(self.attribute_preview(cx)),
+                            )
+                        },
                     )
                     .child(self.footer(cx)),
             )
@@ -3843,13 +3903,13 @@ fn panel() -> Div {
 fn body(text: impl Into<SharedString>) -> Div {
     div()
         .font_weight(gpui::FontWeight::NORMAL)
-        .text_size(px(13.))
+        .text_size(ui_length(13.))
         .text_color(rgb(MUTED))
         .child(text.into())
 }
 fn caption(text: impl Into<SharedString>) -> Div {
     div()
-        .text_size(px(11.))
+        .text_size(ui_length(11.))
         .font_weight(gpui::FontWeight::SEMIBOLD)
         .text_color(rgb(MUTED))
         .child(text.into())
@@ -3857,7 +3917,7 @@ fn caption(text: impl Into<SharedString>) -> Div {
 fn notice(text: impl Into<SharedString>, tone: u32) -> Div {
     panel()
         .p_3()
-        .text_size(px(13.))
+        .text_size(ui_length(13.))
         .text_color(rgb(tone))
         .child(text.into())
 }
@@ -3882,8 +3942,19 @@ fn summary_line(label: &'static str, value: String) -> Div {
         .border_color(rgb(LINE))
         .items_start()
         .gap_4()
-        .child(div().w(px(91.)).flex_shrink_0().child(caption(label)))
-        .child(div().flex_1().min_w_0().text_size(px(13.)).child(value))
+        .child(
+            div()
+                .w(ui_length(91.))
+                .flex_shrink_0()
+                .child(caption(label)),
+        )
+        .child(
+            div()
+                .flex_1()
+                .min_w_0()
+                .text_size(ui_length(13.))
+                .child(value),
+        )
 }
 fn control(id: impl Into<SharedString>, selected: bool) -> Stateful<Div> {
     control_style(id, selected, false)
@@ -3896,7 +3967,7 @@ fn control_style(id: impl Into<SharedString>, selected: bool, primary: bool) -> 
         .flex()
         .items_center()
         .justify_center()
-        .h(px(35.))
+        .h(ui_length(35.))
         .px_3()
         .rounded(px(5.))
         .border_1()
@@ -3904,7 +3975,7 @@ fn control_style(id: impl Into<SharedString>, selected: bool, primary: bool) -> 
         .bg(rgb(if selected { 0x343122 } else { CARD }))
         .text_color(rgb(if selected { GOLD } else { PAPER }))
         .font_weight(gpui::FontWeight::SEMIBOLD)
-        .text_size(px(13.))
+        .text_size(ui_length(13.))
         .cursor_pointer()
         .hover(move |style| {
             if primary {
@@ -3945,6 +4016,8 @@ pub fn run(game_path: Option<PathBuf>) -> Result<()> {
             }
             Theme::change(ThemeMode::Dark, None, cx);
             let theme = Theme::global_mut(cx);
+            let text_size = TextSize::load(&crate::config::app_dir());
+            text_size.apply(theme);
             theme.font_family = "DM Sans".into();
             theme.background = Hsla::from(rgb(INK));
             theme.foreground = Hsla::from(rgb(PAPER));
@@ -3965,7 +4038,8 @@ pub fn run(game_path: Option<PathBuf>) -> Result<()> {
                 ..Default::default()
             };
             match cx.open_window(options, move |window, cx| {
-                let editor = cx.new(|cx| Editor::new(window, cx, artwork, game_path, heading_font));
+                let editor = cx
+                    .new(|cx| Editor::new(window, cx, artwork, game_path, heading_font, text_size));
                 cx.new(|cx| Root::new(editor, window, cx))
             }) {
                 Ok(_) => cx.activate(true),
