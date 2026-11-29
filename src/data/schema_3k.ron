@@ -21997,6 +21997,39 @@
                 localised_key_order: [],
             ),
         ],
+        "variants_tables": [
+            (
+                version: 6,
+                fields: [
+                    (name: "variant_name", field_type: StringU8, is_key: true, is_filename: false, description: "", ca_order: 0, is_bitwise: 0, enum_values: {}),
+                    (name: "tech_folder", field_type: OptionalStringU8, is_key: false, is_filename: true, description: "", ca_order: 1, is_bitwise: 0, enum_values: {}),
+                    (name: "variant_filename", field_type: OptionalStringU8, is_key: false, is_filename: true, description: "", ca_order: 2, is_bitwise: 0, enum_values: {}),
+                    (name: "low_poly_filename", field_type: OptionalStringU8, is_key: false, is_filename: false, description: "", ca_order: 5, is_bitwise: 0, enum_values: {}),
+                    (name: "mount_scale", field_type: F32, is_key: false, is_filename: false, description: "", ca_order: 6, is_bitwise: 0, enum_values: {}),
+                    (name: "scale", field_type: F32, is_key: false, is_filename: false, description: "", ca_order: 3, is_bitwise: 0, enum_values: {}),
+                    (name: "scale_variation", field_type: F32, is_key: false, is_filename: false, description: "", ca_order: 4, is_bitwise: 0, enum_values: {}),
+                    (name: "audio_armour", field_type: OptionalStringU8, is_key: false, is_filename: false, description: "", ca_order: 7, is_bitwise: 0, enum_values: {}),
+                    (name: "audio_melee_weapon", field_type: OptionalStringU8, is_key: false, is_filename: false, description: "", ca_order: 8, is_bitwise: 0, enum_values: {}),
+                    (name: "audio_shield", field_type: OptionalStringU8, is_key: false, is_filename: false, description: "", ca_order: 9, is_bitwise: 0, enum_values: {}),
+                ],
+                localised_fields: [],
+                localised_key_order: [],
+            ),
+            (
+                version: 5,
+                fields: [
+                    (name: "variant_name", field_type: StringU8, is_key: true, is_filename: false, description: "", ca_order: -1, is_bitwise: 0, enum_values: {}),
+                    (name: "tech_folder", field_type: OptionalStringU8, is_key: false, is_filename: true, description: "", ca_order: -1, is_bitwise: 0, enum_values: {}),
+                    (name: "variant_filename", field_type: OptionalStringU8, is_key: false, is_filename: true, description: "", ca_order: -1, is_bitwise: 0, enum_values: {}),
+                    (name: "low_poly_filename", field_type: OptionalStringU8, is_key: false, is_filename: false, description: "", ca_order: -1, is_bitwise: 0, enum_values: {}),
+                    (name: "mount_scale", field_type: F32, is_key: false, is_filename: false, description: "", ca_order: -1, is_bitwise: 0, enum_values: {}),
+                    (name: "scale", field_type: F32, is_key: false, is_filename: false, description: "", ca_order: -1, is_bitwise: 0, enum_values: {}),
+                    (name: "scale_variation", field_type: F32, is_key: false, is_filename: false, description: "", ca_order: -1, is_bitwise: 0, enum_values: {}),
+                ],
+                localised_fields: [],
+                localised_key_order: [],
+            ),
+        ],
         "ceos_to_equipment_variants_tables": [
             (
                 version: 8,

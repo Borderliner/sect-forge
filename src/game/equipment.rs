@@ -18,11 +18,15 @@ use super::{
     field,
 };
 
+mod armour;
+use armour::{ArmourAppearance, ArmourModels};
+
 pub type EquipmentCatalog = BTreeMap<String, Equipment>;
 
 pub struct Equipment {
     pub slot: &'static str,
     pub weapon_type: Option<WeaponType>,
+    armour_appearance: ArmourAppearance,
     pub title: String,
     pub description: String,
     pub icon: String,
@@ -101,6 +105,10 @@ impl EquipmentModes {
 }
 
 impl Equipment {
+    pub fn armour_model_note(&self, mode: Option<EquipmentMode>) -> Option<String> {
+        self.armour_appearance.note(&self.modes, mode)
+    }
+
     pub fn supports_class(&self, element: &str) -> bool {
         self.classes.is_empty() || self.classes.split_ascii_whitespace().any(|c| c == element)
     }
@@ -126,6 +134,7 @@ impl CampaignCeos<'_> {
     pub(crate) fn equipment(&self) -> Result<EquipmentCatalog> {
         let Self { doc, loc, packs } = self;
         let sources = Sources::new(packs[0], packs[1..].iter().copied());
+        let mut armour_models = ArmourModels::new(&sources, packs)?;
         let effects = ceo_effects(doc, loc, |_| true);
         let mut variants = BTreeMap::<String, BTreeMap<String, Row>>::new();
         for row in sources.effective("ceos_to_equipment_variants", &["ceos_key", "game_mode"])? {
@@ -214,6 +223,11 @@ impl CampaignCeos<'_> {
             };
             let modes = variants.get(key);
             let variant = |mode| modes.and_then(|modes| modes.get(mode).or_else(|| modes.get("")));
+            let armour_appearance = if slot == "armour" && text(18) == "unique" {
+                armour_models.appearance(variant("romance"), variant("historical"))
+            } else {
+                ArmourAppearance::default()
+            };
             let battle = variant("romance").map_or_else(Vec::new, |row| battle_stats(row, &tables));
             let records =
                 variant("historical").map_or_else(Vec::new, |row| battle_stats(row, &tables));
@@ -325,6 +339,7 @@ impl CampaignCeos<'_> {
                     world_limit: world_limits.get(key).copied(),
                     slot,
                     weapon_type,
+                    armour_appearance,
                     title,
                     description,
                     icon,

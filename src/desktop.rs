@@ -2845,6 +2845,12 @@ impl Editor {
                                                     )
                                                 }),
                                         )
+                                        .when_some(
+                                            item.armour_model_note(self.equipment_filters.mode),
+                                            |entry, note| {
+                                                entry.child(body(note).text_color(rgb(JADE)))
+                                            },
+                                        )
                                         .child(equipment_stat_lines(
                                             item,
                                             self.equipment_filters.mode,

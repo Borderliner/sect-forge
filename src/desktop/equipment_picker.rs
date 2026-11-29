@@ -256,6 +256,10 @@ impl Editor {
                             line.child(caption(*rarity).text_color(rgb(*tone)))
                         },
                     )
+                    .when_some(
+                        item.and_then(|i| i.armour_model_note(None)),
+                        |line, note| line.child(body(note).text_color(rgb(JADE))),
+                    )
                     .when(item.is_none() && key.is_some(), |line| {
                         line.child(caption("Unavailable in this catalog"))
                     })
