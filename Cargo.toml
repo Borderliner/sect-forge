@@ -1,6 +1,6 @@
 [package]
 name = "sect-forge"
-version = "0.20.1"
+version = "0.20.2"
 edition = "2024"
 default-run = "sect-forge"
 
@@ -15,7 +15,7 @@ path = "src/main.rs"
 
 [features]
 default = ["desktop"]
-desktop = ["dep:async-channel", "dep:fastrand", "dep:gpui", "dep:gpui-component", "dep:image"]
+desktop = ["dep:async-channel", "dep:fastrand", "dep:gpui", "dep:gpui-component", "dep:image", "dep:raw-window-handle", "dep:rfd"]
 
 [dependencies]
 anyhow = "1"
@@ -29,7 +29,9 @@ image = { version = "0.25", default-features = false, optional = true }
 indexmap = "2"
 liblzma-sys = { version = "=0.4.9", features = ["static"] }
 png = "0.18"
+raw-window-handle = { version = "0.6", optional = true }
 regex = "1"
+rfd = { version = "0.15.4", optional = true }
 ron = "0.8"
 rpfm_lib = { version = "=5.3.3", default-features = false }
 serde = { version = "1", features = ["derive"] }

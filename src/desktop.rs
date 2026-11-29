@@ -1,7 +1,6 @@
 use std::{
     borrow::Cow,
     collections::HashMap,
-    fs,
     path::{Path, PathBuf},
     sync::{
         Arc, RwLock,
@@ -39,6 +38,7 @@ use crate::{
 };
 
 mod catalog;
+mod folders;
 mod founder_options;
 mod game_font;
 mod name_generator;
@@ -47,6 +47,7 @@ mod relationship_editor;
 mod updater;
 mod warlord_picker;
 use catalog::{Catalog, CatalogPage, CatalogView, RARITIES, TRAIT_CATEGORIES};
+use folders::Folder;
 use game_font::GameHeadingFont;
 use name_generator::Gender;
 
@@ -198,6 +199,7 @@ struct Editor {
     loading: bool,
     error: Option<String>,
     output: PathBuf,
+    project_folder: Option<PathBuf>,
     exported: Option<PathBuf>,
     exporting: bool,
     export_status: Option<String>,
@@ -438,7 +440,8 @@ impl Editor {
             source_error: None,
             loading: false,
             error: None,
-            output: output_dir(),
+            output: Folder::Export.load().unwrap_or_else(output_dir),
+            project_folder: Folder::Project.load(),
             exported: None,
             exporting: false,
             export_status: None,
@@ -624,30 +627,21 @@ impl Editor {
         cx.notify();
     }
 
-    fn pick_folder(&mut self, destination: bool, cx: &mut Context<Self>) {
-        let title = if destination {
-            "Choose the export folder"
-        } else {
-            "Choose the Three Kingdoms installation"
-        };
-        let choice = choose_path(cx, title, true);
+    fn pick_game_folder(&mut self, cx: &mut Context<Self>) {
+        let choice = choose_path(cx, "Choose the Three Kingdoms installation", true);
         cx.spawn(async move |entity, cx| {
             let result = choice.await;
             entity
                 .update(cx, |editor, cx| {
                     match result {
                         Ok(Some(path)) => {
-                            if destination {
-                                editor.output = path;
-                            } else {
-                                if editor.game_path.as_ref() != Some(&path)
-                                    || editor.heading_font.is_none()
-                                {
-                                    editor.heading_font = GameHeadingFont::load(&path);
-                                }
-                                editor.game_path = Some(path);
-                                editor.load_game(cx);
+                            if editor.game_path.as_ref() != Some(&path)
+                                || editor.heading_font.is_none()
+                            {
+                                editor.heading_font = GameHeadingFont::load(&path);
                             }
+                            editor.game_path = Some(path);
+                            editor.load_game(cx);
                         }
                         Ok(None) => {}
                         Err(error) => editor.export_status = Some(format!("{error:#}")),
@@ -709,13 +703,20 @@ impl Editor {
     }
 
     fn open_project(&mut self, window: &mut Window, cx: &mut Context<Self>) {
-        let choice = choose_path(cx, "Open a Sect Forge project", false);
+        let choice = folders::dialog(
+            window,
+            "Open a Sect Forge project",
+            self.project_folder.as_deref(),
+        )
+        .add_filter("Sect Forge project", &["json"])
+        .pick_file();
         let executor = cx.background_executor().clone();
         cx.spawn_in(window, async move |entity, cx| {
-            let result: Result<Option<Config>> = async {
-                let Some(path) = choice.await? else {
+            let result: Result<Option<(Config, PathBuf)>> = async {
+                let Some(file) = choice.await else {
                     return Ok(None);
                 };
+                let path = file.path().to_owned();
                 anyhow::ensure!(
                     path.extension()
                         .is_some_and(|ext| ext.eq_ignore_ascii_case("json")),
@@ -723,9 +724,8 @@ impl Editor {
                 );
                 executor
                     .spawn(async move {
-                        let config: Config = serde_json::from_slice(&fs::read(&path)?)
-                            .with_context(|| format!("Read {}", path.display()))?;
-                        Ok(Some(config.validated()?))
+                        let config = folders::read_project(&path)?;
+                        Ok(Some((config, path)))
                     })
                     .await
             }
@@ -733,7 +733,7 @@ impl Editor {
             entity
                 .update_in(cx, |editor, window, cx| {
                     match result {
-                        Ok(Some(config)) => {
+                        Ok(Some((config, path))) => {
                             for (input, value) in editor.fields.iter().zip([
                                 &config.sect_name,
                                 &config.surname,
@@ -773,6 +773,7 @@ impl Editor {
                             editor.restore_portrait_source(cx);
                             editor.exported = None;
                             editor.export_status = None;
+                            editor.remember_project_folder(&path);
                         }
                         Ok(None) => {}
                         Err(error) => editor.export_status = Some(format!("{error:#}")),
@@ -784,28 +785,59 @@ impl Editor {
         .detach();
     }
 
-    fn save_project(&self, cx: &mut Context<Self>) {
+    fn pick_output_folder(&self, window: &Window, cx: &mut Context<Self>) {
+        let choice =
+            folders::dialog(window, "Choose the export folder", Some(&self.output)).pick_folder();
+        cx.spawn(async move |entity, cx| {
+            if let Some(folder) = choice.await {
+                entity
+                    .update(cx, |editor, cx| {
+                        editor.output = folder.path().to_owned();
+                        if let Err(error) = Folder::Export.remember(&editor.output) {
+                            editor.export_status =
+                                Some(format!("Could not remember the export folder: {error:#}"));
+                        }
+                        cx.notify();
+                    })
+                    .ok();
+            }
+        })
+        .detach();
+    }
+
+    fn remember_project_folder(&mut self, file: &Path) {
+        if let Some(folder) = file.parent() {
+            self.project_folder = Some(folder.to_owned());
+            if let Err(error) = Folder::Project.remember(folder) {
+                self.export_status =
+                    Some(format!("Could not remember the project folder: {error:#}"));
+            }
+        }
+    }
+
+    fn save_project(&self, window: &Window, cx: &mut Context<Self>) {
         let config = self.config.clone();
-        let directory = if self.output.is_dir() {
-            self.output.clone()
-        } else {
-            std::env::current_dir().unwrap_or_else(|_| std::env::temp_dir())
-        };
-        let choice = cx.prompt_for_new_path(&directory, Some(&format!("{}.json", config.key())));
+        let choice = folders::dialog(
+            window,
+            "Save Sect Forge project",
+            self.project_folder.as_deref(),
+        )
+        .add_filter("Sect Forge project", &["json"])
+        .set_file_name(format!("{}.json", config.key()))
+        .save_file();
         let executor = cx.background_executor().clone();
         cx.spawn(async move |entity, cx| {
             let result: Result<Option<PathBuf>> = async {
-                let Some(mut path) = choice.await?? else {
+                let Some(file) = choice.await else {
                     return Ok(None);
                 };
+                let mut path = file.path().to_owned();
                 if path.extension().is_none() {
                     path.set_extension("json");
                 }
                 executor
                     .spawn(async move {
-                        let data = serde_json::to_vec_pretty(&config.validated()?)?;
-                        fs::write(&path, data)
-                            .with_context(|| format!("Save {}", path.display()))?;
+                        folders::write_project(&path, config)?;
                         Ok(Some(path))
                     })
                     .await
@@ -815,7 +847,8 @@ impl Editor {
                 .update(cx, |editor, cx| {
                     match result {
                         Ok(Some(path)) => {
-                            editor.export_status = Some(format!("Saved {}", filename(&path)))
+                            editor.export_status = Some(format!("Saved {}", filename(&path)));
+                            editor.remember_project_folder(&path);
                         }
                         Ok(None) => {}
                         Err(error) => editor.export_status = Some(format!("{error:#}")),
@@ -1384,7 +1417,7 @@ impl Editor {
                         control("game-folder", false)
                             .justify_start()
                             .child("Game folder…")
-                            .on_click(cx.listener(|this, _, _, cx| this.pick_folder(false, cx))),
+                            .on_click(cx.listener(|this, _, _, cx| this.pick_game_folder(cx))),
                     ),
             )
     }
@@ -3126,7 +3159,7 @@ impl Editor {
                             .child(row_ui().gap_2().items_center()
                                 .child(div().flex_1().min_w_0().text_size(px(12.)).text_color(rgb(MUTED)).child(self.output.display().to_string()))
                                 .child(control("output-folder", false).flex_shrink_0().child("Change…")
-                                    .on_click(cx.listener(|this, _, _, cx| this.pick_folder(true, cx))))))
+                                    .on_click(cx.listener(|this, _, window, cx| this.pick_output_folder(window, cx))))))
                         .child(summary_line("Filename", self.config.filename()))
                         .children(portrait_packs.into_iter().map(|name| summary_line("Portrait dependency", name.to_owned())))
                         .when(self.config.trom_compat, |element| element.child(body("Enable the exported pack above both TROM parts in your mod manager.")))
@@ -3160,7 +3193,7 @@ impl Editor {
                 element.child(
                     control("connect", false)
                         .child("Choose game folder…")
-                        .on_click(cx.listener(|this, _, _, cx| this.pick_folder(false, cx))),
+                        .on_click(cx.listener(|this, _, _, cx| this.pick_game_folder(cx))),
                 )
             })
             .into_any_element()
@@ -3372,9 +3405,9 @@ impl Render for Editor {
                                     .child(
                                         control("save-project", false)
                                             .child("Save project…")
-                                            .on_click(
-                                                cx.listener(|this, _, _, cx| this.save_project(cx)),
-                                            ),
+                                            .on_click(cx.listener(|this, _, window, cx| {
+                                                this.save_project(window, cx)
+                                            })),
                                     ),
                             ),
                     )

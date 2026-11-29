@@ -36,6 +36,8 @@
 3. **Pick a settlement.** Choose a marker on the 190 CE map or search by name, owner, or settlement type. The map shows each available start alongside the vanilla warlords.
 4. **Export the pack.** Open **Review & export**, check the filename and campaign rules, and click **Export mod pack**. The default folder is `%LOCALAPPDATA%\SectForge\mods`. Enable the exported pack in your mod manager and start a fresh 190 CE campaign. **Save project…** stores your editable choices as JSON.
 
+Sect Forge remembers the last folder where you opened or saved a project, separately from the pack export folder. Both can be mapped drives or Windows network shares.
+
 | Editor | What you can customize |
 | --- | --- |
 | **Identity** | Choose both faction colours from clickable swatches or enter their hex codes. |

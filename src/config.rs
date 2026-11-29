@@ -606,9 +606,13 @@ pub(crate) static LEGACY_EQUIPMENT: LazyLock<BTreeMap<String, LegacyEquipment>> 
         items
     });
 
-pub fn output_dir() -> PathBuf {
-    let base = std::env::var_os("LOCALAPPDATA")
+pub(crate) fn app_dir() -> PathBuf {
+    std::env::var_os("LOCALAPPDATA")
         .map(PathBuf::from)
-        .unwrap_or_else(std::env::temp_dir);
-    base.join("SectForge").join("mods")
+        .unwrap_or_else(std::env::temp_dir)
+        .join("SectForge")
+}
+
+pub fn output_dir() -> PathBuf {
+    app_dir().join("mods")
 }
