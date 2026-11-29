@@ -235,6 +235,8 @@ struct Editor {
     results_page: usize,
     workshop_page: usize,
     workspace_scroll: ScrollHandle,
+    results_scroll: ScrollHandle,
+    workshop_scroll: ScrollHandle,
     scale_factor: f32,
     zoom: f32,
     map_scroll: ScrollHandle,
@@ -433,13 +435,13 @@ impl Editor {
         ));
         subscriptions.push(cx.subscribe(&search, |editor, _, event, cx| {
             if matches!(event, InputEvent::Change) {
-                editor.results_page = 0;
+                editor.set_results_page(0);
                 cx.notify();
             }
         }));
         subscriptions.push(cx.subscribe(&pack_search, |editor, _, event, cx| {
             if matches!(event, InputEvent::Change) {
-                editor.workshop_page = 0;
+                editor.set_workshop_page(0);
                 cx.notify();
             }
         }));
@@ -479,6 +481,8 @@ impl Editor {
             results_page: 0,
             workshop_page: 0,
             workspace_scroll: ScrollHandle::new(),
+            results_scroll: ScrollHandle::new(),
+            workshop_scroll: ScrollHandle::new(),
             scale_factor: window.scale_factor(),
             zoom: 1.,
             map_scroll: ScrollHandle::new(),
@@ -628,7 +632,7 @@ impl Editor {
                                 editor.select_source(Some(source.clone()));
                             }
                             editor.browse_source(Some(source));
-                            editor.results_page = 0;
+                            editor.set_results_page(0);
                             editor.show_workshop = false;
                             editor.inspecting = None;
                             editor.motion += 1;
@@ -711,7 +715,7 @@ impl Editor {
     }
 
     fn clear_search(&mut self, window: &mut Window, cx: &mut Context<Self>) {
-        self.results_page = 0;
+        self.set_results_page(0);
         self.inspecting = None;
         self.workspace_scroll.set_offset(point(px(0.), px(0.)));
         self.search
@@ -1788,6 +1792,18 @@ impl Editor {
         cx.notify();
     }
 
+    fn in_character_catalog(&self) -> bool {
+        self.page == Page::Founder
+            && matches!(
+                self.founder_tab,
+                FounderTab::Career
+                    | FounderTab::Portrait
+                    | FounderTab::Traits
+                    | FounderTab::Loadout
+                    | FounderTab::Relationships
+            )
+    }
+
     fn founder(&self, window: &Window, cx: &mut Context<Self>) -> AnyElement {
         let tabs = [
             (FounderTab::Identity, "Personal details"),
@@ -1799,7 +1815,10 @@ impl Editor {
             (FounderTab::Relationships, "Relationships"),
         ];
         let officer = self.officer_editor.as_ref();
-        let mut view = col().gap_5();
+        let catalog = self.in_character_catalog();
+        let mut view = col()
+            .gap_5()
+            .when(catalog, |v| v.size_full().min_h_0().gap_2());
         if let Some(e) = officer {
             let o = &self.config.officers[e.index];
             view = view.child(
@@ -1815,6 +1834,11 @@ impl Editor {
                     )
                     .child(self.heading(format!("{} {}", o.surname, o.forename), 28.)),
             );
+        } else if catalog {
+            view = view.child(self.heading(
+                format!("Founder · {} {}", self.config.surname, self.config.forename),
+                24.,
+            ));
         } else {
             view = view.child(self.header(
                 "Founding leader",
@@ -1827,6 +1851,7 @@ impl Editor {
                 .flex_wrap()
                 .pt_1()
                 .pb_3()
+                .flex_shrink_0()
                 .border_b_1()
                 .border_color(rgb(LINE))
                 .children(
@@ -1861,7 +1886,7 @@ impl Editor {
             .into_any_element(),
             FounderTab::Portrait => self.portraits(cx),
             FounderTab::Traits => self.traits(window, cx),
-            FounderTab::Loadout => self.equipment(cx),
+            FounderTab::Loadout => self.equipment(window, cx),
             FounderTab::Career => self.career_picker(window, cx),
             FounderTab::Officers => self.officers(cx),
             FounderTab::Relationships => self.relationships(cx),
@@ -1943,7 +1968,7 @@ impl Editor {
                         .on_click(cx.listener(move |this, _, _, cx| {
                             this.character_mut().subtype = class.into();
                             this.remove_incompatible_equipment();
-                            this.results_page = 0;
+                            this.set_results_page(0);
                             this.edited(cx);
                         }))
                 })),
@@ -1991,6 +2016,67 @@ impl Editor {
             .source
             .as_ref()
             .map_or("Vanilla game", |source| filename(&source.path));
+        let header = col()
+            .flex_1()
+            .min_h_0()
+            .gap_2()
+            .child(
+                row_ui()
+                    .items_center()
+                    .justify_between()
+                    .gap_3()
+                    .child(
+                        col()
+                            .min_w_0()
+                            .gap_1()
+                            .child(caption("Portrait source"))
+                            .child(div().truncate().child(source_label.to_owned())),
+                    )
+                    .child(
+                        row_ui()
+                            .gap_2()
+                            .flex_shrink_0()
+                            .child(
+                                control("vanilla", self.source.is_none() && !self.show_workshop)
+                                    .child("Vanilla")
+                                    .on_click(cx.listener(|this, _, window, cx| {
+                                        this.source_request += 1;
+                                        this.source_loading = false;
+                                        this.browse_source(None);
+                                        this.show_workshop = false;
+                                        this.source_error = None;
+                                        this.clear_search(window, cx);
+                                        cx.notify();
+                                    })),
+                            )
+                            .child(
+                                control("workshop", self.show_workshop)
+                                    .child(if self.show_workshop {
+                                        "Back to portraits"
+                                    } else {
+                                        "Workshop"
+                                    })
+                                    .on_click(cx.listener(|this, _, _, cx| {
+                                        this.show_workshop = !this.show_workshop;
+                                        cx.notify();
+                                    })),
+                            )
+                            .child(
+                                control("open-pack", false).child("Open pack…").on_click(
+                                    cx.listener(|this, _, _, cx| this.open_pack_dialog(cx)),
+                                ),
+                            ),
+                    ),
+            )
+            .when(self.source_loading, |element| {
+                element.child(body("Reading portraits from the selected pack…"))
+            })
+            .when_some(self.source_error.as_ref(), |element, error| {
+                element.child(notice(error.clone(), CINNABAR))
+            });
+        if self.show_workshop {
+            return header.child(self.workshop(cx)).into_any_element();
+        }
         let query = self.query(cx);
         let matches: Vec<_> = self
             .source_portraits()
@@ -2078,61 +2164,7 @@ impl Editor {
                     }))
             })
             .collect::<Vec<_>>();
-        col()
-            .gap_4()
-            .child(
-                row_ui()
-                    .items_center()
-                    .justify_between()
-                    .gap_3()
-                    .child(
-                        col()
-                            .min_w_0()
-                            .gap_1()
-                            .child(caption("Portrait source"))
-                            .child(div().truncate().child(source_label.to_owned())),
-                    )
-                    .child(
-                        row_ui()
-                            .gap_2()
-                            .flex_shrink_0()
-                            .child(
-                                control("vanilla", self.source.is_none())
-                                    .child("Vanilla")
-                                    .on_click(cx.listener(|this, _, window, cx| {
-                                        this.source_request += 1;
-                                        this.source_loading = false;
-                                        this.browse_source(None);
-                                        this.show_workshop = false;
-                                        this.source_error = None;
-                                        this.clear_search(window, cx);
-                                        cx.notify();
-                                    })),
-                            )
-                            .child(
-                                control("workshop", self.show_workshop)
-                                    .child("Workshop")
-                                    .on_click(cx.listener(|this, _, _, cx| {
-                                        this.show_workshop = !this.show_workshop;
-                                        cx.notify();
-                                    })),
-                            )
-                            .child(
-                                control("open-pack", false).child("Open pack…").on_click(
-                                    cx.listener(|this, _, _, cx| this.open_pack_dialog(cx)),
-                                ),
-                            ),
-                    ),
-            )
-            .when(self.show_workshop, |element| {
-                element.child(self.workshop(cx))
-            })
-            .when(self.source_loading, |element| {
-                element.child(body("Reading portraits from the selected pack…"))
-            })
-            .when_some(self.source_error.as_ref(), |element, error| {
-                element.child(notice(error.clone(), CINNABAR))
-            })
+        header
             .child(
                 row_ui()
                     .gap_2()
@@ -2146,7 +2178,7 @@ impl Editor {
                         .child(filter)
                         .on_click(cx.listener(move |this, _, _, cx| {
                             this.portrait_filter = filter;
-                            this.results_page = 0;
+                            this.set_results_page(0);
                             cx.notify();
                         }))
                     })),
@@ -2169,38 +2201,49 @@ impl Editor {
                     ),
                 )
             })
-            .child(self.pagination(Catalog::Portraits, page, false, cx))
+            .child(self.pagination(Catalog::Portraits, page, cx))
             .child(
                 row_ui()
-                    .items_start()
+                    .flex_1()
+                    .min_h_0()
                     .gap_4()
                     .child(
-                        col()
-                            .flex_1()
-                            .min_w_0()
-                            .gap_3()
-                            .child(row_ui().gap_2().flex_wrap().children(portraits))
-                            .when(matches.is_empty(), |element| {
-                                element.child(notice("No portraits match this search.", MUTED))
-                            })
-                            .when(page.pages > 1, |list| {
-                                list.child(self.pagination(Catalog::Portraits, page, true, cx))
-                            }),
+                        self.catalog_results(
+                            Catalog::Portraits,
+                            col()
+                                .gap_3()
+                                .child(row_ui().gap_2().flex_wrap().children(portraits))
+                                .when(matches.is_empty(), |element| {
+                                    element.child(notice("No portraits match this search.", MUTED))
+                                }),
+                        ),
                     )
                     .when_some(selected, |element, item| {
                         element.child(
                             panel()
                                 .w(px(215.))
+                                .h_full()
+                                .max_h(px(340.))
                                 .flex_shrink_0()
                                 .p_0()
                                 .overflow_hidden()
-                                .child(div().h(px(214.)).w_full().bg(rgb(INK)).child(picture(
-                                    self.portrait_art(item, self.source.as_deref()),
-                                    "◇",
-                                    ObjectFit::Contain,
-                                )))
+                                .child(
+                                    div()
+                                        .relative()
+                                        .min_h_0()
+                                        .flex_1()
+                                        .w_full()
+                                        .overflow_hidden()
+                                        .bg(rgb(INK))
+                                        .child(div().absolute().inset_0().child(picture(
+                                            self.portrait_art(item, self.source.as_deref()),
+                                            "◇",
+                                            ObjectFit::Contain,
+                                        ))),
+                                )
                                 .child(
                                     col()
+                                        .flex_shrink_0()
                                         .p_4()
                                         .gap_2()
                                         .child(self.heading(item.label.clone(), 25.))
@@ -2241,45 +2284,45 @@ impl Editor {
             .collect();
         let page = self.catalog_page(Catalog::Workshop, matches.len());
         panel()
+            .flex_1()
+            .min_h_0()
             .p_3()
             .gap_2()
             .child(Input::new(&self.pack_search).w_full())
-            .child(self.pagination(Catalog::Workshop, page, false, cx))
+            .child(self.pagination(Catalog::Workshop, page, cx))
             .child(
-                col()
-                    .id(("installed-workshop-packs", page.index))
-                    .max_h(px(204.))
-                    .overflow_y_scroll()
-                    // GPUI's scroll listener lets wheel events reach the page underneath.
-                    .occlude()
-                    .gap_1()
-                    .children(matches[page.range()].iter().map(|&path| {
-                        let selected = self
-                            .source
-                            .as_ref()
-                            .is_some_and(|source| &source.path == path);
-                        let chosen = path.clone();
-                        control(format!("workshop-{}", path.display()), selected)
-                            .w_full()
-                            .flex_shrink_0()
-                            .gap_3()
-                            .justify_start()
-                            .child(div().flex_1().truncate().child(filename(path).to_owned()))
-                            .child(body(
-                                path.parent().map(filename).unwrap_or_default().to_owned(),
-                            ))
-                            .on_click(cx.listener(move |this, _, _, cx| {
-                                this.load_source(chosen.clone(), cx)
+                self.catalog_results(
+                    Catalog::Workshop,
+                    col()
+                        .gap_1()
+                        .children(matches[page.range()].iter().map(|&path| {
+                            let selected = self
+                                .source
+                                .as_ref()
+                                .is_some_and(|source| &source.path == path);
+                            let chosen = path.clone();
+                            control(format!("workshop-{}", path.display()), selected)
+                                .w_full()
+                                .flex_shrink_0()
+                                .gap_3()
+                                .justify_start()
+                                .child(div().flex_1().truncate().child(filename(path).to_owned()))
+                                .child(body(
+                                    path.parent().map(filename).unwrap_or_default().to_owned(),
+                                ))
+                                .on_click(cx.listener(move |this, _, _, cx| {
+                                    this.load_source(chosen.clone(), cx)
+                                }))
+                        }))
+                        .when(matches.is_empty(), |element| {
+                            element.child(body(if self.workshop.is_empty() {
+                                "No installed Three Kingdoms Workshop packs were found."
+                            } else {
+                                "No Workshop packs match this search."
                             }))
-                    })),
+                        }),
+                ),
             )
-            .when(matches.is_empty(), |element| {
-                element.child(body(if self.workshop.is_empty() {
-                    "No installed Three Kingdoms Workshop packs were found."
-                } else {
-                    "No Workshop packs match this search."
-                }))
-            })
     }
 
     fn traits(&self, window: &Window, cx: &mut Context<Self>) -> AnyElement {
@@ -2342,10 +2385,10 @@ impl Editor {
                     this.edited(cx);
                 }))
         });
-        col().gap_4()
-            .child(panel().p_4().gap_2()
+        col().flex_1().min_h_0().gap_2()
+            .child(panel().p_2().gap_1()
                 .child(row_ui().justify_between().items_center().gap_3()
-                    .child(self.heading("Starting traits", 27.))
+                    .child(self.heading("Starting traits", 20.))
                     .child(caption(format!("{} / 3 selected", self.character().starting_traits.len()))))
                 .child(body("Choose up to three traits, including one physical trait. Leave empty to keep the campaign defaults."))
                 .child(row_ui().gap_2().flex_wrap().children(picks)))
@@ -2360,16 +2403,16 @@ impl Editor {
                             .child(label)
                             .on_click(cx.listener(move |this, _, _, cx| {
                                 this.trait_category = category;
-                                this.results_page = 0;
+                                this.set_results_page(0);
                                 cx.notify();
                             }))
                     })))
-            .child(self.pagination(Catalog::Traits, page, false, cx))
-            .child(col().gap_3()
+            .child(self.pagination(Catalog::Traits, page, cx))
+            .child(self.catalog_results(Catalog::Traits, col().gap_3()
                 .when(self.trait_view == CatalogView::Grid, |grid| grid.grid().grid_cols(columns))
-                .children(entries[page.range()].iter().map(|item| self.trait_card(item, traits, cx))))
+                .children(entries[page.range()].iter().map(|item| self.trait_card(item, traits, cx)))
             .when(entries.is_empty(), |element| element.child(notice("No matching traits.", MUTED)))
-            .when(page.pages > 1, |list| list.child(self.pagination(Catalog::Traits, page, true, cx)))
+            ))
             .into_any_element()
     }
 
@@ -2496,7 +2539,7 @@ impl Editor {
             }))
     }
 
-    fn equipment(&self, cx: &mut Context<Self>) -> AnyElement {
+    fn equipment(&self, window: &Window, cx: &mut Context<Self>) -> AnyElement {
         if self.library.is_none() {
             return self.game_notice(cx);
         }
@@ -2523,8 +2566,10 @@ impl Editor {
         entries.sort_by_cached_key(|(_, item)| (!item.fits(element), item.title.to_lowercase()));
         let page = self.catalog_page(Catalog::Equipment, entries.len());
         col()
-            .gap_4()
-            .child(self.equipped_loadout(catalog, cx))
+            .flex_1()
+            .min_h_0()
+            .gap_2()
+            .child(self.equipped_loadout(catalog, window.viewport_size().height < px(780.), cx))
             .child(
                 row_ui()
                     .gap_2()
@@ -2541,100 +2586,148 @@ impl Editor {
                     }),
             )
             .child(self.equipment_filter_bar(cx))
-            .child(self.pagination(Catalog::Equipment, page, false, cx))
+            .child(self.pagination(Catalog::Equipment, page, cx))
             .child(
-                col()
-                    .gap_2()
-                    .children(entries[page.range()].iter().map(|(key, item)| {
-                        let current = selected == Some(*key);
-                        let key = (*key).clone();
-                        let unavailable = item.unavailable.or_else(|| {
-                            (!item.fits(element)).then_some("Requires a different character class")
-                        });
-                        let icon = self.catalog_art(item.icon_source, &item.icon);
-                        let (rarity, tone) = RARITIES
-                            .iter()
-                            .find(|(raw, _, _)| *raw == item.rarity)
-                            .map_or(("Unknown", MUTED), |(_, label, tone)| (*label, *tone));
-                        control(format!("equipment-{key}"), current)
-                            .when(unavailable.is_some(), |row| {
-                                row.tab_index(-1).cursor_default()
-                            })
-                            .w_full()
-                            .h_auto()
-                            .min_h(px(62.))
-                            .py_2()
-                            .items_start()
-                            .justify_start()
-                            .gap_4()
-                            .child(div().size(px(44.)).flex_shrink_0().child(picture(
-                                icon,
-                                "◇",
-                                ObjectFit::Contain,
-                            )))
-                            .child(
-                                col()
-                                    .flex_1()
-                                    .min_w_0()
-                                    .items_start()
-                                    .gap_1()
-                                    .child(
-                                        row_ui()
-                                            .gap_2()
-                                            .items_center()
-                                            .flex_wrap()
-                                            .child(item.title.clone())
-                                            .child(caption(rarity).text_color(rgb(tone)))
-                                            .when_some(
-                                                item.modes.campaign_restriction(),
-                                                |line, label| line.child(caption(label)),
-                                            )
-                                            .when(!item.removable, |line| {
-                                                line.child(
-                                                    caption("Locked when equipped")
-                                                        .text_color(rgb(GOLD)),
+                self.catalog_results(
+                    Catalog::Equipment,
+                    col()
+                        .gap_2()
+                        .children(self.equipped_set_summaries(catalog, cx))
+                        .children(entries[page.range()].iter().map(|(key, item)| {
+                            let current = selected == Some(*key);
+                            let key = (*key).clone();
+                            let unavailable = item.unavailable.or_else(|| {
+                                (!item.fits(element))
+                                    .then_some("Requires a different character class")
+                            });
+                            let icon = self.catalog_art(item.icon_source, &item.icon);
+                            let (rarity, tone) = RARITIES
+                                .iter()
+                                .find(|(raw, _, _)| *raw == item.rarity)
+                                .map_or(("Unknown", MUTED), |(_, label, tone)| (*label, *tone));
+                            control(format!("equipment-{key}"), current)
+                                .when(unavailable.is_some(), |row| {
+                                    row.tab_index(-1).cursor_default()
+                                })
+                                .w_full()
+                                .h_auto()
+                                .min_h(px(62.))
+                                .py_2()
+                                .items_start()
+                                .justify_start()
+                                .gap_4()
+                                .child(div().size(px(44.)).flex_shrink_0().child(picture(
+                                    icon,
+                                    "◇",
+                                    ObjectFit::Contain,
+                                )))
+                                .child(
+                                    col()
+                                        .flex_1()
+                                        .min_w_0()
+                                        .items_start()
+                                        .gap_1()
+                                        .child(
+                                            row_ui()
+                                                .gap_2()
+                                                .items_center()
+                                                .flex_wrap()
+                                                .child(item.title.clone())
+                                                .child(caption(rarity).text_color(rgb(tone)))
+                                                .when_some(
+                                                    item.modes.campaign_restriction(),
+                                                    |line, label| line.child(caption(label)),
                                                 )
+                                                .when(!item.removable, |line| {
+                                                    line.child(
+                                                        caption("Locked when equipped")
+                                                            .text_color(rgb(GOLD)),
+                                                    )
+                                                }),
+                                        )
+                                        .child(equipment_stat_lines(
+                                            item,
+                                            self.equipment_filters.mode,
+                                        ))
+                                        .children(
+                                            item.sets.iter().map(|set| {
+                                                equipment_set_lines(set, self.character())
                                             }),
-                                    )
-                                    .child(equipment_stat_lines(item, self.equipment_filters.mode))
-                                    .children(
-                                        item.sets
-                                            .iter()
-                                            .map(|set| equipment_set_lines(set, self.character())),
-                                    )
-                                    .when(!item.description.is_empty(), |element| {
-                                        element.child(body(item.description.clone()).w_full())
-                                    })
-                                    .when_some(unavailable, |element, reason| {
-                                        element.child(caption(reason).text_color(rgb(MUTED)))
-                                    }),
-                            )
-                            .when(unavailable.is_none(), |row| {
-                                row.child(
-                                    div()
-                                        .flex_shrink_0()
-                                        .text_color(rgb(GOLD))
-                                        .text_size(px(16.))
-                                        .child(if current { "✓" } else { "+" }),
+                                        )
+                                        .when(!item.description.is_empty(), |element| {
+                                            element.child(body(item.description.clone()).w_full())
+                                        })
+                                        .when_some(unavailable, |element, reason| {
+                                            element.child(caption(reason).text_color(rgb(MUTED)))
+                                        }),
                                 )
-                                .on_click(cx.listener(
-                                    move |this, _, _, cx| {
-                                        this.character_mut()
-                                            .starting_ancillaries
-                                            .insert(slot.into(), key.clone());
-                                        this.edited(cx);
-                                    },
-                                ))
-                            })
-                    })),
+                                .when(unavailable.is_none(), |row| {
+                                    row.child(
+                                        div()
+                                            .flex_shrink_0()
+                                            .text_color(rgb(GOLD))
+                                            .text_size(px(16.))
+                                            .child(if current { "✓" } else { "+" }),
+                                    )
+                                    .on_click(cx.listener(
+                                        move |this, _, _, cx| {
+                                            this.character_mut()
+                                                .starting_ancillaries
+                                                .insert(slot.into(), key.clone());
+                                            this.edited(cx);
+                                        },
+                                    ))
+                                })
+                        }))
+                        .when(entries.is_empty(), |element| {
+                            element
+                                .child(notice("No equipment matches the current filters.", MUTED))
+                        }),
+                ),
             )
-            .when(entries.is_empty(), |element| {
-                element.child(notice("No equipment matches the current filters.", MUTED))
-            })
-            .when(page.pages > 1, |list| {
-                list.child(self.pagination(Catalog::Equipment, page, true, cx))
-            })
             .into_any_element()
+    }
+
+    fn set_results_page(&mut self, index: usize) {
+        self.results_page = index;
+        self.results_scroll.set_offset(point(px(0.), px(0.)));
+    }
+
+    fn set_workshop_page(&mut self, index: usize) {
+        self.workshop_page = index;
+        self.workshop_scroll.set_offset(point(px(0.), px(0.)));
+    }
+
+    fn catalog_results(&self, catalog: Catalog, contents: Div) -> Div {
+        let scroll = if catalog == Catalog::Workshop {
+            &self.workshop_scroll
+        } else {
+            &self.results_scroll
+        };
+        div()
+            .relative()
+            .flex_1()
+            .min_h_0()
+            .min_w_0()
+            .overflow_hidden()
+            .child(
+                div()
+                    .id(catalog.label())
+                    .size_full()
+                    .flex()
+                    .flex_col()
+                    .overflow_y_scroll()
+                    .track_scroll(scroll)
+                    .pr_3()
+                    .child(contents.w_full().flex_shrink_0()),
+            )
+            .child(
+                div().absolute().inset_0().child(
+                    Scrollbar::new(scroll)
+                        .axis(ScrollbarAxis::Vertical)
+                        .scrollbar_show(ScrollbarShow::Scrolling),
+                ),
+            )
     }
 
     fn catalog_view(&self, catalog: Catalog) -> CatalogView {
@@ -2663,7 +2756,7 @@ impl Editor {
                     } else {
                         editor.trait_view = view;
                     }
-                    editor.results_page = 0;
+                    editor.set_results_page(0);
                     cx.notify();
                 }))
             }))
@@ -2682,24 +2775,20 @@ impl Editor {
         &self,
         catalog: Catalog,
         page: CatalogPage,
-        footer: bool,
         cx: &mut Context<Self>,
     ) -> Stateful<Div> {
         let activate = |index| {
             cx.listener(move |this, _: &gpui::ClickEvent, _, cx| {
                 if catalog == Catalog::Workshop {
-                    this.workshop_page = index;
+                    this.set_workshop_page(index);
                 } else {
-                    this.results_page = index;
-                    if footer {
-                        this.workspace_scroll.set_offset(point(px(0.), px(0.)));
-                    }
+                    this.set_results_page(index);
                 }
                 cx.notify();
             })
         };
         row_ui()
-            .id((catalog.label(), usize::from(footer)))
+            .id(("pagination", catalog as usize))
             .items_center()
             .justify_between()
             .flex_wrap()
@@ -3483,7 +3572,16 @@ impl Render for Editor {
                                     ),
                             ),
                     )
-                    .child(
+                    .child(if self.in_character_catalog() {
+                        col()
+                            .flex_1()
+                            .min_h_0()
+                            .overflow_hidden()
+                            .px(px(PAGE_PAD))
+                            .py_3()
+                            .child(content)
+                            .into_any_element()
+                    } else {
                         col()
                             .id(("workspace", self.motion))
                             .flex_1()
@@ -3497,8 +3595,9 @@ impl Render for Editor {
                                 ("page-fade", self.motion),
                                 Animation::new(Duration::from_millis(170)).with_easing(ease_in_out),
                                 |element, progress| element.opacity(0.78 + 0.22 * progress),
-                            )),
-                    )
+                            ))
+                            .into_any_element()
+                    })
                     .when(
                         self.page == Page::Founder
                             && !matches!(

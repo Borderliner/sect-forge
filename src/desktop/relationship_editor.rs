@@ -254,44 +254,67 @@ impl Editor {
                     })),
             );
         }
-        view.child(
-            panel()
-                .gap_2()
-                .child(caption(if state.side == 0 {
-                    "Choose the first character"
-                } else {
-                    "Choose the second character"
-                }))
-                .child(self.search_box())
-                .child(self.pagination(Catalog::Characters, page, false, cx))
-                .children(
-                    people[page.range()]
-                        .iter()
-                        .enumerate()
-                        .map(|(i, (p, name, desc))| {
-                            let p = p.clone();
-                            control(
-                                format!("link-candidate-{i}"),
-                                state.pair[state.side].as_ref() == Some(&p),
-                            )
-                            .justify_between()
-                            .child(name.clone())
-                            .child(body(desc.clone()))
-                            .on_click(cx.listener(
-                                move |s, _, window, cx| {
-                                    let state = &mut s.relationship_editor;
-                                    state.pair[state.side] = Some(p.clone());
-                                    state.error = None;
-                                    if state.side == 0 {
-                                        state.side = 1;
-                                        s.clear_search(window, cx);
-                                    }
-                                    cx.notify();
-                                },
-                            ))
-                        }),
-                ),
-        )
-        .into_any_element()
+        row_ui()
+            .flex_1()
+            .min_h_0()
+            .gap_3()
+            .child(
+                div()
+                    .id("relationship-settings")
+                    .w(relative(0.41))
+                    .min_w_0()
+                    .overflow_y_scroll()
+                    .child(view),
+            )
+            .child(
+                panel()
+                    .flex_1()
+                    .min_h_0()
+                    .min_w_0()
+                    .p_3()
+                    .gap_2()
+                    .child(caption(if state.side == 0 {
+                        "Choose the first character"
+                    } else {
+                        "Choose the second character"
+                    }))
+                    .child(self.search_box())
+                    .child(self.pagination(Catalog::Characters, page, cx))
+                    .child(
+                        self.catalog_results(
+                            Catalog::Characters,
+                            col()
+                                .gap_2()
+                                .children(people[page.range()].iter().enumerate().map(
+                                    |(i, (p, name, desc))| {
+                                        let p = p.clone();
+                                        control(
+                                            format!("link-candidate-{i}"),
+                                            state.pair[state.side].as_ref() == Some(&p),
+                                        )
+                                        .justify_between()
+                                        .child(name.clone())
+                                        .child(body(desc.clone()))
+                                        .on_click(
+                                            cx.listener(move |s, _, window, cx| {
+                                                let state = &mut s.relationship_editor;
+                                                state.pair[state.side] = Some(p.clone());
+                                                state.error = None;
+                                                if state.side == 0 {
+                                                    state.side = 1;
+                                                    s.clear_search(window, cx);
+                                                }
+                                                cx.notify();
+                                            }),
+                                        )
+                                    },
+                                ))
+                                .when(people.is_empty(), |list| {
+                                    list.child(body("No characters match your search."))
+                                }),
+                        ),
+                    ),
+            )
+            .into_any_element()
     }
 }

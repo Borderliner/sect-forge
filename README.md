@@ -52,6 +52,8 @@ Sect Forge remembers the last folder where you opened or saved a project, separa
 
 Workshop packs can be found by filename or ID, or opened directly from disk. Complete image-only portraits can use their original artwork and unit card with a vanilla female 3D model. Exports that use Workshop artwork list the source pack as a dependency.
 
+In the character catalogs, scroll through results while the search, filters, and page buttons stay in place. Lists show up to 40 entries per page. Trait, career, and portrait grids show up to 60.
+
 Sect Forge checks for stable GitHub releases on startup. Click **Check for updates** beside the app version to check again. If an update is available, click **Update to v…** and close the app after the download finishes. The updated version opens the next time you start Sect Forge.
 
 ## Screenshots

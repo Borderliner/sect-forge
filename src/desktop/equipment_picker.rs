@@ -91,7 +91,7 @@ fn filter_menu<T: Copy + Eq + 'static>(
                             .on_click(move |_, _, cx| {
                                 let _ = editor.update(cx, |this, cx| {
                                     select(&mut this.equipment_filters, value);
-                                    this.results_page = 0;
+                                    this.set_results_page(0);
                                     cx.notify();
                                 });
                             }),
@@ -172,7 +172,7 @@ impl Editor {
                     .on_click(cx.listener(|this, _, _, cx| {
                         this.equipment_filters.equippable_only =
                             !this.equipment_filters.equippable_only;
-                        this.results_page = 0;
+                        this.set_results_page(0);
                         cx.notify();
                     })),
             )
@@ -181,6 +181,7 @@ impl Editor {
     pub(super) fn equipped_loadout(
         &self,
         catalog: &EquipmentCatalog,
+        compact: bool,
         cx: &mut Context<Self>,
     ) -> Div {
         let character = self.character();
@@ -190,23 +191,25 @@ impl Editor {
         } else {
             (&self.config.surname, &self.config.forename)
         };
-        let sets = equipped_sets(character, catalog);
         panel()
             .p_3()
             .gap_2()
-            .child(
-                row_ui()
-                    .items_center()
-                    .justify_between()
-                    .flex_wrap()
-                    .gap_2()
-                    .child(self.heading(format!("{surname} {given} · Starting equipment"), 20.))
-                    .child(caption(format!(
-                        "{} / {} selected",
-                        character.starting_ancillaries.len(),
-                        SLOTS.len()
-                    ))),
-            )
+            .when(compact, |panel| panel.p_1())
+            .when(!compact, |panel| {
+                panel.child(
+                    row_ui()
+                        .items_center()
+                        .justify_between()
+                        .flex_wrap()
+                        .gap_2()
+                        .child(self.heading(format!("{surname} {given} · Starting equipment"), 20.))
+                        .child(caption(format!(
+                            "{} / {} selected",
+                            character.starting_ancillaries.len(),
+                            SLOTS.len()
+                        ))),
+                )
+            })
             .child(
                 row_ui()
                     .gap_2()
@@ -226,6 +229,7 @@ impl Editor {
                             .px_2()
                             .py_2()
                             .gap_2()
+                            .when(compact, |tile| tile.min_h(px(40.)).py_1())
                             .justify_start()
                             .when_some(item, |tile, item| {
                                 tile.child(div().flex_shrink_0().size(px(30.)).child(picture(
@@ -239,9 +243,15 @@ impl Editor {
                                     .min_w_0()
                                     .gap_1()
                                     .child(caption(slot_title(slot)))
-                                    .child(body(title.to_owned()).text_color(rgb(
-                                        if selected.is_some() { PAPER } else { MUTED },
-                                    ))),
+                                    .child(
+                                        body(title.to_owned())
+                                            .when(compact, |text| text.truncate())
+                                            .text_color(rgb(if selected.is_some() {
+                                                PAPER
+                                            } else {
+                                                MUTED
+                                            })),
+                                    ),
                             )
                             .on_click(cx.listener(move |this, _, window, cx| {
                                 this.slot = slot;
@@ -250,10 +260,17 @@ impl Editor {
                             }))
                     })),
             )
-            .children(
-                sets.into_iter()
-                    .map(|set| self.equipped_set(set, catalog, cx)),
-            )
+    }
+
+    pub(super) fn equipped_set_summaries(
+        &self,
+        catalog: &EquipmentCatalog,
+        cx: &mut Context<Self>,
+    ) -> Vec<Div> {
+        equipped_sets(self.character(), catalog)
+            .into_iter()
+            .map(|set| self.equipped_set(set, catalog, cx))
+            .collect()
     }
 
     fn equipped_set(

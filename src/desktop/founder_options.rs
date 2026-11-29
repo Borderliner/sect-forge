@@ -155,6 +155,8 @@ impl Editor {
             2
         };
         col()
+            .flex_1()
+            .min_h_0()
             .gap_2()
             .child(
                 row_ui()
@@ -179,25 +181,25 @@ impl Editor {
                     }),
             )
             .child(self.catalog_search(Catalog::Careers, cx))
-            .child(self.pagination(Catalog::Careers, page, false, cx))
+            .child(self.pagination(Catalog::Careers, page, cx))
             .child(
-                col()
-                    .gap_2()
-                    .when(grid, |results| {
-                        results.grid().grid_cols(columns).items_start()
-                    })
-                    .children(
-                        entries[page.range()]
-                            .iter()
-                            .map(|career| self.career_entry(career, grid, cx)),
-                    ),
+                self.catalog_results(
+                    Catalog::Careers,
+                    col()
+                        .gap_2()
+                        .when(grid, |results| {
+                            results.grid().grid_cols(columns).items_start()
+                        })
+                        .children(
+                            entries[page.range()]
+                                .iter()
+                                .map(|career| self.career_entry(career, grid, cx)),
+                        )
+                        .when(entries.is_empty(), |sheet| {
+                            sheet.child(body("No careers match your search."))
+                        }),
+                ),
             )
-            .when(entries.is_empty(), |sheet| {
-                sheet.child(body("No careers match your search."))
-            })
-            .when(page.pages > 1, |sheet| {
-                sheet.child(self.pagination(Catalog::Careers, page, true, cx))
-            })
             .into_any_element()
     }
 

@@ -53,12 +53,9 @@ impl Catalog {
 
     pub fn page_size(self, view: CatalogView) -> usize {
         match self {
-            Self::Portraits => 24,
-            Self::Careers if view == CatalogView::Grid => 18,
-            Self::Traits if view == CatalogView::List => 10,
-            Self::Careers | Self::Traits | Self::Equipment | Self::Workshop | Self::Characters => {
-                12
-            }
+            Self::Portraits => 60,
+            Self::Careers | Self::Traits if view == CatalogView::Grid => 60,
+            _ => 40,
         }
     }
 }
@@ -127,7 +124,26 @@ impl CatalogPage {
 
 #[cfg(test)]
 mod tests {
-    use super::CatalogPage;
+    use super::{Catalog, CatalogPage, CatalogView};
+
+    #[test]
+    fn page_sizes_follow_the_results_layout() {
+        for view in [CatalogView::List, CatalogView::Grid] {
+            let expected = if view == CatalogView::List { 40 } else { 60 };
+            for catalog in [Catalog::Traits, Catalog::Careers] {
+                let size = catalog.page_size(view);
+                assert_eq!(size, expected);
+                assert_eq!(
+                    CatalogPage::new(1, size, 122).range(),
+                    expected..2 * expected
+                );
+            }
+            assert_eq!(Catalog::Portraits.page_size(view), 60);
+            for catalog in [Catalog::Equipment, Catalog::Workshop, Catalog::Characters] {
+                assert_eq!(catalog.page_size(view), 40);
+            }
+        }
+    }
 
     #[test]
     fn filtered_results_clamp_to_a_valid_page() {

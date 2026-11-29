@@ -80,43 +80,58 @@ impl Editor {
                     }),
                 ),
             )
-            .child(col().gap_1().children(entries.into_iter().map(|entry| {
-                let current = selected.is_some_and(|it| it.faction == entry.faction);
-                let path = format!("ui/characters/{0}/stills/mini/{0}.png", entry.portrait);
-                control(SharedString::from(entry.faction.clone()), current)
-                    .w_full()
-                    .min_h(px(48.))
-                    .h_auto()
-                    .py_1()
-                    .px_2()
-                    .gap_2()
-                    .justify_start()
-                    .child(
-                        div()
-                            .size(px(36.))
+            .child(
+                col()
+                    .id(("warlord-results", family as usize))
+                    .max_h(px(300.))
+                    .overflow_y_scroll()
+                    .occlude()
+                    .gap_1()
+                    .children(entries.into_iter().map(|entry| {
+                        let current = selected.is_some_and(|it| it.faction == entry.faction);
+                        let path = format!("ui/characters/{0}/stills/mini/{0}.png", entry.portrait);
+                        control(SharedString::from(entry.faction.clone()), current)
+                            .w_full()
                             .flex_shrink_0()
-                            .rounded(px(4.))
-                            .overflow_hidden()
-                            .bg(rgb(colour(&entry.primary, LINE)))
-                            .child(picture(self.art(&path), "♙", ObjectFit::Cover)),
-                    )
-                    .child(
-                        col()
-                            .flex_1()
-                            .min_w_0()
-                            .items_start()
-                            .child(div().text_color(rgb(PAPER)).child(entry.name.clone()))
-                            .child(caption(entry.focus.clone()).text_color(rgb(MUTED)))
-                            .when(current, |text| text.child(body(entry.description.clone()))),
-                    )
-                    .when(current, |row| row.child(caption("✓").text_color(rgb(GOLD))))
-                    .on_click(cx.listener(move |this, _, _, cx| this.select_warlord(entry, cx)))
-                    .on_key_down(cx.listener(move |this, event: &gpui::KeyDownEvent, _, cx| {
-                        if matches!(event.keystroke.key.as_str(), "enter" | "space") {
-                            this.select_warlord(entry, cx);
-                        }
-                    }))
-            })))
+                            .min_h(px(48.))
+                            .h_auto()
+                            .py_1()
+                            .px_2()
+                            .gap_2()
+                            .justify_start()
+                            .child(
+                                div()
+                                    .size(px(36.))
+                                    .flex_shrink_0()
+                                    .rounded(px(4.))
+                                    .overflow_hidden()
+                                    .bg(rgb(colour(&entry.primary, LINE)))
+                                    .child(picture(self.art(&path), "♙", ObjectFit::Cover)),
+                            )
+                            .child(
+                                col()
+                                    .flex_1()
+                                    .min_w_0()
+                                    .items_start()
+                                    .child(div().text_color(rgb(PAPER)).child(entry.name.clone()))
+                                    .child(caption(entry.focus.clone()).text_color(rgb(MUTED)))
+                                    .when(current, |text| {
+                                        text.child(body(entry.description.clone()))
+                                    }),
+                            )
+                            .when(current, |row| row.child(caption("✓").text_color(rgb(GOLD))))
+                            .on_click(
+                                cx.listener(move |this, _, _, cx| this.select_warlord(entry, cx)),
+                            )
+                            .on_key_down(cx.listener(
+                                move |this, event: &gpui::KeyDownEvent, _, cx| {
+                                    if matches!(event.keystroke.key.as_str(), "enter" | "space") {
+                                        this.select_warlord(entry, cx);
+                                    }
+                                },
+                            ))
+                    })),
+            )
             .into_any_element()
     }
 }
