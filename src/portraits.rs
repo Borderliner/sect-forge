@@ -16,6 +16,7 @@ use crate::{
 
 const ART_SETS: &str = "campaign_character_art_sets";
 const ARTS: &str = "campaign_character_arts";
+mod selection_card;
 const FEMALE_MODEL: &str = "3k_main_art_set_generic_female_03_general_earth";
 // Exact artwork keys whose female general records are present in the MTU/TROM
 // roster. AW's image-only aliases omit the gender marker used by other cards.
@@ -655,6 +656,9 @@ pub(crate) fn export_campaign(
                 set(&mut art, "fallback_composite_display", "EMPTY");
             }
             set(&mut art, "card", art_key.as_str());
+            if !full_portrait {
+                selection_card::write(game, campaign, Some(source), output, &art_key, &mut art)?;
+            }
             write_art(output, key, &art_key, art_id, art_set, art)?;
             return Ok(FounderArt {
                 key: art_key,
@@ -678,7 +682,9 @@ pub(crate) fn export_campaign(
     if !files.keys().any(|path| {
         path.starts_with("stills/") && !path.contains("/faces/") && path.ends_with(&card_file)
     }) {
-        if replacement_uniform.is_some() {
+        if selection_card::write(game, campaign, source, output, &art_key, &mut art)?
+            || replacement_uniform.is_some()
+        {
             // This portrait still uses its source's layered images.
             write_art(output, key, &art_key, art_id, art_set, art)?;
             return Ok(FounderArt {
@@ -849,6 +855,9 @@ fn write_art(
     mut art: Row,
 ) -> Result<()> {
     set(&mut art_set, "art_set_id", art_key);
+    if field(&art, "fallback_composite_display") == art_key {
+        set(&mut art_set, "is_custom", true);
+    }
     set(&mut art, "id", art_id);
     set(&mut art, "art_set_id", art_key);
     add_rows(output, ART_SETS, key, vec![art_set])?;

@@ -27,6 +27,7 @@ pub(crate) mod attributes;
 pub(crate) mod career_search;
 mod careers;
 mod ceo;
+pub(crate) mod historical_officers;
 pub use careers::Career;
 mod equipment;
 mod weapon_type;

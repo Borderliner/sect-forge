@@ -9,6 +9,7 @@ local influence_cap = __INFLUENCE_CAP__
 local starting_traits = { __STARTING_TRAITS__ }
 local starting_career = "__STARTING_CAREER__"
 local starting_officers = { __STARTING_OFFICERS__ }
+local historical_officers = { __HISTORICAL_OFFICERS__ }
 local starting_relationships = { __STARTING_RELATIONSHIPS__ }
 local starting_ancillaries = { __STARTING_ANCILLARIES__ }
 local starting_region = "__START_REGION__"
@@ -273,6 +274,40 @@ local function create_starting_officers(owner)
     end
 end
 
+local function belongs_to_founder_faction(character)
+    local faction = character:faction()
+    return faction and not faction:is_null_interface() and faction:name() == faction_key
+end
+
+-- A template lookup can return a deceased relative even after a living incarnation exists.
+local function living_character(template)
+    local matches = cm:query_model():all_characters_for_template(template)
+    local living
+    for i = 0, matches:num_items() - 1 do
+        local character = matches:item_at(i)
+        if not character:is_dead() then
+            if belongs_to_founder_faction(character) then return character end
+            living = living or character
+        end
+    end
+    return living
+end
+
+local function recruit_historical_officer(owner, officer)
+    local template, subtype = officer[1], officer[2]
+    local character = living_character(template)
+    if character then
+        if not belongs_to_founder_faction(character) or not character:is_character_in_faction_recruited_characters() then
+            cm:modify_character(character):move_to_faction_and_make_recruited(faction_key)
+        end
+    else
+        local created = cm:modify_faction(owner):create_character_from_template("general", subtype, template, true)
+        if not created or created:is_null_interface() then
+            script_error("Sect Forge could not summon historical officer " .. template)
+        end
+    end
+end
+
 local starting_social_memories = {
     friend = "3k_main_relationship_trigger_set_event_childhood_friends",
     oathsworn = faction_key .. "_bond_oathsworn",
@@ -281,8 +316,7 @@ local starting_social_memories = {
 }
 
 local function apply_starting_relationship(link)
-    local model = cm:query_model()
-    local first, second = model:character_for_template(link[1]), model:character_for_template(link[3])
+    local first, second = living_character(link[1]), living_character(link[3])
     if not first or first:is_null_interface() or first:is_dead()
         or not second or second:is_null_interface() or second:is_dead() then return false end
     local tie = link[2]
@@ -506,8 +540,17 @@ cm:add_first_tick_callback_new(function()
             equip_starting_ancillaries(owner, leader, starting_ancillaries)
         end
         if #starting_officers > 0 then create_starting_officers(owner) end
-        if #starting_relationships > 0 or #starting_officers > 0 then
+        for _, officer in ipairs(historical_officers) do recruit_historical_officer(owner, officer) end
+        if #starting_relationships > 0 or #starting_officers > 0 or #historical_officers > 0 then
             cm:callback(function()
+                for _, officer in ipairs(historical_officers) do
+                    local character = living_character(officer[1])
+                    if character and belongs_to_founder_faction(character) and character:is_character_in_faction_recruited_characters() then
+                        output("[SectForge] Recruited " .. officer[1] .. " to " .. faction_key .. " CQI=" .. tostring(character:command_queue_index()))
+                    else
+                        script_error("Sect Forge could not recruit " .. officer[1] .. " to " .. faction_key)
+                    end
+                end
                 for _, officer in ipairs(starting_officers) do
                     local character = cm:query_model():character_for_template(officer[1])
                     if character and not character:is_null_interface() then

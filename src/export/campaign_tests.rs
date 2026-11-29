@@ -220,6 +220,10 @@ fn export_against_installed_campaigns() -> Result<()> {
     const PROGRESSION: &str = "script/campaign/_shared/3k_campaign_progression_extended.lua";
     const LIU_BEI: &str = "3k_main_template_historical_liu_bei_hero_earth";
     const GONGSUN_ZAN: &str = "3k_main_template_historical_gongsun_zan_hero_fire";
+    const EMPRESS_HE: &str = "3k_dlc04_template_historical_empress_he_fire";
+    const GUAN_YU: &str = "3k_main_template_historical_guan_yu_hero_wood";
+    const DENG_AI: &str = "3k_main_template_historical_deng_ai_hero_metal";
+    const LIU_CHENG: &str = "3k_dlc04_template_historical_liu_cheng_hero_earth";
     let workshop = game::workshop_packs();
     for (trom_compat, expanded_compat) in [(false, false), (true, false), (false, true)] {
         let overlays = if trom_compat {
@@ -231,6 +235,11 @@ fn export_against_installed_campaigns() -> Result<()> {
         };
         check_character_catalog(&game, &overlays, trom_compat, expanded_compat)?;
         let roster = crate::relationships::Roster::read(&game, &overlays)?;
+        assert_eq!(roster.recruits[EMPRESS_HE].name, "Empress He");
+        assert!(!roster.people.contains_key(EMPRESS_HE));
+        assert!(roster.people.contains_key(GUAN_YU));
+        assert!(roster.recruit_status(DENG_AI).contains("197"));
+        assert!(roster.recruit_status(LIU_CHENG).contains("Inactive"));
         let liu = roster
             .people
             .get(LIU_BEI)
@@ -240,6 +249,9 @@ fn export_against_installed_campaigns() -> Result<()> {
         // 190 - 49 coincides with a donor identifier.
         let mut config = Config {
             founder_age: 49,
+            historical_officers: [EMPRESS_HE, GUAN_YU, DENG_AI, LIU_CHENG]
+                .map(str::to_owned)
+                .into(),
             officers: vec![crate::config::Officer {
                 surname: "He".into(),
                 forename: "Qing".into(),
@@ -263,6 +275,11 @@ fn export_against_installed_campaigns() -> Result<()> {
                 female: true,
             }],
             relationships: vec![
+                Relationship {
+                    first: Person::Historical(EMPRESS_HE.into()),
+                    tie: Tie::Friend,
+                    second: Person::Historical(DENG_AI.into()),
+                },
                 Relationship {
                     first: Person::Founder,
                     tie: Tie::Parent,
@@ -308,6 +325,12 @@ fn export_against_installed_campaigns() -> Result<()> {
         let pack = game::open_pack(&build(&game, config, out.path(), |_| {})?)?;
         let rules =
             String::from_utf8(raw(&pack, &format!("script/campaign/mod/{key}_rules.lua"))?)?;
+        for historical in [EMPRESS_HE, GUAN_YU, DENG_AI, LIU_CHENG] {
+            assert!(rules.contains(&format!(
+                "{{\"{historical}\", \"{}\"}}",
+                roster.recruits[historical].subtype
+            )));
+        }
         assert!(rules.contains(&format!(
             r#"local starting_traits = {{ "{COMMITTED}", "3k_main_ceo_trait_physical_one-eyed" }}"#
         )));

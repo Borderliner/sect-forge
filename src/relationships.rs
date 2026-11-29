@@ -4,6 +4,7 @@ use anyhow::{Context, Result, ensure};
 use rpfm_lib::files::pack::Pack;
 use serde::{Deserialize, Serialize};
 
+use crate::game::historical_officers::{self, RecruitCatalog};
 use crate::{
     caab::{Document, Edit},
     config::{CAMPAIGN, Config, Officer},
@@ -122,7 +123,11 @@ pub(crate) fn write_bond_triggers(
 
 /// The new-campaign script applies native memories. Clear the selected historical
 /// pairs' stored scores and memories first, so older memories cannot cancel that choice.
-pub(crate) fn prepare_startpos(bytes: Vec<u8>, links: &[Relationship]) -> Result<Vec<u8>> {
+pub(crate) fn prepare_startpos(
+    bytes: Vec<u8>,
+    links: &[Relationship],
+    recruits: &BTreeSet<String>,
+) -> Result<Vec<u8>> {
     let pairs: Vec<_> = links
         .iter()
         .filter_map(|link| match (&link.first, link.tie, &link.second) {
@@ -144,6 +149,13 @@ pub(crate) fn prepare_startpos(bytes: Vec<u8>, links: &[Relationship]) -> Result
     }
     let mut selected = HashSet::new();
     for (a, b) in pairs {
+        // A summoned character has no relationship history in the opening world.
+        if [a, b]
+            .into_iter()
+            .any(|key| recruits.contains(key) && !ids.contains_key(key.as_str()))
+        {
+            continue;
+        }
         let id = |key: &str| {
             ids.get(key)
                 .copied()
@@ -195,11 +207,12 @@ pub(crate) struct Historical {
 }
 pub(crate) struct Roster {
     pub people: BTreeMap<String, Historical>,
+    pub recruits: RecruitCatalog,
     labels: HashMap<String, String>,
     families: HashMap<String, Family>,
 }
 
-fn display_key(key: &str) -> String {
+pub(crate) fn display_key(key: &str) -> String {
     let name = key
         .split_once("_historical_")
         .or_else(|| key.split_once("_ancestral_"))
@@ -225,7 +238,10 @@ impl Roster {
         };
         let path = format!("campaigns/{CAMPAIGN}/startpos_romance.esf");
         let (_, world) = trom::campaign_documents(&game::raw(base, &path)?)?;
-        Self::from_world(&world, &loc)
+        let mut roster = Self::from_world(&world, &loc)?;
+        let sources = crate::unlocks::Sources::new(&game.pack, packs.iter());
+        roster.recruits = historical_officers::catalog(&sources, &loc)?;
+        Ok(roster)
     }
 
     pub(crate) fn from_world(w: &Document, loc: &Localization) -> Result<Self> {
@@ -333,6 +349,7 @@ impl Roster {
         }
         Ok(Self {
             people,
+            recruits: RecruitCatalog::new(),
             labels,
             families,
         })
@@ -357,8 +374,41 @@ impl Roster {
         out.join("   ")
     }
 
+    pub(crate) fn recruit_status(&self, key: &str) -> String {
+        if let Some(active) = self.people.get(key) {
+            let age = active
+                .age
+                .map(|n| format!(" · age {n}"))
+                .unwrap_or_default();
+            let faction = if active.faction.is_empty() {
+                "In the campaign"
+            } else {
+                &active.faction
+            };
+            return format!("{faction}{age}");
+        }
+        if let Some(year) = self
+            .recruits
+            .get(key)
+            .and_then(|r| r.birth_year)
+            .filter(|&y| y > 190)
+        {
+            return format!("Born {year} · summon as an adult");
+        }
+        if self.labels.contains_key(key) {
+            "Inactive in 190 · summon as an adult".into()
+        } else {
+            "Absent in 190 · summon as an adult".into()
+        }
+    }
+
     pub fn validate(&self, config: &Config, male: bool, links: &[Relationship]) -> Result<()> {
         let mut families = self.families.clone();
+        for key in &config.historical_officers {
+            if !self.people.contains_key(key) {
+                families.remove(key);
+            }
+        }
         let mut selected = BTreeSet::new();
         let mut parentage_changed = false;
         let details = |p: &Person| -> Result<(bool, Option<u32>)> {
@@ -372,6 +422,13 @@ impl Roster {
                     (!o.female, o.age.map(u32::from))
                 }
                 Person::Historical(k) => {
+                    if !self.people.contains_key(k)
+                        && config.historical_officers.contains(k)
+                        && let Some(recruit) = self.recruits.get(k)
+                    {
+                        // The game chooses the summoned adult's age.
+                        return Ok((recruit.male, None));
+                    }
                     let h = self.people.get(k).with_context(|| {
                         format!("{} is unavailable in this campaign.", display_key(k))
                     })?;
@@ -515,7 +572,7 @@ mod tests {
                 }
             }
             assert_eq!(rows.groups.len(), expected.len() + 1);
-            let result = prepare_startpos(bytes, std::slice::from_ref(&choice))?;
+            let result = prepare_startpos(bytes, std::slice::from_ref(&choice), &BTreeSet::new())?;
             let (_, after) = trom::campaign_documents(&result)?;
             let actual: Vec<Vec<u8>> = after
                 .one(&after.root, "RELATIONSHIP")?
@@ -556,6 +613,7 @@ mod tests {
         };
         let daughter = Person::Historical("daughter".into());
         let mut roster = Roster {
+            recruits: RecruitCatalog::new(),
             people: BTreeMap::from([(
                 "daughter".into(),
                 Historical {

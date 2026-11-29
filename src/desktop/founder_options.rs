@@ -669,6 +669,109 @@ impl Editor {
     }
 
     pub(super) fn officers(&self, cx: &mut Context<Self>) -> gpui::AnyElement {
+        let base = (self.config.trom_compat, self.config.expanded_compat);
+        let catalog = self
+            .relationship_editor
+            .rosters
+            .get(&base)
+            .and_then(Option::as_ref);
+        if self.relationship_editor.picking_officers {
+            let mut picker = self.catalog_column().gap_2().child(
+                row_ui().gap_3().items_center()
+                    .child(control("back-to-roster", false).child("← Starting officers")
+                        .on_click(cx.listener(|s, _, window, cx| {
+                            s.relationship_editor.picking_officers = false;
+                            s.clear_search(window, cx);
+                            cx.notify();
+                        })))
+                    .child(caption(format!("Starting officers · {} / {MAX_OFFICERS} places filled", self.config.officer_count()))))
+                .child(body("Serving officers transfer to your court. Absent and deceased characters are summoned as adults. Living children keep their age."));
+            let roster = match catalog {
+                Some(Ok(r)) => r,
+                Some(Err(error)) => {
+                    return picker
+                        .child(notice(error.clone(), CINNABAR))
+                        .into_any_element();
+                }
+                None => {
+                    return picker
+                        .child(body(
+                            "Reading historical characters from the selected campaign…",
+                        ))
+                        .into_any_element();
+                }
+            };
+            let query = self.query(cx);
+            let mut entries = roster
+                .recruits
+                .iter()
+                .filter_map(|(key, candidate)| {
+                    let class = CLASSES
+                        .iter()
+                        .find(|c| c.0 == candidate.subtype)
+                        .map(|c| c.1)
+                        .unwrap_or(candidate.subtype.trim_start_matches("3k_general_"));
+                    let status = roster.recruit_status(key);
+                    super::matches_text(&query, &[&candidate.name, key, &status, class])
+                        .then_some((key, &candidate.name, class, status))
+                })
+                .collect::<Vec<_>>();
+            entries.sort_by(|a, b| a.1.cmp(b.1).then(a.0.cmp(b.0)));
+            let page = self.catalog_page(Catalog::Characters, entries.len());
+            picker = picker
+                .child(self.search_box())
+                .child(self.pagination(Catalog::Characters, page, cx))
+                .child(
+                    self.catalog_results(
+                        Catalog::Characters,
+                        col()
+                            .gap_1()
+                            .when(entries.is_empty(), |c| {
+                                c.child(body("No matching historical characters."))
+                            })
+                            .children(entries[page.range()].iter().map(
+                                |(key, name, class, status)| {
+                                    let key = (*key).clone();
+                                    let selected = self.config.historical_officers.contains(&key);
+                                    row_ui()
+                                        .gap_2()
+                                        .items_center()
+                                        .px_2()
+                                        .py_1()
+                                        .child(
+                                            col()
+                                                .flex_1()
+                                                .min_w_0()
+                                                .child(caption((*name).clone()))
+                                                .child(body(format!("{class} · {status}"))),
+                                        )
+                                        .child(
+                                            Button::new(SharedString::from(format!(
+                                                "recruit-{key}"
+                                            )))
+                                            .label(if selected { "Remove" } else { "Recruit" })
+                                            .tooltip(key.clone())
+                                            .disabled(
+                                                !selected
+                                                    && self.config.officer_count() >= MAX_OFFICERS,
+                                            )
+                                            .on_click(cx.listener(move |s, _, _, cx| {
+                                                if selected {
+                                                    s.remove_historical_officer(&key);
+                                                } else if s.config.officer_count() < MAX_OFFICERS {
+                                                    s.config
+                                                        .historical_officers
+                                                        .insert(key.clone());
+                                                }
+                                                s.edited(cx);
+                                            })),
+                                        )
+                                },
+                            )),
+                    ),
+                );
+            return picker.into_any_element();
+        }
         col()
             .gap_3()
             .child(
@@ -680,16 +783,26 @@ impl Editor {
                             .flex_1()
                             .child(caption(format!(
                                 "Starting officers · {} / {MAX_OFFICERS}",
-                                self.config.officers.len()
+                                self.config.officer_count()
                             )))
                             .child(body("Starting officers join your court on turn one.")),
                     )
                     .child(
+                        Button::new("add-historical-officer")
+                            .label("Recruit historical")
+                            .on_click(cx.listener(|s, _, window, cx| {
+                                s.relationship_editor.picking_officers = true;
+                                s.load_relationships(cx);
+                                s.clear_search(window, cx);
+                                cx.notify();
+                            })),
+                    )
+                    .child(
                         Button::new("add-officer")
                             .label("Create officer")
-                            .disabled(self.config.officers.len() >= MAX_OFFICERS)
+                            .disabled(self.config.officer_count() >= MAX_OFFICERS)
                             .on_click(cx.listener(|s, _, window, cx| {
-                                if s.config.officers.len() >= MAX_OFFICERS {
+                                if s.config.officer_count() >= MAX_OFFICERS {
                                     return;
                                 }
                                 let i = s.config.officers.len();
@@ -707,6 +820,33 @@ impl Editor {
                             })),
                     ),
             )
+            .children(self.config.historical_officers.iter().map(|key| {
+                let roster = catalog.and_then(|r| r.as_ref().ok());
+                let person = roster.and_then(|r| r.recruits.get(key));
+                let name = person
+                    .map(|r| r.name.clone())
+                    .unwrap_or_else(|| crate::relationships::display_key(key));
+                let status = match (roster, person) {
+                    (Some(r), Some(_)) => r.recruit_status(key),
+                    (Some(_), None) => "Unavailable in the selected campaign".into(),
+                    _ => "Historical officer".into(),
+                };
+                let key = key.clone();
+                panel().child(
+                    row_ui()
+                        .gap_3()
+                        .items_center()
+                        .child(col().flex_1().child(caption(name)).child(body(status)))
+                        .child(
+                            control(format!("remove-historical-{key}"), false)
+                                .child("Remove")
+                                .on_click(cx.listener(move |s, _, _, cx| {
+                                    s.remove_historical_officer(&key);
+                                    s.edited(cx);
+                                })),
+                        ),
+                )
+            }))
             .children(self.config.officers.iter().enumerate().map(|(index, o)| {
                 let class = CLASSES
                     .iter()
@@ -751,5 +891,24 @@ impl Editor {
                 )
             }))
             .into_any_element()
+    }
+
+    fn remove_historical_officer(&mut self, key: &str) {
+        self.config.historical_officers.remove(key);
+        let base = (self.config.trom_compat, self.config.expanded_compat);
+        let only_available_as_summon = self
+            .relationship_editor
+            .rosters
+            .get(&base)
+            .and_then(Option::as_ref)
+            .and_then(|r| r.as_ref().ok())
+            .is_some_and(|r| !r.people.contains_key(key));
+        if only_available_as_summon {
+            let person = crate::relationships::Person::Historical(key.to_owned());
+            self.config
+                .relationships
+                .retain(|r| r.first != person && r.second != person);
+            self.relationship_editor.clear_selection();
+        }
     }
 }

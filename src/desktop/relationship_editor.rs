@@ -5,7 +5,8 @@ use std::collections::BTreeMap;
 #[derive(Default)]
 pub(super) struct RelationshipEditor {
     // The absence of a result means the background read is still running.
-    rosters: BTreeMap<(bool, bool), Option<Result<Roster, String>>>,
+    pub(super) rosters: BTreeMap<(bool, bool), Option<Result<Roster, String>>>,
+    pub(super) picking_officers: bool,
     pair: [Option<Person>; 2],
     side: usize,
     tie: Tie,
@@ -20,7 +21,10 @@ impl RelationshipEditor {
 }
 impl Editor {
     pub(super) fn load_relationships(&mut self, cx: &mut Context<Self>) {
-        if self.founder_tab != FounderTab::Relationships {
+        if !matches!(
+            self.founder_tab,
+            FounderTab::Relationships | FounderTab::Officers
+        ) {
             return;
         }
         let Some(game) = self.library.as_ref().map(|l| l.game.clone()) else {
@@ -77,6 +81,7 @@ impl Editor {
                 .people
                 .get(k)
                 .map(|h| h.name.clone())
+                .or_else(|| roster.recruits.get(k).map(|r| r.name.clone()))
                 .unwrap_or_else(|| format!("{k} (unavailable)")),
         }
     }
@@ -107,12 +112,27 @@ impl Editor {
             ));
         }
         let start = people.len();
+        for k in &self.config.historical_officers {
+            if !roster.people.contains_key(k)
+                && let Some(recruit) = roster.recruits.get(k)
+            {
+                people.push((
+                    Person::Historical(k.clone()),
+                    recruit.name.clone(),
+                    "Historical starting officer".into(),
+                ));
+            }
+        }
         for (key, h) in &roster.people {
             let age = h.age.map(|a| format!(" · age {a}")).unwrap_or_default();
             people.push((
                 Person::Historical(key.clone()),
                 h.name.clone(),
-                format!("{}{age}", h.faction),
+                if self.config.historical_officers.contains(key) {
+                    format!("Historical starting officer · {}{age}", h.faction)
+                } else {
+                    format!("{}{age}", h.faction)
+                },
             ));
         }
         people[start..].sort_by(|a, b| a.1.cmp(&b.1).then(a.0.cmp(&b.0)));

@@ -12,6 +12,7 @@ use serde_json::Value;
 mod campaign_tests;
 mod officers;
 mod starting_inventory;
+use crate::game::historical_officers::{self, RecruitCatalog};
 
 use crate::{
     buildings, campaign_actions,
@@ -124,6 +125,16 @@ pub fn build(game: &Game, config: Config, output: &Path, report: impl Fn(&str)) 
         .as_ref()
         .or(trom_packs.as_ref())
         .map(|[a, b]| [a, b]);
+    let recruits = if config.historical_officers.is_empty() {
+        RecruitCatalog::new()
+    } else {
+        let sources = unlocks::Sources::new(&game.pack, campaign_packs.into_iter().flatten());
+        let mut candidates = historical_officers::catalog(&sources, &Localization::new())?;
+        config.historical_officers.iter().map(|key| {
+            let person = candidates.remove(key).with_context(|| format!("Historical officer {key} is unavailable in the selected campaign. Remove them or switch campaign compatibility."))?;
+            Ok((key.clone(), person))
+        }).collect::<Result<RecruitCatalog>>()?
+    };
     if characters.clone().any(|c| c.starting_career.is_some()) {
         let careers = match (&expanded_packs, &trom_packs) {
             (Some([regions, characters]), _) => game.expanded_careers(regions, characters)?,
@@ -192,8 +203,12 @@ pub fn build(game: &Game, config: Config, output: &Path, report: impl Fn(&str)) 
                 format!("Apply {}’s {} campaign playstyle", warlord.name, mode.key())
             })?;
         }
-        let generated = crate::relationships::prepare_startpos(generated, &config.relationships)
-            .with_context(|| format!("Set starting social relationships in {}", mode.key()))?;
+        let generated = crate::relationships::prepare_startpos(
+            generated,
+            &config.relationships,
+            &config.historical_officers,
+        )
+        .with_context(|| format!("Set starting social relationships in {}", mode.key()))?;
         let generated = starting_inventory::prepare(generated, &config, &equipment)?;
         add(&mut pack, &path, &generated)?;
     }
@@ -250,7 +265,7 @@ pub fn build(game: &Game, config: Config, output: &Path, report: impl Fn(&str)) 
         }
     }
     crate::relationships::write_bond_triggers(&mut pack, &key, &config.relationships)?;
-    scripts(&mut pack, &config, site, &key, &equipment)?;
+    scripts(&mut pack, &config, site, &key, &equipment, &recruits)?;
     add_loc(&mut pack, &format!("text/db/{key}.loc"), loc)?;
     pack.set_dependencies(dependencies.into_iter().map(|name| (true, name)).collect());
 
@@ -262,7 +277,7 @@ pub fn build(game: &Game, config: Config, output: &Path, report: impl Fn(&str)) 
     let staged = stage.path().join(&filename);
     game::save(&mut pack, &staged)?;
     let saved = game::open_pack(&staged)?;
-    verify(&pack, &saved, &config)?;
+    verify(&pack, &saved, &config, &recruits)?;
     if let Some(playstyle) = &playstyle {
         warlords::Sources::validate_pack(&saved, playstyle, &key)?;
     } else {
@@ -369,7 +384,7 @@ fn character_artwork(
     Ok(result)
 }
 
-fn verify(original: &Pack, saved: &Pack, config: &Config) -> Result<()> {
+fn verify(original: &Pack, saved: &Pack, config: &Config, recruits: &RecruitCatalog) -> Result<()> {
     ensure!(
         original.dependencies() == saved.dependencies(),
         "Saved pack dependencies differ from the export"
@@ -392,7 +407,9 @@ fn verify(original: &Pack, saved: &Pack, config: &Config) -> Result<()> {
         let key = config.key();
         let founder = world.record("PERSISTENT_CHARACTER", 10, &format!("{key}_leader"))?;
         if !config.relationships.is_empty() {
-            let roster = crate::relationships::Roster::from_world(&world, &Localization::new())?;
+            let mut roster =
+                crate::relationships::Roster::from_world(&world, &Localization::new())?;
+            roster.recruits = recruits.clone();
             let gender = founder.fields()[4]
                 .fields()
                 .get(5)
@@ -1110,6 +1127,7 @@ fn scripts(
     site: &Settlement,
     key: &str,
     selected: &game::EquipmentCatalog,
+    recruits: &RecruitCatalog,
 ) -> Result<()> {
     add(
         pack,
@@ -1182,6 +1200,11 @@ fn scripts(
         })
         .collect::<Vec<_>>()
         .join(", ");
+    let historical = recruits
+        .iter()
+        .map(|(template, recruit)| format!("{{\"{template}\", \"{}\"}}", recruit.subtype))
+        .collect::<Vec<_>>()
+        .join(", ");
     for (marker, value) in [
         ("__FACTION_KEY__", key),
         ("__STARTING_TRAITS__", traits.as_str()),
@@ -1190,6 +1213,7 @@ fn scripts(
             config.starting_career.as_deref().unwrap_or(""),
         ),
         ("__STARTING_OFFICERS__", officers.as_str()),
+        ("__HISTORICAL_OFFICERS__", historical.as_str()),
         ("__STARTING_RELATIONSHIPS__", relationships.as_str()),
         ("__STARTING_ANCILLARIES__", equipment.as_str()),
         ("__START_REGION__", site.key.as_str()),

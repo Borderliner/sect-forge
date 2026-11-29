@@ -1,4 +1,8 @@
-use std::{collections::BTreeMap, path::PathBuf, sync::LazyLock};
+use std::{
+    collections::{BTreeMap, BTreeSet},
+    path::PathBuf,
+    sync::LazyLock,
+};
 
 use anyhow::{Context, Result, ensure};
 use regex::Regex;
@@ -199,6 +203,8 @@ pub struct Config {
     pub character: CharacterBuild,
     #[serde(default, skip_serializing_if = "Vec::is_empty")]
     pub officers: Vec<Officer>,
+    #[serde(default, skip_serializing_if = "BTreeSet::is_empty")]
+    pub historical_officers: BTreeSet<String>,
     #[serde(default, skip_serializing_if = "Vec::is_empty")]
     pub relationships: Vec<crate::relationships::Relationship>,
     pub primary_colour: String,
@@ -261,6 +267,7 @@ impl Default for Config {
                 ..Default::default()
             },
             officers: Vec::new(),
+            historical_officers: BTreeSet::new(),
             relationships: Vec::new(),
             primary_colour: "A34434".into(),
             secondary_colour: "D3AD6C".into(),
@@ -401,6 +408,10 @@ impl Config {
             })
     }
 
+    pub(crate) fn officer_count(&self) -> usize {
+        self.officers.len() + self.historical_officers.len()
+    }
+
     pub fn validated(mut self) -> Result<Self> {
         ensure!(
             (MIN_FOUNDER_AGE..=MAX_FOUNDER_AGE).contains(&self.founder_age),
@@ -430,8 +441,14 @@ impl Config {
             "Base attributes must be between {MIN_ATTRIBUTE} and {MAX_ATTRIBUTE}."
         );
         ensure!(
-            self.officers.len() <= MAX_OFFICERS,
+            self.officer_count() <= MAX_OFFICERS,
             "Choose up to {MAX_OFFICERS} starting officers."
+        );
+        ensure!(
+            self.historical_officers
+                .iter()
+                .all(|key| ART_SET.is_match(key) && !key.starts_with("sects_")),
+            "Invalid historical officer template."
         );
         for (index, officer) in self.officers.iter_mut().enumerate() {
             ensure!(

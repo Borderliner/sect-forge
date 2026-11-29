@@ -809,6 +809,11 @@ impl Editor {
         self.workspace_scroll.set_offset(point(px(0.), px(0.)));
         let placeholder = if self.page == Page::Founder && self.founder_tab == FounderTab::Career {
             "Search a name, stat or bonus, e.g. reduced faction-wide army upkeep"
+        } else if self.page == Page::Founder
+            && self.founder_tab == FounderTab::Officers
+            && self.relationship_editor.picking_officers
+        {
+            "Search historical officers by name, faction or class"
         } else {
             "Search by name"
         };
@@ -1845,14 +1850,16 @@ impl Editor {
 
     fn in_character_catalog(&self) -> bool {
         self.page == Page::Founder
-            && matches!(
-                self.founder_tab,
-                FounderTab::Career
-                    | FounderTab::Portrait
-                    | FounderTab::Traits
-                    | FounderTab::Loadout
-                    | FounderTab::Relationships
-            )
+            && ((self.founder_tab == FounderTab::Officers
+                && self.relationship_editor.picking_officers)
+                || matches!(
+                    self.founder_tab,
+                    FounderTab::Career
+                        | FounderTab::Portrait
+                        | FounderTab::Traits
+                        | FounderTab::Loadout
+                        | FounderTab::Relationships
+                ))
     }
 
     fn founder(&self, window: &mut Window, cx: &mut Context<Self>) -> AnyElement {

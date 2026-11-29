@@ -21997,6 +21997,17 @@
                 localised_key_order: [],
             ),
         ],
+        "ui_display_sets_tables": [
+            (version: 0, fields: [
+                (name: "key", field_type: StringU8, is_key: true, is_filename: false, description: "", ca_order: 0, is_bitwise: 0, enum_values: {}),
+            ], localised_fields: [], localised_key_order: []),
+        ],
+        "ui_display_set_items_tables": [
+            (version: 0, fields: [
+                (name: "image", field_type: StringU8, is_key: true, is_filename: true, description: "", ca_order: 1, is_bitwise: 0, enum_values: {}),
+                (name: "set", field_type: StringU8, is_key: true, is_filename: false, description: "", ca_order: 0, is_bitwise: 0, enum_values: {}),
+            ], localised_fields: [], localised_key_order: []),
+        ],
         "variants_tables": [
             (
                 version: 6,
