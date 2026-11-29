@@ -33,7 +33,7 @@
 
 1. **Set your identity.** Download `sect-forge.exe` from the [latest release](https://github.com/Borderliner/sect-forge/releases/latest) and launch it. Sect Forge finds your Steam installation and Workshop packs. Use **Game folder…** to point it at another installation. Name your faction, choose its colours, and select **Sect**, **Cult**, or **Warlord**.
 2. **Create a founder.** Pick a class and portrait, set their base attributes, then choose their career, traits, and equipment. The career supplies the in-game background and its effects. Each name has a **Reroll** button. The chosen portrait determines the given-name pool and titles like *Brotherhood* or *Sisterhood*.
-3. **Pick a settlement.** Choose a marker on the 190 CE map or search by name, owner, or settlement type. The map shows each available start alongside the vanilla warlords.
+3. **Pick a settlement.** Choose a marker on the 190 CE map or search by name, owner, or settlement type. Use the mouse wheel or the **+** and **−** buttons to zoom. Warlord portraits, settlement markers, and their names grow with the map. Click the zoom percentage to return to 100%.
 4. **Export the pack.** Open **Review & export**, check the filename and campaign rules, and click **Export mod pack**. The default folder is `%LOCALAPPDATA%\SectForge\mods`. Enable the exported pack in your mod manager and start a fresh 190 CE campaign. **Save project…** stores your editable choices as JSON.
 
 Sect Forge remembers the last folder where you opened or saved a project, separately from the pack export folder. Both can be mapped drives or Windows network shares.

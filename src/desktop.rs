@@ -43,6 +43,7 @@ mod equipment_picker;
 mod folders;
 mod founder_options;
 mod game_font;
+mod map_portraits;
 mod name_generator;
 mod relationship_editor;
 #[cfg(windows)]
@@ -114,6 +115,7 @@ impl AssetSource for Artwork {
 struct Library {
     game: Arc<Game>,
     art_id: usize,
+    map_portraits: HashMap<&'static str, Arc<gpui::RenderImage>>,
     portraits: Vec<Portrait>,
     careers: Result<Vec<Career>, String>,
     trom_careers: Option<Result<Vec<Career>, String>>,
@@ -525,6 +527,7 @@ impl Editor {
             let path = chosen.context("Choose the folder where Three Kingdoms is installed.")?;
             let game = Arc::new(Game::open(&path)?);
             let portraits = portraits::catalog(&game.pack, None)?;
+            let map_portraits = map_portraits::load(&game.pack);
             let workshop = game::workshop_packs();
             let careers = game.careers(&[]).map_err(|error| format!("{error:#}"));
             let catalog = CharacterCatalog::read(&game, None).map_err(|error| format!("{error:#}"));
@@ -551,6 +554,7 @@ impl Editor {
                     game,
                     art_id,
                     portraits,
+                    map_portraits,
                     careers,
                     trom_careers,
                     catalog,
@@ -3023,52 +3027,51 @@ impl Editor {
                 let Some((x, y)) = position else { continue };
                 let primary = colour(&warlord.primary, LINE);
                 let secondary = colour(&warlord.secondary, GOLD);
-                let path = format!(
-                    "ui/characters/{}/stills/mini/{}.png",
-                    warlord.portrait, warlord.portrait
-                );
+                let face = self
+                    .library
+                    .as_ref()
+                    .and_then(|lib| lib.map_portraits.get(warlord.portrait.as_str()));
                 map = map.child(
-                    div()
+                    self.map_pin(x * width, (1. - y) * height, 24.)
                         .id(SharedString::from(format!("warlord-{}", warlord.name)))
                         .group("warlord")
-                        .absolute()
-                        .left(px(x * width - 12.))
-                        .top(px((1. - y) * height - 12.))
                         .child(
                             div()
-                                .size(px(24.))
+                                .size_full()
+                                .flex()
+                                .items_center()
+                                .justify_center()
                                 .rounded_full()
                                 .overflow_hidden()
-                                .border_1()
+                                .border(self.map_px(1.))
                                 .border_color(rgb(secondary))
                                 .bg(rgb(primary))
-                                .child(picture(self.art(&path), "♙", ObjectFit::Cover)),
+                                .text_size(self.map_px(14.))
+                                .child(match face {
+                                    Some(face) => img(face.clone())
+                                        .size_full()
+                                        .rounded_full()
+                                        .into_any_element(),
+                                    None => div().child("♙").into_any_element(),
+                                }),
                         )
                         .child(
-                            div()
-                                .absolute()
-                                .left(px(24.))
+                            self.map_label(8.)
                                 .top(px(0.))
                                 .hidden()
                                 .group_hover("warlord", |style| style.visible())
-                                .whitespace_nowrap()
-                                .bg(rgb(INK))
-                                .border_1()
+                                .border(self.map_px(1.))
                                 .border_color(rgb(secondary))
-                                .rounded(px(3.))
-                                .px_2()
-                                .text_size(px(11.))
+                                .rounded(self.map_px(3.))
                                 .child(warlord.name.clone()),
                         ),
                 );
             }
             if !self.config.expanded_compat {
                 map = map.child(
-                    div()
-                        .absolute()
-                        .left(px(389. * width / 892. - 4.))
-                        .top(px((702.5 - 193.) * height / 702.5 - 4.))
-                        .child(dot(CINNABAR, 8.)),
+                    self.map_pin(389. * width / 892., (702.5 - 193.) * height / 702.5, 8.)
+                        .rounded_full()
+                        .bg(rgb(CINNABAR)),
                 );
             }
         }
@@ -3259,6 +3262,30 @@ impl Editor {
             .into_any_element()
     }
 
+    fn map_px(&self, at_fit: f32) -> Pixels {
+        px(at_fit * self.zoom)
+    }
+
+    fn map_pin(&self, center_x: f32, center_y: f32, diameter_at_fit: f32) -> Div {
+        let diameter = self.map_px(diameter_at_fit);
+        div()
+            .absolute()
+            .left(px(center_x) - diameter * 0.5)
+            .top(px(center_y) - diameter * 0.5)
+            .size(diameter)
+    }
+
+    fn map_label(&self, padding_at_fit: f32) -> Div {
+        div()
+            .absolute()
+            .left(relative(1.))
+            .whitespace_nowrap()
+            .bg(rgb(INK))
+            .px(self.map_px(padding_at_fit))
+            .text_size(self.map_px(11.))
+            .line_height(relative(1.35))
+    }
+
     fn site_marker(
         &self,
         site: &Settlement,
@@ -3269,45 +3296,38 @@ impl Editor {
     ) -> Stateful<Div> {
         let key = site.key.clone();
         let colour = if current { PAPER } else { site_colour(site) };
-        let radius = if current { 15. } else { 9. };
-        div()
-            .id(SharedString::from(format!("marker-{key}")))
-            .group("site-marker")
-            .absolute()
-            .cursor_pointer()
-            .left(px(f32::from(site.x) * width / 892. - radius / 2.))
-            .top(px(
-                (702.5 - f32::from(site.y)) * height / 702.5 - radius / 2.
-            ))
-            .child(
-                div()
-                    .size(px(radius))
-                    .rounded_full()
-                    .border_1()
-                    .border_color(rgb(INK))
-                    .bg(rgb(colour)),
-            )
-            .child(
-                div()
-                    .absolute()
-                    .left(px(radius + 2.))
-                    .top(px(-3.))
-                    .whitespace_nowrap()
-                    .text_size(px(11.))
-                    .px_1()
-                    .bg(rgb(INK))
-                    .rounded(px(2.))
-                    .when(!current, |element| {
-                        element
-                            .hidden()
-                            .group_hover("site-marker", |style| style.visible())
-                    })
-                    .child(site.name.clone()),
-            )
-            .on_click(cx.listener(move |this, _, _, cx| {
-                this.config.start_region = key.clone();
-                this.edited(cx);
-            }))
+        self.map_pin(
+            f32::from(site.x) * width / 892.,
+            (702.5 - f32::from(site.y)) * height / 702.5,
+            if current { 15. } else { 9. },
+        )
+        .id(SharedString::from(format!("marker-{key}")))
+        .group("site-marker")
+        .cursor_pointer()
+        .child(
+            div()
+                .size_full()
+                .rounded_full()
+                .border(self.map_px(1.))
+                .border_color(rgb(INK))
+                .bg(rgb(colour)),
+        )
+        .child(
+            self.map_label(4.)
+                .ml(self.map_px(2.))
+                .top(self.map_px(-3.))
+                .rounded(self.map_px(2.))
+                .when(!current, |element| {
+                    element
+                        .hidden()
+                        .group_hover("site-marker", |style| style.visible())
+                })
+                .child(site.name.clone()),
+        )
+        .on_click(cx.listener(move |this, _, _, cx| {
+            this.config.start_region = key.clone();
+            this.edited(cx);
+        }))
     }
 
     fn review(&self, cx: &mut Context<Self>) -> AnyElement {
