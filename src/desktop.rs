@@ -2714,22 +2714,43 @@ impl Editor {
         }
         let query = self.query(cx);
         let slot = self.slot;
-        let selected = self.character().starting_ancillaries.get(slot);
         let catalog = match self.equipment_catalog() {
             Ok(items) => items,
             Err(error) => return notice(error.to_owned(), GOLD).into_any_element(),
         };
         let element = self.character().element();
+        let gender = self
+            .officer_editor
+            .as_ref()
+            .map(|editor| self.config.officers[editor.index].female);
+        let worn = self
+            .character_catalog()
+            .ok()
+            .and_then(|c| c.attributes.as_ref().ok())
+            .and_then(|attrs| {
+                attrs
+                    .starting_equipment(self.character(), gender, self.attribute_mode)
+                    .ok()
+            })
+            .unwrap_or_else(|| self.character().starting_ancillaries.clone());
         let mut entries = catalog
             .iter()
             .filter(|(key, item)| {
                 item.slot == slot
                     && self.equipment_filters.matches(item, element)
-                    && (matches_text(&query, &[&item.title, key, &item.rarity, &item.description])
-                        || item
-                            .sets
-                            .iter()
-                            .any(|set| matches_text(&query, &[&set.title])))
+                    && (matches_text(
+                        &query,
+                        &[
+                            &item.title,
+                            key,
+                            &item.rarity,
+                            &item.description,
+                            item.weapon_type.map_or("", |kind| kind.label()),
+                        ],
+                    ) || item
+                        .sets
+                        .iter()
+                        .any(|set| matches_text(&query, &[&set.title])))
             })
             .collect::<Vec<_>>();
         entries.sort_by_cached_key(|(_, item)| (!item.fits(element), item.title.to_lowercase()));
@@ -2738,34 +2759,27 @@ impl Editor {
             .gap_2()
             .child(self.equipped_loadout(
                 catalog,
+                &worn,
                 window.viewport_size().height < px(780. * self.text_size.factor()),
                 cx,
             ))
-            .child(
-                row_ui()
-                    .gap_2()
-                    .child(div().flex_1().min_w_0().child(self.search_box()))
-                    .when(selected.is_some(), |row| {
-                        row.child(
-                            control("gear-default", false)
-                                .child(format!("Reset {slot} to default"))
-                                .on_click(cx.listener(move |this, _, _, cx| {
-                                    this.character_mut().starting_ancillaries.remove(slot);
-                                    this.edited(cx);
-                                })),
-                        )
-                    }),
-            )
-            .child(self.equipment_filter_bar(cx))
+            .child(self.search_box())
+            .child(self.equipment_filter_bar(catalog, cx))
+            .when(slot == "weapon", |view| {
+                view.child(equipment_picker::class_weapon_guide(
+                    catalog,
+                    &self.character().subtype,
+                ))
+            })
             .child(self.pagination(Catalog::Equipment, page, cx))
             .child(
                 self.catalog_results(
                     Catalog::Equipment,
                     col()
                         .gap_2()
-                        .children(self.equipped_set_summaries(catalog, cx))
+                        .children(self.equipped_set_summaries(catalog, &worn, cx))
                         .children(entries[page.range()].iter().map(|(key, item)| {
-                            let current = selected == Some(*key);
+                            let current = worn.get(slot) == Some(*key);
                             let key = (*key).clone();
                             let unavailable = item.unavailable.or_else(|| {
                                 (!item.fits(element))
@@ -2805,6 +2819,9 @@ impl Editor {
                                                 .flex_wrap()
                                                 .child(item.title.clone())
                                                 .child(caption(rarity).text_color(rgb(tone)))
+                                                .when_some(item.weapon_type, |line, kind| {
+                                                    line.child(caption(kind.label()))
+                                                })
                                                 .when_some(
                                                     item.modes.campaign_restriction(),
                                                     |line, label| line.child(caption(label)),
@@ -2821,9 +2838,9 @@ impl Editor {
                                             self.equipment_filters.mode,
                                         ))
                                         .children(
-                                            item.sets.iter().map(|set| {
-                                                equipment_set_lines(set, self.character())
-                                            }),
+                                            item.sets
+                                                .iter()
+                                                .map(|set| equipment_set_lines(set, &worn)),
                                         )
                                         .when(!item.description.is_empty(), |element| {
                                             element.child(body(item.description.clone()).w_full())
@@ -3690,13 +3707,16 @@ impl Editor {
     }
 }
 
-fn equipment_set_lines(set: &game::EquipmentSet, character: &crate::config::CharacterBuild) -> Div {
+fn equipment_set_lines(
+    set: &game::EquipmentSet,
+    worn: &std::collections::BTreeMap<String, String>,
+) -> Div {
     let mut selected = 0;
     let members = set
         .members
         .iter()
         .map(|(key, name)| {
-            if character.starting_ancillaries.values().any(|k| k == key) {
+            if worn.values().any(|k| k == key) {
                 selected += 1;
                 format!("✓ {name}")
             } else {

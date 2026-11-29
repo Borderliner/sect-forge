@@ -43,7 +43,7 @@ pub(super) fn filter_menu<T: Copy + Eq + 'static>(
                             }),
                     );
                 }
-                menu
+                menu.scrollable(true)
             }),
     )
 }

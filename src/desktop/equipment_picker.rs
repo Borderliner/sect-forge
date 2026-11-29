@@ -1,11 +1,11 @@
 use super::{catalog::filter_menu, ui_length};
-use std::collections::BTreeMap;
+use std::collections::{BTreeMap, BTreeSet};
 
 use gpui::{Context, Div, ObjectFit, div, prelude::*, px, rgb};
 
 use crate::{
-    config::{CLASSES, CharacterBuild, SLOTS},
-    game::{Equipment, EquipmentCatalog, EquipmentMode, EquipmentSet},
+    config::{CLASSES, SLOTS},
+    game::{Equipment, EquipmentCatalog, EquipmentMode, EquipmentSet, WeaponType},
 };
 
 use super::{
@@ -31,6 +31,7 @@ enum RarityFilter {
 #[derive(Clone, Copy, Default, PartialEq, Eq)]
 pub(super) struct EquipmentFilters {
     class: ClassFilter,
+    weapon_type: Option<WeaponType>,
     pub(super) mode: Option<EquipmentMode>,
     rarity: RarityFilter,
     removable: Option<bool>,
@@ -51,6 +52,9 @@ impl EquipmentFilters {
         };
         class_matches
             && rarity_matches
+            && item
+                .weapon_type
+                .is_none_or(|kind| self.weapon_type.is_none_or(|wanted| wanted == kind))
             && self.mode.is_none_or(|mode| item.modes.includes(mode))
             && self
                 .removable
@@ -60,7 +64,11 @@ impl EquipmentFilters {
 }
 
 impl Editor {
-    pub(super) fn equipment_filter_bar(&self, cx: &mut Context<Self>) -> Div {
+    pub(super) fn equipment_filter_bar(
+        &self,
+        catalog: &EquipmentCatalog,
+        cx: &mut Context<Self>,
+    ) -> Div {
         let filters = self.equipment_filters;
         let mut classes = vec![
             (ClassFilter::Current, "This character"),
@@ -88,6 +96,21 @@ impl Editor {
                 |this, v| this.equipment_filters.class = v,
                 cx,
             ))
+            .when(self.slot == "weapon", |row| {
+                let mut types: BTreeSet<_> =
+                    catalog.values().filter_map(|i| i.weapon_type).collect();
+                // Keep a filter removable even if the user changes to a campaign without that type.
+                types.extend(filters.weapon_type);
+                let mut choices = vec![(None, "All weapon types")];
+                choices.extend(types.into_iter().map(|kind| (Some(kind), kind.label())));
+                row.child(filter_menu(
+                    "Weapon type",
+                    choices,
+                    filters.weapon_type,
+                    |editor, kind| editor.equipment_filters.weapon_type = kind,
+                    cx,
+                ))
+            })
             .child(filter_menu(
                 "Game mode",
                 vec![
@@ -138,41 +161,26 @@ impl Editor {
     pub(super) fn equipped_loadout(
         &self,
         catalog: &EquipmentCatalog,
+        worn: &BTreeMap<String, String>,
         compact: bool,
         cx: &mut Context<Self>,
     ) -> Div {
         let character = self.character();
-        let (surname, given) = if let Some(editor) = &self.officer_editor {
-            let officer = &self.config.officers[editor.index];
-            (&officer.surname, &officer.forename)
-        } else {
-            (&self.config.surname, &self.config.forename)
-        };
+        let slot = self.slot;
+        let key = worn.get(slot);
+        let item = key.and_then(|k| catalog.get(k));
+        let chosen = character.starting_ancillaries.contains_key(slot);
+        let expanded = key.is_some() && self.inspecting.as_ref() == key;
         panel()
-            .p_3()
-            .gap_2()
+            .p_2()
+            .gap_1()
             .when(compact, |panel| panel.p_1())
-            .when(!compact, |panel| {
-                panel.child(
-                    row_ui()
-                        .items_center()
-                        .justify_between()
-                        .flex_wrap()
-                        .gap_2()
-                        .child(self.heading(format!("{surname} {given} · Starting equipment"), 20.))
-                        .child(caption(format!(
-                            "{} / {} selected",
-                            character.starting_ancillaries.len(),
-                            SLOTS.len()
-                        ))),
-                )
-            })
             .child(
                 row_ui()
                     .gap_2()
                     .flex_wrap()
                     .children(SLOTS.map(|(slot, _)| {
-                        let selected = character.starting_ancillaries.get(slot);
+                        let selected = worn.get(slot);
                         let item = selected.and_then(|key| catalog.get(key));
                         let title = item
                             .map(|i| i.title.as_str())
@@ -217,16 +225,103 @@ impl Editor {
                             }))
                     })),
             )
+            .child(
+                row_ui()
+                    .items_center()
+                    .flex_wrap()
+                    .gap_2()
+                    .px_1()
+                    .child(caption(format!(
+                        "Equipped {}",
+                        slot_title(slot).to_lowercase()
+                    )))
+                    .child(
+                        body(
+                            item.map(|i| i.title.as_str())
+                                .or(key.map(String::as_str))
+                                .unwrap_or("Campaign default")
+                                .to_owned(),
+                        )
+                        .text_color(rgb(PAPER)),
+                    )
+                    .when(item.is_some() && !chosen, |line| {
+                        line.child(caption("Campaign default"))
+                    })
+                    .when_some(item.and_then(|i| i.weapon_type), |line, kind| {
+                        line.child(caption(kind.label()))
+                    })
+                    .when_some(
+                        item.and_then(|i| RARITIES.iter().find(|(key, ..)| *key == i.rarity)),
+                        |line, (_, rarity, tone)| {
+                            line.child(caption(*rarity).text_color(rgb(*tone)))
+                        },
+                    )
+                    .when(item.is_none() && key.is_some(), |line| {
+                        line.child(caption("Unavailable in this catalog"))
+                    })
+                    .child(div().flex_1())
+                    .when_some(key.filter(|_| item.is_some()), |line, key| {
+                        let key = key.clone();
+                        line.child(
+                            control("pinned-item-details", expanded)
+                                .h(ui_length(24.))
+                                .px_2()
+                                .child(if expanded {
+                                    "Hide details"
+                                } else {
+                                    "Item details"
+                                })
+                                .on_click(cx.listener(move |editor, _, _, cx| {
+                                    editor.inspecting = (!expanded).then(|| key.clone());
+                                    cx.notify();
+                                })),
+                        )
+                    })
+                    .when(chosen, |line| {
+                        line.child(
+                            control("gear-default", false)
+                                .h(ui_length(24.))
+                                .px_2()
+                                .child("Use campaign default")
+                                .on_click(cx.listener(move |editor, _, _, cx| {
+                                    editor.character_mut().starting_ancillaries.remove(slot);
+                                    editor.inspecting = None;
+                                    editor.edited(cx);
+                                })),
+                        )
+                    }),
+            )
+            .when_some(item.filter(|_| expanded), |panel, item| {
+                panel.child(
+                    col()
+                        .id("pinned-equipment-details")
+                        .max_h(ui_length(105.))
+                        .overflow_y_scroll()
+                        .gap_1()
+                        .px_2()
+                        .py_1()
+                        .child(super::equipment_stat_lines(item, None))
+                        .children(
+                            item.sets
+                                .iter()
+                                .map(|set| super::equipment_set_lines(set, worn)),
+                        )
+                        .when(!item.description.is_empty(), |details| {
+                            details.child(body(item.description.clone()))
+                        }),
+                )
+            })
     }
 
     pub(super) fn equipped_set_summaries(
         &self,
         catalog: &EquipmentCatalog,
+        worn: &BTreeMap<String, String>,
         cx: &mut Context<Self>,
     ) -> Vec<Div> {
-        equipped_sets(self.character(), catalog)
+        equipped_sets(worn, catalog)
             .into_iter()
-            .map(|set| self.equipped_set(set, catalog, cx))
+            .map(|set| self.equipped_set(set, catalog, worn, cx))
             .collect()
     }
 
@@ -234,10 +329,11 @@ impl Editor {
         &self,
         set: &EquipmentSet,
         catalog: &EquipmentCatalog,
+        worn: &BTreeMap<String, String>,
         cx: &mut Context<Self>,
     ) -> Div {
         let character = self.character();
-        let missing = set.missing_members(character);
+        let missing = set.missing_from_loadout(worn);
         let count = (set.members.len() - missing.len()) as u32;
         let next = set.bonuses.iter().find(|bonus| bonus.pieces > count);
         let status = next.map_or_else(
@@ -315,11 +411,11 @@ impl Editor {
 }
 
 fn equipped_sets<'a>(
-    character: &CharacterBuild,
+    worn: &BTreeMap<String, String>,
     catalog: &'a EquipmentCatalog,
 ) -> Vec<&'a EquipmentSet> {
     let mut sets = BTreeMap::new();
-    for key in character.starting_ancillaries.values() {
+    for key in worn.values() {
         if let Some(item) = catalog.get(key) {
             for set in &item.sets {
                 sets.insert((&set.title, &set.key), set.as_ref());
@@ -327,6 +423,42 @@ fn equipped_sets<'a>(
         }
     }
     sets.into_values().collect()
+}
+
+pub(super) fn class_weapon_guide(catalog: &EquipmentCatalog, subtype: &str) -> Div {
+    let (name, tone) = CLASSES
+        .iter()
+        .find(|(key, ..)| *key == subtype)
+        .map_or(("Character", MUTED), |&(_, name, _, tone)| (name, tone));
+    let kinds = equippable_weapon_types(catalog, subtype.trim_start_matches("3k_general_"));
+    let names = kinds
+        .iter()
+        .map(|kind| kind.label())
+        .collect::<Vec<_>>()
+        .join(" · ");
+    row_ui()
+        .items_center()
+        .flex_wrap()
+        .gap_2()
+        .child(caption(format!("{name} can equip")).text_color(rgb(tone)))
+        .child(
+            body(if names.is_empty() {
+                "No known weapon types".to_owned()
+            } else {
+                names
+            })
+            .flex_1()
+            .min_w_0(),
+        )
+}
+
+fn equippable_weapon_types(catalog: &EquipmentCatalog, element: &str) -> BTreeSet<WeaponType> {
+    catalog
+        .values()
+        .filter(|item| item.fits(element))
+        .filter_map(|item| item.weapon_type)
+        .filter(|kind| *kind != WeaponType::Other)
+        .collect()
 }
 
 fn slot_title(slot: &str) -> &'static str {
@@ -343,8 +475,111 @@ fn slot_title(slot: &str) -> &'static str {
 #[cfg(test)]
 mod tests {
     use super::*;
+    use crate::config::CharacterBuild;
     use crate::game;
     use anyhow::{Context, Result};
+
+    #[test]
+    #[ignore = "requires installed Three Kingdoms, TROM and 190 Expanded"]
+    fn weapon_filters_and_pinned_loadouts_in_installed_campaigns() -> Result<()> {
+        use crate::{expanded, startpos::Mode, trom};
+        let game =
+            game::Game::open(&game::discover_game().context("Three Kingdoms installation")?)?;
+        let workshop = game::workshop_packs();
+        for (campaign, paths) in [
+            ("Vanilla", vec![]),
+            ("TROM", trom::packs(&workshop)?.to_vec()),
+            ("190 Expanded", expanded::packs(&workshop)?.to_vec()),
+        ] {
+            let packs = paths
+                .iter()
+                .map(|path| game::open_pack(path))
+                .collect::<Result<Vec<_>>>()?;
+            let data = game.campaign_ceos(match packs.as_slice() {
+                [a, b] => Some([a, b]),
+                [] => None,
+                _ => unreachable!(),
+            })?;
+            let items = data.equipment()?;
+            let stats = data.attributes()?;
+            let spear = "3k_main_ancillary_weapon_two_handed_spear_common";
+            let sky_piercer = "3k_main_ancillary_weapon_trident_halberd";
+            let sword = "3k_main_ancillary_weapon_double_edged_sword_common";
+            for (key, expected) in [
+                (spear, WeaponType::Spear),
+                (sword, WeaponType::Sword),
+                (sky_piercer, WeaponType::Halberd),
+                (
+                    "3k_main_ancillary_weapon_green_dragon_crescent_blade",
+                    WeaponType::Glaive,
+                ),
+                ("3k_ytr_ancillary_weapon_staff_common", WeaponType::Staff),
+                (
+                    "3k_main_ancillary_weapon_dual_swords_common",
+                    WeaponType::DualSwords,
+                ),
+                (
+                    "3k_ytr_ancillary_weapon_2h_ball_mace_common",
+                    WeaponType::Mace,
+                ),
+            ] {
+                assert_eq!(items[key].weapon_type, Some(expected), "{campaign} {key}");
+            }
+            if campaign == "190 Expanded" {
+                assert_eq!(
+                    items["3k_main_ancillary_weapon_sword_and_shield_common"].weapon_type,
+                    Some(WeaponType::SwordAndShield)
+                );
+            }
+            let filter = EquipmentFilters {
+                weapon_type: Some(WeaponType::Spear),
+                ..Default::default()
+            };
+            assert!(
+                filter.matches(&items[spear], "wood") && !filter.matches(&items[sword], "earth")
+            );
+            assert!(!filter.matches(&items[spear], "earth"));
+            assert!(filter.matches(&items["3k_main_ancillary_mount_red_hare"], "earth"));
+            let commander = equippable_weapon_types(&items, "earth");
+            assert!(
+                commander.contains(&WeaponType::Sword) && !commander.contains(&WeaponType::Spear),
+                "{campaign} commander {commander:?}"
+            );
+            assert!(equippable_weapon_types(&items, "wood").contains(&WeaponType::Spear));
+            for mode in Mode::ALL {
+                for gender in [None, Some(false), Some(true)] {
+                    let mut build = CharacterBuild {
+                        subtype: "3k_general_wood".into(),
+                        ..Default::default()
+                    };
+                    let defaults = stats.starting_equipment(&build, gender, mode)?;
+                    assert!(
+                        defaults
+                            .get("weapon")
+                            .is_some_and(|k| items.contains_key(k)),
+                        "{campaign} {gender:?} default weapon"
+                    );
+                    if gender.is_none() {
+                        assert_eq!(defaults["weapon"], spear);
+                    }
+                    build
+                        .starting_ancillaries
+                        .insert("weapon".into(), sky_piercer.into());
+                    let worn = stats.starting_equipment(&build, gender, mode)?;
+                    assert_eq!(worn["weapon"], sky_piercer);
+                    assert_eq!(worn.get("armour"), defaults.get("armour"));
+                    assert!(!filter.matches(&items[&worn["weapon"]], "wood"));
+                    build.starting_ancillaries.remove("weapon");
+                    assert_eq!(stats.starting_equipment(&build, gender, mode)?, defaults);
+                }
+            }
+            eprintln!(
+                "{campaign}: {} items, Commander can equip {commander:?}",
+                items.len()
+            );
+        }
+        Ok(())
+    }
 
     #[test]
     #[ignore = "requires installed Three Kingdoms"]
@@ -389,13 +624,13 @@ mod tests {
                 .insert(slot.into(), key.into());
         }
         assert_eq!(
-            equipped_sets(&character, &items)
+            equipped_sets(&character.starting_ancillaries, &items)
                 .iter()
                 .filter(|s| s.key == "3k_main_item_set_the_fortress")
                 .count(),
             1
         );
-        assert!(equipped_sets(&CharacterBuild::default(), &items).is_empty());
+        assert!(equipped_sets(&BTreeMap::new(), &items).is_empty());
         Ok(())
     }
 }

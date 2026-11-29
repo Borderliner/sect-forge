@@ -400,6 +400,37 @@ impl CampaignCeos<'_> {
 }
 
 impl AttributeCatalog {
+    fn template(
+        &self,
+        element: &str,
+        officer_gender: Option<bool>,
+        mode: Mode,
+    ) -> Result<&Template> {
+        self.templates
+            .get(&(element.into(), officer_gender == Some(true), mode.key()))
+            .or_else(|| self.templates.get(&(element.into(), false, mode.key())))
+            .context("Missing starting character template")
+    }
+
+    pub(crate) fn starting_equipment(
+        &self,
+        character: &CharacterBuild,
+        officer_gender: Option<bool>,
+        mode: Mode,
+    ) -> Result<BTreeMap<String, String>> {
+        let element = character.element();
+        let mut worn = match officer_gender {
+            None => StartingCeos::founder(element)?.gear,
+            Some(_) => self
+                .template(element, officer_gender, mode)?
+                .defaults
+                .gear
+                .clone(),
+        };
+        worn.extend(character.starting_ancillaries.clone());
+        Ok(worn)
+    }
+
     fn starting_bases(
         &self,
         element: &str,
@@ -408,11 +439,7 @@ impl AttributeCatalog {
         overrides: &BTreeMap<Attribute, u16>,
         mode: Mode,
     ) -> Result<(&Template, [Base; 5])> {
-        let template = self
-            .templates
-            .get(&(element.into(), officer_gender == Some(true), mode.key()))
-            .or_else(|| self.templates.get(&(element.into(), false, mode.key())))
-            .context("Missing starting character template")?;
+        let template = self.template(element, officer_gender, mode)?;
         // The exporter copies retail base rows when it writes a custom attribute set.
         let bases = if legendary || !overrides.is_empty() {
             &self.retail

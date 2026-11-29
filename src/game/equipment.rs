@@ -13,7 +13,7 @@ use crate::{
 };
 
 use super::{
-    Game, Row,
+    Game, Row, WeaponType,
     ceo::{CampaignCeos, ceo_effects, ceo_ids, scripted_permissions, sections},
     field,
 };
@@ -22,6 +22,7 @@ pub type EquipmentCatalog = BTreeMap<String, Equipment>;
 
 pub struct Equipment {
     pub slot: &'static str,
+    pub weapon_type: Option<WeaponType>,
     pub title: String,
     pub description: String,
     pub icon: String,
@@ -48,14 +49,16 @@ pub struct EquipmentSet {
 
 impl EquipmentSet {
     pub fn missing_members(&self, character: &CharacterBuild) -> Vec<&(String, String)> {
+        self.missing_from_loadout(&character.starting_ancillaries)
+    }
+
+    pub(crate) fn missing_from_loadout(
+        &self,
+        loadout: &BTreeMap<String, String>,
+    ) -> Vec<&(String, String)> {
         self.members
             .iter()
-            .filter(|(key, _)| {
-                !character
-                    .starting_ancillaries
-                    .values()
-                    .any(|equipped| equipped == key)
-            })
+            .filter(|(key, _)| !loadout.values().any(|equipped| equipped == key))
             .collect()
     }
 }
@@ -226,6 +229,12 @@ impl CampaignCeos<'_> {
                 .flatten()
                 .map(str::to_owned);
             let class_access = class_permissions(slot, &available_permissions);
+            let weapon_type = (slot == "weapon").then(|| {
+                let row = variant("romance").or_else(|| variant("historical"));
+                let melee =
+                    row.and_then(|r| tables["melee_weapons"].get(field(r, "primary_melee_weapon")));
+                WeaponType::from_campaign(row, melee, &available_permissions)
+            });
             let dynasties = key.starts_with("ep_dyn_");
             // Accessories and followers often have no battle variant. They work in both campaigns.
             // Dynasty-only copies reuse Romance battle data but cannot start a campaign.
@@ -315,6 +324,7 @@ impl CampaignCeos<'_> {
                     initial_node: node.to_owned(),
                     world_limit: world_limits.get(key).copied(),
                     slot,
+                    weapon_type,
                     title,
                     description,
                     icon,

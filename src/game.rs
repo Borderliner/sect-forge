@@ -29,6 +29,8 @@ mod careers;
 mod ceo;
 pub use careers::Career;
 mod equipment;
+mod weapon_type;
+pub use weapon_type::WeaponType;
 mod traits;
 pub use equipment::{Equipment, EquipmentCatalog, EquipmentMode, EquipmentSet, EquipmentStats};
 pub use traits::{Trait, TraitCategory};
