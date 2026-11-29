@@ -62,6 +62,21 @@ impl Attribute {
         }
     }
 
+    pub(crate) fn starting_value(
+        self,
+        element: &str,
+        legendary: bool,
+        value: Option<u16>,
+        base: i64,
+        max: i64,
+    ) -> i64 {
+        match value {
+            Some(value) => i64::from(value),
+            None if legendary && self == Self::primary(element) => (base + 80).min(max),
+            None => base,
+        }
+    }
+
     pub fn primary(element: &str) -> Self {
         match element {
             "earth" => Self::Authority,

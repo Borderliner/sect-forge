@@ -52,7 +52,7 @@ pub(crate) fn place_frontend_marker(
     edit.finish()
 }
 
-#[derive(Clone, Copy)]
+#[derive(Clone, Copy, PartialEq, Eq, Debug)]
 pub enum Mode {
     Historical,
     Romance,
@@ -68,7 +68,7 @@ impl Mode {
         }
     }
 
-    fn index(self) -> usize {
+    pub(crate) fn index(self) -> usize {
         match self {
             Self::Historical => 0,
             Self::Romance => 1,
@@ -435,6 +435,71 @@ pub struct ClassStart {
     pub retinue: String,
 }
 
+// Starting equipment serialized in the bundled founder start position.
+pub(crate) fn founder_kit(
+    element: &str,
+) -> Result<(
+    &'static str,
+    &'static str,
+    &'static str,
+    &'static [&'static str],
+)> {
+    Ok(match element {
+        "wood" => (
+            "brown_horse",
+            "two_handed_spear_common",
+            "medium_armour_wood_and_fire_common",
+            &[
+                "main_axe_two_handed",
+                "main_spear_two_handed",
+                "main_spear_two_handed_long",
+                "ytr_staff_two_handed",
+                "ytr_mace_two_handed",
+            ][..],
+        ),
+        "fire" => (
+            "red_horse",
+            "two_handed_spear_common",
+            "medium_armour_wood_and_fire_common",
+            &[
+                "main_axe_two_handed",
+                "main_spear_two_handed",
+                "main_spear_two_handed_long",
+            ],
+        ),
+        "earth" => (
+            "white_horse",
+            "double_edged_sword_common",
+            "light_armour_earth_metal_and_water_common",
+            &[
+                "main_axe_dual",
+                "main_axe_one_handed",
+                "main_sword_dual",
+                "main_sword_one_handed",
+            ],
+        ),
+        "metal" => (
+            "grey_horse",
+            "double_edged_sword_common",
+            "light_armour_earth_metal_and_water_common",
+            &[
+                "ytr_mace_dual",
+                "main_axe_dual",
+                "main_axe_one_handed",
+                "main_sword_dual",
+                "main_sword_one_handed",
+            ],
+        ),
+        "water" => (
+            "black_horse",
+            "single_edged_sword_common",
+            "strategist_light_armour_water_common",
+            &["main_sword_one_handed"],
+        ),
+        _ => anyhow::bail!("Unexpected class element {element}"),
+    })
+}
+
 fn patch_class(
     world: &mut Vec<u8>,
     strings: &mut Strings,
@@ -479,48 +544,7 @@ fn patch_class(
         reference(world, strings, at, old, new)?;
     }
 
-    let (horse, weapon, armour, permissions): (_, _, _, &[&str]) = match element {
-        "fire" => (
-            "red_horse",
-            "two_handed_spear_common",
-            "medium_armour_wood_and_fire_common",
-            &[
-                "main_axe_two_handed",
-                "main_spear_two_handed",
-                "main_spear_two_handed_long",
-            ],
-        ),
-        "earth" => (
-            "white_horse",
-            "double_edged_sword_common",
-            "light_armour_earth_metal_and_water_common",
-            &[
-                "main_axe_dual",
-                "main_axe_one_handed",
-                "main_sword_dual",
-                "main_sword_one_handed",
-            ],
-        ),
-        "metal" => (
-            "grey_horse",
-            "double_edged_sword_common",
-            "light_armour_earth_metal_and_water_common",
-            &[
-                "ytr_mace_dual",
-                "main_axe_dual",
-                "main_axe_one_handed",
-                "main_sword_dual",
-                "main_sword_one_handed",
-            ],
-        ),
-        "water" => (
-            "black_horse",
-            "single_edged_sword_common",
-            "strategist_light_armour_water_common",
-            &["main_sword_one_handed"],
-        ),
-        _ => anyhow::bail!("Unexpected class element {element}"),
-    };
+    let (horse, weapon, armour, permissions) = founder_kit(element)?;
     let rename = |key: &str| {
         let renamed = match key {
             "ancillary_mount_brown_horse" => format!("ancillary_mount_{horse}"),

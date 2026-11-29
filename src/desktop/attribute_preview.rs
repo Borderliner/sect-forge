@@ -1,0 +1,150 @@
+use super::*;
+use crate::game::attributes::StartingAttributes;
+use crate::portraits::words;
+use crate::startpos::Mode;
+use gpui::FontWeight;
+
+impl Editor {
+    fn current_attributes(&self) -> Result<StartingAttributes, String> {
+        let catalog = self.character_catalog()?;
+        let stats = catalog.attributes.as_ref().map_err(String::as_str)?;
+        let items = catalog.equipment.as_ref().map_err(String::as_str)?;
+        let (gender, legendary, overrides) = match &self.officer_editor {
+            Some(editor) => {
+                let officer = &self.config.officers[editor.index];
+                (Some(officer.female), officer.legendary, &officer.attributes)
+            }
+            None => (
+                None,
+                self.config.legendary_founder,
+                &self.config.founder_attributes,
+            ),
+        };
+        stats
+            .preview(
+                self.character(),
+                gender,
+                legendary,
+                overrides,
+                self.attribute_mode,
+                items,
+            )
+            .map_err(|e| format!("{e:#}"))
+    }
+
+    pub(super) fn attribute_preview(&self, cx: &mut Context<Self>) -> Div {
+        let panel = col()
+            .flex_shrink_0()
+            .px(px(PAGE_PAD))
+            .py_2()
+            .gap_1()
+            .bg(rgb(INK))
+            .border_t_1()
+            .border_color(rgb(LINE));
+        let preview = match self.current_attributes() {
+            Ok(stats) => stats,
+            Err(why) => return panel.child(body("Starting attributes")).child(caption(why)),
+        };
+        let details = self.attribute_breakdown;
+        let heading = if preview.rolled_traits {
+            "Known starting attributes"
+        } else {
+            "Starting attributes"
+        };
+        let modes = row_ui().gap_1().children(
+            [(Mode::Romance, "Romance"), (Mode::Historical, "Records")].map(|(mode, label)| {
+                control(format!("attributes-{label}"), self.attribute_mode == mode)
+                    .h(px(24.))
+                    .px_2()
+                    .child(label)
+                    .on_click(cx.listener(move |this, _, _, cx| {
+                        this.attribute_mode = mode;
+                        cx.notify();
+                    }))
+            }),
+        );
+        let colours = [
+            CLASSES[2].3,
+            CLASSES[3].3,
+            CLASSES[0].3,
+            CLASSES[1].3,
+            CLASSES[4].3,
+        ];
+        let mut panel = panel.child(
+            row_ui()
+                .items_center()
+                .justify_between()
+                .flex_wrap()
+                .gap_2()
+                .child(
+                    row_ui()
+                        .gap_2()
+                        .items_center()
+                        .child(self.heading(heading, 18.))
+                        .when(preview.rolled_traits, |r| {
+                            r.child(caption("Campaign rolls the officer’s traits"))
+                        }),
+                )
+                .child(
+                    row_ui().gap_2().child(modes).child(
+                        control("attribute-breakdown", details)
+                            .h(px(24.))
+                            .px_2()
+                            .child(if details {
+                                "Hide breakdown"
+                            } else {
+                                "Show breakdown"
+                            })
+                            .on_click(cx.listener(|this, _, _, cx| {
+                                this.attribute_breakdown = !this.attribute_breakdown;
+                                cx.notify();
+                            })),
+                    ),
+                ),
+        );
+        const LABEL_WIDTH: f32 = 94.;
+        panel = panel.child(
+            row_ui()
+                .items_center()
+                .gap_2()
+                .when(details, |r| r.child(caption("Total").w(px(LABEL_WIDTH))))
+                .children(Attribute::ALL.into_iter().enumerate().map(|(i, attr)| {
+                    row_ui()
+                        .flex_1()
+                        .min_w_0()
+                        .items_center()
+                        .flex_wrap()
+                        .gap_1()
+                        .child(caption(words(attr.db_key("romance"))).text_color(rgb(colours[i])))
+                        .child(body(format!("{}", preview.total[i])).font_weight(FontWeight::BOLD))
+                })),
+        );
+        if details {
+            for (label, values) in preview.sources() {
+                panel = panel.child(
+                    row_ui()
+                        .items_center()
+                        .gap_2()
+                        .child(caption(label).w(px(LABEL_WIDTH)))
+                        .children(values.iter().map(|&v| {
+                            caption(if label == "Base" {
+                                v.to_string()
+                            } else if v == 0. {
+                                "—".into()
+                            } else {
+                                format!("{v:+}")
+                            })
+                            .flex_1()
+                            .min_w_0()
+                        })),
+                );
+            }
+            if (0..5).any(|i| {
+                preview.sources().iter().map(|(_, v)| v[i]).sum::<f64>() != preview.total[i]
+            }) {
+                panel = panel.child(caption("Totals include the campaign’s attribute limits."));
+            }
+        }
+        panel
+    }
+}

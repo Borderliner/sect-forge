@@ -796,7 +796,6 @@ fn set_character_attributes(
     let original = field(template, "attribute_set");
     let mode = field(template, "game_mode");
     let set_key = format!("{key}_attributes_{mode}");
-    let primary = Attribute::primary(element);
     let mut attributes: Vec<_> = rows(game, "character_attributes")?
         .into_iter()
         .filter(|attribute| field(attribute, "set_name") == original)
@@ -807,15 +806,21 @@ fn set_character_attributes(
             .iter_mut()
             .find(|row| field(row, "attribute_type") == key)
             .with_context(|| format!("Missing {key} in the {original} attribute set"))?;
-        if let Some(&value) = values.get(&attribute) {
-            set(row, "base_value", value);
-        } else if legendary && attribute == primary {
-            let base = row["base_value"]
-                .as_i64()
-                .context("Invalid base attribute")?;
-            let max = row["max_range"].as_i64().context("Invalid attribute cap")?;
-            set(row, "base_value", (base + 80).min(max));
-        }
+        let base = row["base_value"]
+            .as_i64()
+            .context("Invalid base attribute")?;
+        let max = row["max_range"].as_i64().context("Invalid attribute cap")?;
+        set(
+            row,
+            "base_value",
+            attribute.starting_value(
+                element,
+                legendary,
+                values.get(&attribute).copied(),
+                base,
+                max,
+            ),
+        );
     }
     for attribute in &mut attributes {
         set(attribute, "set_name", set_key.as_str());

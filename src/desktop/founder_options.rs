@@ -87,7 +87,7 @@ impl Editor {
         col()
             .gap_2()
             .child(caption("Base attributes"))
-            .child(body(format!("Set any value from {MIN_ATTRIBUTE} to {MAX_ATTRIBUTE}. Career, traits and equipment add their bonuses in-game.")))
+            .child(body(format!("Enter {MIN_ATTRIBUTE} to {MAX_ATTRIBUTE}, or leave a field empty to use the class default.")))
             .child(row_ui().gap_3().flex_wrap().children(
                 inputs.iter().zip(Attribute::ALL).map(|(input, attribute)| {
                     let tone = match attribute {

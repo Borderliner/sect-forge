@@ -23,6 +23,7 @@ use rpfm_lib::{
 use serde_json::{Map, Value};
 use uuid::Uuid;
 
+pub(crate) mod attributes;
 mod careers;
 mod ceo;
 pub use careers::Career;

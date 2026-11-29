@@ -61,6 +61,7 @@ impl EquipmentSet {
 }
 
 pub struct SetBonus {
+    pub(crate) effect_list: String,
     pub pieces: u32,
     pub effects: Vec<String>,
 }
@@ -370,6 +371,7 @@ impl CampaignCeos<'_> {
                     .and_then(|n| doc.text(n))
                     .context("Missing equipment set bonus")?;
                 bonuses.push(SetBonus {
+                    effect_list: effect_key.to_owned(),
                     pieces,
                     effects: effects.get(effect_key).cloned().unwrap_or_default(),
                 });

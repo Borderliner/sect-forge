@@ -51,6 +51,53 @@ fn check_character_catalog(
                 || t.key == "3k_ytr_ceo_trait_physical_wound")
     );
     let items = data.equipment()?;
+    let stats = data.attributes()?;
+    for (class, ..) in CLASSES {
+        let mut build = CharacterBuild {
+            subtype: class.into(),
+            ..Default::default()
+        };
+        for mode in Mode::ALL {
+            let base = BTreeMap::new();
+            for gender in [None, Some(false), Some(true)] {
+                let initial = stats.preview(&build, gender, false, &base, mode, &items)?;
+                assert!(initial.total.iter().all(|v| v.is_finite() && *v >= 5.));
+                if !trom && !expanded && class == "3k_general_wood" {
+                    assert_eq!(initial.rolled_traits, gender.is_some());
+                    assert_eq!(initial.base, [40., 30., 50., 45., 35.]);
+                    if gender.is_none() {
+                        assert_eq!(initial.traits, [12., 0., 2., 0., 10.]);
+                        assert_eq!(initial.career, [0., 5., 5., 0., 5.]);
+                        assert_eq!(initial.gear, [0., -2., 6., 7., 0.]);
+                        assert_eq!(initial.skills[2], 12.);
+                        let legendary = stats.preview(&build, None, true, &base, mode, &items)?;
+                        assert_eq!(legendary.base[2], 130.);
+                    }
+                }
+            }
+        }
+        build.starting_career = Some("3k_main_ceo_career_historical_zhao_yun".into());
+        build.starting_traits = vec![COMMITTED.into()];
+        build
+            .starting_ancillaries
+            .insert("mount".into(), "3k_main_ancillary_mount_red_hare".into());
+        let boosted = BTreeMap::from([(Attribute::Resolve, 197)]);
+        for mode in Mode::ALL {
+            let picked = stats.preview(&build, Some(false), false, &boosted, mode, &items)?;
+            assert!(!picked.rolled_traits);
+            if !trom && !expanded {
+                assert_eq!(picked.traits, [6., 0., 2., 0., 0.]);
+                assert_eq!(picked.career, [0., 20., 30., 10., 0.]);
+                assert_eq!(picked.total[2], 200.);
+                if class == "3k_general_wood" {
+                    assert_eq!(picked.gear, [0., 3., 4., 17., 0.]);
+                    let override_legendary =
+                        stats.preview(&build, None, true, &boosted, mode, &items)?;
+                    assert_eq!(override_legendary.base[2], 197.);
+                }
+            }
+        }
+    }
     use game::EquipmentMode::{Dynasty, Records, Romance};
     let dynasty_armour = &items["ep_dyn_ancillary_armour_lu_bus_armour_unique"];
     assert!(dynasty_armour.modes.includes(Dynasty) && !dynasty_armour.fits("fire"));

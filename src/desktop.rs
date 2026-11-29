@@ -37,6 +37,7 @@ use crate::{
     trom,
 };
 
+mod attribute_preview;
 mod catalog;
 mod equipment_picker;
 mod folders;
@@ -137,6 +138,7 @@ struct ExpandedMap {
 }
 
 struct CharacterCatalog {
+    attributes: Result<game::attributes::AttributeCatalog, String>,
     traits: Result<Vec<Trait>, String>,
     equipment: Result<EquipmentCatalog, String>,
 }
@@ -145,6 +147,7 @@ impl CharacterCatalog {
     fn read(game: &Game, packs: Option<[&Pack; 2]>) -> Result<Self> {
         let data = game.campaign_ceos(packs)?;
         Ok(Self {
+            attributes: data.attributes().map_err(|e| format!("{e:#}")),
             traits: data.traits().map_err(|e| format!("{e:#}")),
             equipment: data.equipment().map_err(|e| format!("{e:#}")),
         })
@@ -222,6 +225,8 @@ struct Editor {
     founder_tab: FounderTab,
     slot: &'static str,
     equipment_filters: EquipmentFilters,
+    attribute_mode: crate::startpos::Mode,
+    attribute_breakdown: bool,
     trait_category: Option<TraitCategory>,
     trait_view: CatalogView,
     career_view: CatalogView,
@@ -464,6 +469,8 @@ impl Editor {
             founder_tab: FounderTab::Identity,
             slot: "weapon",
             equipment_filters: EquipmentFilters::default(),
+            attribute_mode: crate::startpos::Mode::Romance,
+            attribute_breakdown: false,
             trait_category: None,
             trait_view: CatalogView::List,
             career_view: CatalogView::List,
@@ -3491,6 +3498,14 @@ impl Render for Editor {
                                 Animation::new(Duration::from_millis(170)).with_easing(ease_in_out),
                                 |element, progress| element.opacity(0.78 + 0.22 * progress),
                             )),
+                    )
+                    .when(
+                        self.page == Page::Founder
+                            && !matches!(
+                                self.founder_tab,
+                                FounderTab::Officers | FounderTab::Relationships
+                            ),
+                        |workspace| workspace.child(self.attribute_preview(cx)),
                     )
                     .child(self.footer(cx)),
             )
