@@ -146,7 +146,13 @@ pub fn build(game: &Game, config: Config, output: &Path, report: impl Fn(&str)) 
         .transpose()?;
     let equipment = starting_loadout(game, &config, campaign_packs)?;
     report("Preparing character artwork");
-    let mut artwork = character_artwork(game, &config, &mut pack, &mut dependencies)?;
+    let mut artwork = character_artwork(
+        game,
+        campaign_packs.as_slice().as_flattened(),
+        &config,
+        &mut pack,
+        &mut dependencies,
+    )?;
     let art = artwork.remove(&key).context("Missing founder artwork")?;
 
     let mut donor_config = config.clone();
@@ -278,6 +284,7 @@ pub fn build(game: &Game, config: Config, output: &Path, report: impl Fn(&str)) 
 
 fn character_artwork(
     game: &Game,
+    campaign: &[&Pack],
     config: &Config,
     pack: &mut Pack,
     dependencies: &mut BTreeSet<String>,
@@ -319,11 +326,11 @@ fn character_artwork(
                 game::open_pack(p)
             })
             .transpose()?;
-        let catalog = portraits::catalog(&game.pack, source.as_ref())?;
+        let catalog = portraits::campaign_catalog(&game.pack, campaign, source.as_ref())?;
         for (key, character, officer, ordinal) in people {
             let portrait = catalog
                 .iter()
-                .find(|p| p.key == character.art_set)
+                .find(|p| p.matches_key(&character.art_set))
                 .with_context(|| {
                     format!(
                         "{}: portrait {} is missing from the chosen source",
@@ -334,8 +341,9 @@ fn character_artwork(
                 portrait.can_export,
                 "{key}: this portrait is preview-only. Choose one with compatible campaign artwork."
             );
-            let art = portraits::export(
+            let art = portraits::export_campaign(
                 &game.pack,
+                campaign,
                 source.as_ref(),
                 pack,
                 &key,

@@ -86,9 +86,24 @@ pub struct Portrait {
     pub can_export: bool,
     pub game_paths: Vec<String>,
     pub mod_paths: Vec<String>,
+    asset_alias: Option<String>,
     art_set: Option<Row>,
     art: Option<Row>,
     face_art: FaceArt,
+}
+
+impl Portrait {
+    /// A Workshop face previously identified only by its asset path may now have a campaign record.
+    pub fn matches_key(&self, key: &str) -> bool {
+        self.key == key || self.asset_alias.as_deref() == Some(key)
+    }
+}
+
+fn asset_key(identity: &str) -> String {
+    format!(
+        "asset_{}",
+        &hex::encode(Sha256::digest(identity.as_bytes()))[..20]
+    )
 }
 
 pub struct FounderArt {
@@ -221,6 +236,14 @@ fn mod_images(pack: &Pack) -> Images {
 }
 
 pub fn catalog(game: &Pack, source: Option<&Pack>) -> Result<Vec<Portrait>> {
+    campaign_catalog(game, &[], source)
+}
+
+pub fn campaign_catalog(
+    game: &Pack,
+    campaign: &[&Pack],
+    source: Option<&Pack>,
+) -> Result<Vec<Portrait>> {
     let mut sets: BTreeMap<_, _> = game::rows(game, ART_SETS)?
         .into_iter()
         .map(|row| (field(&row, "art_set_id").to_owned(), row))
@@ -231,10 +254,14 @@ pub fn catalog(game: &Pack, source: Option<&Pack>) -> Result<Vec<Portrait>> {
         .collect();
     let mut changed = BTreeSet::new();
     let images = source.map(mod_images).unwrap_or_default();
-    if let Some(source) = source {
+    for (pack, workshop) in campaign
+        .iter()
+        .map(|p| (*p, false))
+        .chain(source.map(|p| (p, true)))
+    {
         for (table, key, target) in [(ART_SETS, "art_set_id", &mut sets), (ARTS, "id", &mut arts)] {
             let prefix = format!("db/{table}_tables/");
-            let mut paths = source
+            let mut paths = pack
                 .files()
                 .keys()
                 .filter(|path| path.starts_with(&prefix))
@@ -242,8 +269,12 @@ pub fn catalog(game: &Pack, source: Option<&Pack>) -> Result<Vec<Portrait>> {
             paths.sort();
             for path in paths {
                 // Some portrait packs include only images. Keep them browsable if a DB is unsupported.
-                let Ok(rows) = game::rows_at(source, path) else {
-                    continue;
+                let rows = match game::rows_at(pack, path) {
+                    Ok(rows) => rows,
+                    Err(_) if workshop => continue,
+                    Err(error) => {
+                        return Err(error.context(format!("Read campaign portrait table {path}")));
+                    }
                 };
                 for row in rows {
                     let id = if key == "id" {
@@ -251,7 +282,9 @@ pub fn catalog(game: &Pack, source: Option<&Pack>) -> Result<Vec<Portrait>> {
                     } else {
                         field(&row, key).to_owned()
                     };
-                    changed.insert(field(&row, "art_set_id").to_owned());
+                    if workshop {
+                        changed.insert(field(&row, "art_set_id").to_owned());
+                    }
                     target.insert(id, row);
                 }
             }
@@ -259,6 +292,19 @@ pub fn catalog(game: &Pack, source: Option<&Pack>) -> Result<Vec<Portrait>> {
     }
     let mut rows: Vec<_> = arts.into_values().collect();
     rows.sort_by_key(|row| (row["level"].as_i64(), row["age"].as_i64()));
+    let mut folder_cards = BTreeMap::<String, BTreeSet<String>>::new();
+    for art in &rows {
+        if art["has_come_of_age"].as_bool() == Some(true) {
+            folder_cards
+                .entry(
+                    field(art, "portrait")
+                        .trim_matches('/')
+                        .to_ascii_lowercase(),
+                )
+                .or_default()
+                .insert(field(art, "card").to_ascii_lowercase());
+        }
+    }
     let mut portraits: BTreeMap<String, Portrait> = BTreeMap::new();
     let mut claimed = BTreeSet::new();
     for art in rows {
@@ -277,10 +323,13 @@ pub fn catalog(game: &Pack, source: Option<&Pack>) -> Result<Vec<Portrait>> {
         }
         let folder_lower = folder.to_ascii_lowercase();
         let card_lower = card.to_ascii_lowercase();
-        let mut identities = vec![
-            (folder_lower.clone(), Some(card_lower.clone())),
-            (folder_lower.clone(), None),
-        ];
+        let shared = folder_cards
+            .get(&folder_lower)
+            .is_some_and(|cards| cards.len() > 1);
+        let mut identities = vec![(folder_lower.clone(), Some(card_lower.clone()))];
+        if !shared {
+            identities.push((folder_lower.clone(), None));
+        }
         if let Some((parent, name)) = folder_lower.rsplit_once('/')
             && name == card_lower
         {
@@ -301,18 +350,30 @@ pub fn catalog(game: &Pack, source: Option<&Pack>) -> Result<Vec<Portrait>> {
             claimed.insert(identity.clone());
         }
         let root = format!("ui/characters/{folder}");
-        let mut game_paths = vec![format!("{root}/composites/small_panel/norm/norm.png")];
-        for face in ["", "faces/"] {
-            for size in [
-                "halfbody_large",
-                "halfbody_small",
-                "unitcards",
-                "bobbleheads",
-            ] {
-                game_paths.push(format!("{root}/stills/{size}/{face}{card}.png"));
+        let mut game_paths = Vec::new();
+        for panel in ["large_panel", "small_panel"] {
+            for file in ["noanim", "norm"] {
+                if !shared {
+                    game_paths.push(format!("{root}/composites/{panel}/norm/{file}.png"));
+                }
+                game_paths.push(format!(
+                    "{root}/composites/faces/{card}/{panel}/norm/{file}.png"
+                ));
             }
         }
-        game_paths.push(format!("{root}/composites/small_panel/norm/noanim.png"));
+        for size in SIZES {
+            for face in ["", "faces/"] {
+                for scale in ["large/", ""] {
+                    game_paths.push(format!("{root}/stills/{size}/{face}{scale}{card}.png"));
+                }
+            }
+        }
+        let asset_alias = identity.as_ref().map(|(folder, card)| {
+            let name = card
+                .as_deref()
+                .unwrap_or_else(|| folder.rsplit('/').next().unwrap());
+            asset_key(&format!("{folder}/{name}"))
+        });
         let Some(male) = art_set["is_male"].as_bool() else {
             continue;
         };
@@ -327,6 +388,7 @@ pub fn catalog(game: &Pack, source: Option<&Pack>) -> Result<Vec<Portrait>> {
                 can_export: true,
                 game_paths,
                 mod_paths,
+                asset_alias,
                 art_set: Some(art_set.clone()),
                 art: Some(art),
                 face_art: FaceArt::Registered,
@@ -355,10 +417,7 @@ pub fn catalog(game: &Pack, source: Option<&Pack>) -> Result<Vec<Portrait>> {
         } else {
             "Unknown"
         };
-        let key = format!(
-            "asset_{}",
-            &hex::encode(Sha256::digest(search.as_bytes()))[..20]
-        );
+        let key = asset_key(&search);
         let mut paths = paths
             .iter()
             .map(|(_, path)| path.clone())
@@ -451,6 +510,7 @@ pub fn catalog(game: &Pack, source: Option<&Pack>) -> Result<Vec<Portrait>> {
                 search,
                 from_mod: true,
                 can_export: art.is_some(),
+                asset_alias: None,
                 game_paths: Vec::new(),
                 mod_paths: paths,
                 art_set,
@@ -497,6 +557,30 @@ fn has_complete_face_art(root: &str, paths: &[String]) -> bool {
 
 pub fn export(
     game: &Pack,
+    source: Option<&Pack>,
+    output: &mut Pack,
+    key: &str,
+    art_id: u32,
+    portrait: &Portrait,
+    element: &str,
+    armour: Option<&str>,
+) -> Result<FounderArt> {
+    export_campaign(
+        game,
+        &[],
+        source,
+        output,
+        key,
+        art_id,
+        portrait,
+        element,
+        armour,
+    )
+}
+
+pub(crate) fn export_campaign(
+    game: &Pack,
+    campaign: &[&Pack],
     source: Option<&Pack>,
     output: &mut Pack,
     key: &str,
@@ -579,13 +663,17 @@ pub fn export(
         }
     }
     let mut files = BTreeMap::new();
-    for pack in [Some(game), source].into_iter().flatten() {
+    for pack in std::iter::once(game)
+        .chain(campaign.iter().copied())
+        .chain(source)
+    {
         for path in pack.files().keys() {
-            if let Some(relative) = path.strip_prefix(&donor) {
-                files.insert(relative, pack);
+            if let Some(relative) = relative_art_path(path, &donor) {
+                files.insert(relative.to_ascii_lowercase(), (pack, path));
             }
         }
     }
+    let card = card.to_ascii_lowercase();
     let card_file = format!("/{card}.png");
     if !files.keys().any(|path| {
         path.starts_with("stills/") && !path.contains("/faces/") && path.ends_with(&card_file)
@@ -605,9 +693,9 @@ pub fn export(
     }
     blank_armour_layers(game, output, &root, element, is_male, armour)?;
     // Put the standalone image above a transparent armour layer for each equipment variant.
-    for (path, provider) in files {
+    for (path, (provider, original)) in files {
         if path.starts_with("stills/") && path.ends_with(&card_file) {
-            let asset = raw(provider, &format!("{donor}{path}"))?;
+            let asset = raw(provider, original)?;
             let renamed = format!(
                 "{}{art_key}.png",
                 path.strip_suffix(&format!("{card}.png")).unwrap()
@@ -627,7 +715,7 @@ pub fn export(
             && parts.get(1).is_none()
             && parts[4] != *"face"
         {
-            let asset = raw(provider, &format!("{donor}{path}"))?;
+            let asset = raw(provider, original)?;
             let destination = if let Some(prefix) = path.strip_suffix("/normal.png") {
                 format!("{root}{prefix}/norm.png")
             } else {

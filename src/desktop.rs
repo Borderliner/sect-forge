@@ -44,6 +44,8 @@ mod folders;
 mod founder_options;
 mod game_font;
 mod map_portraits;
+mod portrait_picker;
+use portrait_picker::Gallery;
 mod name_generator;
 mod relationship_editor;
 mod text_size;
@@ -118,20 +120,11 @@ struct Library {
     game: Arc<Game>,
     art_id: usize,
     map_portraits: Vec<map_portraits::WarlordPin>,
-    portraits: Vec<Portrait>,
     careers: Result<Vec<Career>, String>,
     trom_careers: Option<Result<Vec<Career>, String>>,
     catalog: Result<CharacterCatalog, String>,
     trom_catalog: Option<Result<CharacterCatalog, String>>,
     trom_art: Option<[usize; 2]>,
-}
-
-#[derive(Clone)]
-struct Source {
-    path: PathBuf,
-    pack: Arc<Pack>,
-    art_id: usize,
-    portraits: Vec<Portrait>,
 }
 
 struct ExpandedMap {
@@ -214,12 +207,14 @@ struct Editor {
     library: Option<Library>,
     expanded_map: Option<Result<ExpandedMap, String>>,
     expanded_loading: bool,
-    source: Option<Arc<Source>>,
-    selected_source: Option<Arc<Source>>,
-    officer_portrait_source: Option<Arc<Source>>,
+    source: Option<PathBuf>,
+    galleries: HashMap<Option<PathBuf>, Result<Gallery, String>>,
+    pending_galleries: std::collections::HashSet<Option<PathBuf>>,
+    gallery_epoch: u64,
+    variant_group: Option<usize>,
+    show_incomplete: bool,
     workshop: Vec<PathBuf>,
     show_workshop: bool,
-    source_loading: bool,
     source_request: u64,
     source_error: Option<String>,
     loading: bool,
@@ -467,11 +462,13 @@ impl Editor {
             expanded_map: None,
             expanded_loading: false,
             source: None,
-            selected_source: None,
-            officer_portrait_source: None,
+            galleries: HashMap::new(),
+            pending_galleries: Default::default(),
+            gallery_epoch: 0,
+            variant_group: None,
+            show_incomplete: false,
             workshop: Vec::new(),
             show_workshop: false,
-            source_loading: false,
             source_request: 0,
             source_error: None,
             loading: false,
@@ -525,7 +522,7 @@ impl Editor {
     }
 
     fn load_game(&mut self, cx: &mut Context<Self>) {
-        if self.loading || self.exporting || self.source_loading {
+        if self.loading || self.exporting {
             return;
         }
         self.loading = true;
@@ -535,7 +532,6 @@ impl Editor {
         let work = cx.background_executor().spawn(async move {
             let path = chosen.context("Choose the folder where Three Kingdoms is installed.")?;
             let game = Arc::new(Game::open(&path)?);
-            let portraits = portraits::catalog(&game.pack, None)?;
             let map_portraits = map_portraits::load(&game.pack);
             let workshop = game::workshop_packs();
             let careers = game.careers(&[]).map_err(|error| format!("{error:#}"));
@@ -550,8 +546,9 @@ impl Editor {
                         game.careers(&[&a, &b])
                             .map_err(|error| format!("{error:#}")),
                     );
-                    let catalog = CharacterCatalog::read(&game, Some([&a, &b]))?;
+                    let catalog = CharacterCatalog::read(&game, Some([&a, &b]));
                     trom_art = Some([artwork.register(a), artwork.register(b)]);
+                    let catalog = catalog?;
                     Ok(catalog)
                 })()
                 .map_err(|error| format!("{error:#}"))
@@ -562,7 +559,6 @@ impl Editor {
                 Library {
                     game,
                     art_id,
-                    portraits,
                     map_portraits,
                     careers,
                     trom_careers,
@@ -595,6 +591,7 @@ impl Editor {
                                     editor.artwork.discard(id);
                                 }
                             }
+                            editor.clear_galleries();
                             editor.load_expanded(cx);
                             editor.restore_portrait_source(cx);
                         }
@@ -609,58 +606,132 @@ impl Editor {
     }
 
     fn load_source(&mut self, path: PathBuf, cx: &mut Context<Self>) {
-        let Some(game) = self.library.as_ref().map(|data| data.game.clone()) else {
-            return;
-        };
-        if self.loading {
-            return;
+        let source = Some(path);
+        if self.galleries.get(&source).is_some_and(Result::is_err) {
+            self.galleries.remove(&source);
         }
-        self.source_request += 1;
-        let request = self.source_request;
-        self.source_loading = true;
+        self.browse_portraits(source, cx);
+    }
+
+    fn clear_galleries(&mut self) {
+        for gallery in self.galleries.drain().filter_map(|(_, g)| g.ok()) {
+            if let Some(id) = gallery.workshop_id {
+                self.artwork.discard(id);
+            }
+        }
         self.source_error = None;
-        let artwork = self.artwork.clone();
-        let work = cx.background_executor().spawn(async move {
-            let pack = Arc::new(game::open_pack(&path)?);
-            let portraits = portraits::catalog(&game.pack, Some(&pack))?;
-            let art_id = artwork.register(pack.clone());
-            Ok::<_, anyhow::Error>(Source {
-                path,
-                pack,
-                art_id,
-                portraits,
-            })
-        });
-        cx.spawn(async move |entity, cx| {
-            let result = work.await;
-            entity
-                .update(cx, |editor, cx| {
-                    if editor.source_request != request {
-                        if let Ok(source) = result {
-                            editor.artwork.discard(source.art_id);
-                        }
-                        return;
-                    }
-                    editor.source_loading = false;
-                    match result {
-                        Ok(source) => {
-                            let source = Arc::new(source);
-                            if editor.config.portrait_pack.as_ref() == Some(&source.path) {
-                                editor.select_source(Some(source.clone()));
-                            }
-                            editor.browse_source(Some(source));
-                            editor.set_results_page(0);
-                            editor.show_workshop = false;
-                            editor.motion += 1;
-                        }
-                        Err(error) => editor.source_error = Some(format!("{error:#}")),
-                    }
-                    cx.notify();
-                })
-                .ok();
-        })
-        .detach();
+        self.pending_galleries.clear();
+        self.gallery_epoch += 1;
+        self.variant_group = None;
+        self.inspecting = None;
+        self.hovered_portrait = None;
+    }
+
+    fn browse_portraits(&mut self, path: Option<PathBuf>, cx: &mut Context<Self>) {
+        self.source = path;
+        self.source_request += 1;
+        self.show_workshop = false;
+        self.source_error = None;
+        self.inspecting = None;
+        self.hovered_portrait = None;
+        self.variant_group = None;
+        self.set_results_page(0);
+        self.refresh_galleries(cx);
         cx.notify();
+    }
+
+    fn refresh_galleries(&mut self, cx: &mut Context<Self>) {
+        let Some(lib) = &self.library else { return };
+        let overlays = if self.config.expanded_compat {
+            match &self.expanded_map {
+                Some(Ok(map)) => Some(map.art),
+                Some(Err(e)) => {
+                    self.source_error = Some(e.clone());
+                    return;
+                }
+                None => return,
+            }
+        } else if self.config.trom_compat {
+            let Some(ids) = lib.trom_art else {
+                self.source_error =
+                    Some("Install both TROM packs to browse TROM portraits.".into());
+                return;
+            };
+            Some(ids)
+        } else {
+            None
+        };
+        let mut packs = vec![(lib.art_id, lib.game.pack.clone())];
+        if let Some(ids) = overlays {
+            let registry = self.artwork.packs.read().unwrap();
+            for id in ids {
+                packs.push((id, registry[&id].clone()));
+            }
+        }
+        let needed = [
+            self.source.clone(),
+            self.config.portrait_pack.clone(),
+            self.character().portrait_pack.clone(),
+        ];
+        self.galleries.retain(|path, gallery| {
+            if needed.contains(path) {
+                return true;
+            }
+            if let Some(id) = gallery.as_ref().ok().and_then(|g| g.workshop_id) {
+                self.artwork.discard(id);
+            }
+            false
+        });
+        for path in needed {
+            if self.galleries.contains_key(&path) || !self.pending_galleries.insert(path.clone()) {
+                continue;
+            }
+            let artwork = self.artwork.clone();
+            let epoch = self.gallery_epoch;
+            let mut providers = packs.clone();
+            let chosen = path.clone();
+            let work = cx.background_executor().spawn(async move {
+                let source = chosen
+                    .as_deref()
+                    .map(game::open_pack)
+                    .transpose()?
+                    .map(Arc::new);
+                let campaign: Vec<_> = providers[1..].iter().map(|(_, p)| p.as_ref()).collect();
+                let rows =
+                    portraits::campaign_catalog(&providers[0].1, &campaign, source.as_deref())?;
+                let workshop_id = source.map(|pack| {
+                    let id = artwork.register(pack.clone());
+                    providers.push((id, pack));
+                    id
+                });
+                Ok::<_, anyhow::Error>(Gallery::new(rows, &providers, workshop_id))
+            });
+            cx.spawn(async move |entity, cx| {
+                let result = work.await.map_err(|e| format!("{e:#}"));
+                entity
+                    .update(cx, |editor, cx| {
+                        if editor.gallery_epoch == epoch {
+                            editor.pending_galleries.remove(&path);
+                            if [
+                                &editor.source,
+                                &editor.config.portrait_pack,
+                                &editor.character().portrait_pack,
+                            ]
+                            .contains(&&path)
+                            {
+                                editor.galleries.insert(path, result);
+                                cx.notify();
+                                return;
+                            }
+                        }
+                        if let Some(id) = result.ok().and_then(|g| g.workshop_id) {
+                            editor.artwork.discard(id);
+                        }
+                    })
+                    .ok();
+            })
+            .detach();
+        }
     }
 
     fn pick_game_folder(&mut self, cx: &mut Context<Self>) {
@@ -805,7 +876,7 @@ impl Editor {
                             editor.config = config;
                             editor.load_relationships(cx);
                             editor.load_expanded(cx);
-                            editor.select_source(None);
+                            editor.clear_galleries();
                             editor.restore_portrait_source(cx);
                             editor.exported = None;
                             editor.export_status = None;
@@ -960,76 +1031,11 @@ impl Editor {
     }
 
     fn restore_portrait_source(&mut self, cx: &mut Context<Self>) {
-        self.source_request += 1;
-        self.source_loading = false;
-        self.source_error = None;
-        self.show_workshop = false;
-        let path = self.character().portrait_pack.clone();
-        let loaded = path
-            .as_ref()
-            .and_then(|path| self.loaded_source(path))
-            .cloned();
-        self.browse_source(loaded);
-        if self.source.is_none()
-            && let Some(path) = path
-        {
-            self.load_source(path, cx);
-        }
+        self.browse_portraits(self.character().portrait_pack.clone(), cx);
     }
 
-    fn source_portraits(&self) -> &[Portrait] {
-        if let Some(source) = &self.source {
-            &source.portraits
-        } else {
-            self.library.as_ref().map_or(&[], |data| &data.portraits)
-        }
-    }
-
-    fn loaded_source(&self, path: &Path) -> Option<&Arc<Source>> {
-        [
-            &self.source,
-            &self.selected_source,
-            &self.officer_portrait_source,
-        ]
-        .into_iter()
-        .flatten()
-        .find(|source| source.path == path)
-    }
-
-    fn browse_source(&mut self, source: Option<Arc<Source>>) {
-        self.hovered_portrait = None;
-        self.inspecting = None;
-        // Keep the edited officer's chosen art available while browsing a different pack.
-        let selected = self
-            .officer_editor
-            .as_ref()
-            .and_then(|officer| self.config.officers[officer.index].portrait_pack.as_ref())
-            .and_then(|path| self.loaded_source(path))
-            .cloned();
-        let old_selection = std::mem::replace(&mut self.officer_portrait_source, selected);
-        let previous = std::mem::replace(&mut self.source, source);
-        self.discard_unused_source(previous);
-        self.discard_unused_source(old_selection);
-    }
-
-    fn select_source(&mut self, source: Option<Arc<Source>>) {
-        let previous = std::mem::replace(&mut self.selected_source, source);
-        self.discard_unused_source(previous);
-    }
-
-    fn discard_unused_source(&self, source: Option<Arc<Source>>) {
-        if let Some(source) = source
-            && [
-                &self.source,
-                &self.selected_source,
-                &self.officer_portrait_source,
-            ]
-            .into_iter()
-            .flatten()
-            .all(|current| current.art_id != source.art_id)
-        {
-            self.artwork.discard(source.art_id);
-        }
+    fn gallery(&self, path: &Option<PathBuf>) -> Option<&Gallery> {
+        self.galleries.get(path)?.as_ref().ok()
     }
 
     fn art(&self, path: &str) -> Option<String> {
@@ -1102,6 +1108,7 @@ impl Editor {
                     });
                     if editor.config.expanded_compat {
                         editor.remove_incompatible_equipment();
+                        editor.refresh_galleries(cx);
                     }
                     cx.notify();
                 })
@@ -1112,6 +1119,7 @@ impl Editor {
 
     fn expanded_base(&mut self, enabled: bool, cx: &mut Context<Self>) {
         self.relationship_editor.clear_selection();
+        self.clear_galleries();
         self.config.expanded_compat = enabled;
         self.city_filter = "All";
         if enabled {
@@ -1121,6 +1129,7 @@ impl Editor {
             self.config.start_region = HEPU.into();
         }
         self.remove_incompatible_equipment();
+        self.refresh_galleries(cx);
     }
 
     fn starting_sites(&self) -> &[Settlement] {
@@ -1230,54 +1239,17 @@ impl Editor {
         }
     }
 
-    fn portrait_art(
-        &self,
-        portrait: &Portrait,
-        source: Option<&Source>,
-        large: bool,
-    ) -> Option<String> {
-        let find = |pack: &Pack, id, path: &str| {
-            if large && path.contains("/small_panel/") {
-                let larger = path.replacen("/small_panel/", "/large_panel/", 1);
-                if pack.file(&larger, true).is_some() {
-                    return Some(asset(id, &larger));
-                }
-            }
-            pack.file(path, true).is_some().then(|| asset(id, path))
-        };
-        if let Some(source) = source {
-            for path in portrait.mod_paths.iter().chain(&portrait.game_paths) {
-                if let Some(image) = find(&source.pack, source.art_id, path) {
-                    return Some(image);
-                }
-            }
-        }
-        let data = self.library.as_ref()?;
-        portrait
-            .game_paths
-            .iter()
-            .find_map(|path| find(&data.game.pack, data.art_id, path))
-    }
-
     fn assigned_portrait(
         &self,
         character: &crate::config::CharacterBuild,
-    ) -> Option<(&Portrait, Option<&Source>)> {
-        let (portraits, source) = if let Some(path) = &character.portrait_pack {
-            let source = self.loaded_source(path)?.as_ref();
-            (&source.portraits, Some(source))
-        } else {
-            (&self.library.as_ref()?.portraits, None)
-        };
-        let portrait = portraits
-            .iter()
-            .find(|item| item.key == character.art_set)?;
-        Some((portrait, source))
+    ) -> Option<(&Portrait, &Gallery)> {
+        let gallery = self.gallery(&character.portrait_pack)?;
+        Some((gallery.find(&character.art_set)?, gallery))
     }
 
     fn selected_art(&self) -> Option<String> {
-        let (portrait, source) = self.assigned_portrait(&self.config.character)?;
-        self.portrait_art(portrait, source, false)
+        let (portrait, gallery) = self.assigned_portrait(&self.config.character)?;
+        gallery.previews.get(&portrait.key).map(|p| p.uri.clone())
     }
 
     fn founder_gender(&self) -> Option<Gender> {
@@ -1288,12 +1260,11 @@ impl Editor {
     fn choose_founder(
         &mut self,
         key: &str,
-        source: Option<Arc<Source>>,
+        pack: Option<PathBuf>,
         gender: Option<Gender>,
         window: &mut Window,
         cx: &mut Context<Self>,
     ) {
-        let pack = source.as_ref().map(|source| source.path.clone());
         if let Some(e) = &self.officer_editor {
             let o = &mut self.config.officers[e.index];
             if o.art_set != key || o.portrait_pack != pack {
@@ -1318,7 +1289,6 @@ impl Editor {
         let previous_gender = self.founder_gender();
         self.config.art_set = key.into();
         self.config.portrait_pack = pack;
-        self.select_source(source);
         if let Some(gender) = gender {
             if gender == Gender::Female || previous_gender == Some(Gender::Female) {
                 let name = name_generator::given_name(gender, &self.config.forename);
@@ -2074,10 +2044,14 @@ impl Editor {
         let Some(_) = &self.library else {
             return self.game_notice(cx);
         };
-        let source_label = self
-            .source
-            .as_ref()
-            .map_or("Vanilla game", |source| filename(&source.path));
+        let campaign = if self.config.trom_compat {
+            "TROM"
+        } else if self.config.expanded_compat {
+            "190 Expanded"
+        } else {
+            "Vanilla"
+        };
+        let source_label = self.source.as_ref().map_or(campaign, |path| filename(path));
         let header = self
             .catalog_column()
             .gap_2()
@@ -2099,13 +2073,9 @@ impl Editor {
                             .flex_shrink_0()
                             .child(
                                 control("vanilla", self.source.is_none() && !self.show_workshop)
-                                    .child("Vanilla")
+                                    .child(campaign)
                                     .on_click(cx.listener(|this, _, window, cx| {
-                                        this.source_request += 1;
-                                        this.source_loading = false;
-                                        this.browse_source(None);
-                                        this.show_workshop = false;
-                                        this.source_error = None;
+                                        this.browse_portraits(None, cx);
                                         this.clear_search(window, cx);
                                         cx.notify();
                                     })),
@@ -2129,56 +2099,67 @@ impl Editor {
                             ),
                     ),
             )
-            .when(self.source_loading, |element| {
-                element.child(body("Reading portraits from the selected pack…"))
-            })
+            .when(
+                self.pending_galleries.contains(&self.source)
+                    || (self.config.expanded_compat && self.expanded_loading),
+                |element| element.child(body("Reading campaign portraits and artwork…")),
+            )
             .when_some(self.source_error.as_ref(), |element, error| {
                 element.child(notice(error.clone(), CINNABAR))
             });
         if self.show_workshop {
             return header.child(self.workshop(cx)).into_any_element();
         }
+        let Some(gallery) = self.gallery(&self.source) else {
+            if let Some(Err(error)) = self.galleries.get(&self.source) {
+                return header
+                    .child(notice(error.clone(), CINNABAR))
+                    .into_any_element();
+            }
+            return header.into_any_element();
+        };
         let query = self.query(cx);
-        let matches: Vec<_> = self
-            .source_portraits()
-            .iter()
-            .filter(|item| {
-                let gender = self.portrait_filter == "All" || self.portrait_filter == item.gender;
-                gender
-                    && (query.is_empty()
-                        || matches_text(
-                            &query,
-                            &[&item.label, &item.search, &item.key, item.gender],
-                        ))
-            })
-            .collect();
+        let selected = (self.source == self.character().portrait_pack)
+            .then(|| gallery.find(&self.character().art_set))
+            .flatten()
+            .map(|p| p.key.as_str());
+        let matches = gallery.tiles(
+            self.variant_group,
+            self.portrait_filter,
+            &query,
+            self.show_incomplete,
+            selected,
+        );
         let page = self.catalog_page(Catalog::Portraits, matches.len());
         let visible = &matches[page.range()];
         let preview = self
             .hovered_portrait
-            .and_then(|index| visible.get(index).copied())
-            .or_else(|| {
-                self.inspecting
-                    .as_ref()
-                    .and_then(|key| self.source_portraits().iter().find(|item| &item.key == key))
-            })
-            .map(|item| (item, self.source.as_deref(), self.is_current_portrait(item)))
+            .and_then(|index| visible.get(index).map(|v| v.0))
+            .or_else(|| self.inspecting.as_ref().and_then(|key| gallery.find(key)))
+            .map(|item| (item, gallery, Some(item.key.as_str()) == selected))
             .or_else(|| {
                 self.assigned_portrait(self.character())
-                    .map(|(item, source)| (item, source, true))
+                    .map(|(item, gallery)| (item, gallery, true))
             });
         let portraits = visible
             .iter()
-            .map(|item| {
+            .map(|&(item, group_index, count)| {
                 let key = item.key.clone();
                 let label = item.label.clone();
-                let current = self.is_current_portrait(item);
+                let variant_source = self.variant_group.and_then(|_| {
+                    item.search
+                        .rsplit_once('/')
+                        .map(|(folder, _)| folder.to_owned())
+                });
+                let current = Some(item.key.as_str()) == selected;
                 let from = self.source.clone();
-                let playable = item.can_export;
+                let playable = item.can_export && gallery.previews.contains_key(&item.key);
                 let gender = Gender::from_label(item.gender);
-                control(format!("portrait-{key}"), current)
-                    .w(ui_length(138.))
-                    .h(px(110. + 50. * self.text_size.factor()))
+                let tile = control(format!("portrait-{key}"), current)
+                    .w_full()
+                    .h(px(110.
+                        + (if variant_source.is_some() { 68. } else { 50. })
+                            * self.text_size.factor()))
                     .p_0()
                     .flex_col()
                     .justify_start()
@@ -2193,7 +2174,7 @@ impl Editor {
                             .items_center()
                             .justify_center()
                             .child(picture(
-                                self.portrait_art(item, self.source.as_deref(), false),
+                                gallery.previews.get(&item.key).map(|p| p.uri.clone()),
                                 "◇",
                                 ObjectFit::Contain,
                             )),
@@ -2212,16 +2193,24 @@ impl Editor {
                                     .text_size(ui_length(12.))
                                     .child(label),
                             )
+                            .when_some(variant_source, |column, folder| {
+                                column.child(
+                                    div()
+                                        .w_full()
+                                        .truncate()
+                                        .text_size(ui_length(10.))
+                                        .text_color(rgb(MUTED))
+                                        .child(folder),
+                                )
+                            })
                             .child(
                                 div()
                                     .text_size(ui_length(10.))
                                     .text_color(rgb(if current { GOLD } else { MUTED }))
                                     .child(if current {
                                         "Selected"
-                                    } else if item.can_export {
-                                        item.gender
                                     } else {
-                                        "Preview only"
+                                        gallery.detail(item)
                                     }),
                             ),
                     )
@@ -2233,7 +2222,24 @@ impl Editor {
                             this.inspecting = Some(key.clone());
                             cx.notify();
                         }
-                    }))
+                    }));
+                col()
+                    .w(ui_length(138.))
+                    .gap_1()
+                    .child(tile)
+                    .when(count > 1, |tile| {
+                        tile.child(
+                            control(format!("portrait-variants-{group_index}"), false)
+                                .child(format!("{count} variants ›"))
+                                .on_click(cx.listener(move |this, _, window, cx| {
+                                    this.variant_group = Some(group_index);
+                                    this.portrait_filter = "All";
+                                    this.clear_search(window, cx);
+                                    this.set_results_page(0);
+                                    cx.notify();
+                                })),
+                        )
+                    })
             })
             .collect::<Vec<_>>();
         let previous_hover = self.hovered_portrait;
@@ -2281,6 +2287,30 @@ impl Editor {
                         }))
                     })),
             )
+            .child(
+                row_ui()
+                    .gap_2()
+                    .child(
+                        control("incomplete-portraits", self.show_incomplete)
+                            .child("Show incomplete artwork")
+                            .on_click(cx.listener(|this, _, _, cx| {
+                                this.show_incomplete = !this.show_incomplete;
+                                this.set_results_page(0);
+                                cx.notify();
+                            })),
+                    )
+                    .when(self.variant_group.is_some(), |row| {
+                        row.child(
+                            control("all-portrait-groups", false)
+                                .child("‹ All portraits")
+                                .on_click(cx.listener(|this, _, _, cx| {
+                                    this.variant_group = None;
+                                    this.set_results_page(0);
+                                    cx.notify();
+                                })),
+                        )
+                    }),
+            )
             .when(self.officer_editor.is_some(), |view| {
                 view.child(
                     row_ui().child(
@@ -2312,7 +2342,11 @@ impl Editor {
                                 .gap_3()
                                 .child(grid)
                                 .when(matches.is_empty(), |element| {
-                                    element.child(notice("No portraits match this search.", MUTED))
+                                    let message = if gallery.rows.is_empty() { "This pack contains no character portraits." }
+                                    else if !self.show_incomplete && query.is_empty() && self.portrait_filter == "All" {
+                                        "No playable portraits here. Turn on Show incomplete artwork to inspect this source."
+                                    } else { "No portraits match this search." };
+                                    element.child(notice(message, MUTED))
                                 }),
                         ),
                     )
@@ -2321,7 +2355,7 @@ impl Editor {
             .into_any_element()
     }
 
-    fn portrait_preview(&self, preview: Option<(&Portrait, Option<&Source>, bool)>) -> Div {
+    fn portrait_preview(&self, preview: Option<(&Portrait, &Gallery, bool)>) -> Div {
         let frame = panel()
             .w(relative(0.30))
             .min_w(px(185.))
@@ -2331,7 +2365,7 @@ impl Editor {
             .flex_shrink_0()
             .p_0()
             .overflow_hidden();
-        let Some((item, source, selected)) = preview else {
+        let Some((item, gallery, selected)) = preview else {
             return frame
                 .items_center()
                 .justify_center()
@@ -2340,10 +2374,10 @@ impl Editor {
         };
         let status = if selected {
             "Selected"
-        } else if item.can_export {
+        } else if item.can_export && gallery.previews.contains_key(&item.key) {
             "Click to select"
         } else {
-            "Preview only"
+            gallery.detail(item)
         };
         frame
             .child(
@@ -2355,7 +2389,7 @@ impl Editor {
                     .overflow_hidden()
                     .bg(rgb(INK))
                     .child(div().absolute().inset_0().size_full().flex().child(picture(
-                        self.portrait_art(item, source, true),
+                        gallery.previews.get(&item.key).map(|p| p.uri.clone()),
                         "◇",
                         ObjectFit::Contain,
                     ))),
@@ -2370,18 +2404,17 @@ impl Editor {
                         caption(format!("{} · {status}", item.gender))
                             .text_color(rgb(if selected { GOLD } else { MUTED })),
                     )
+                    .when(self.variant_group.is_some(), |details| {
+                        details
+                            .child(body(item.search.clone()))
+                            .child(body(item.key.clone()))
+                    })
                     .when(!item.can_export, |details| {
                         details.child(body(
                             "This artwork has no compatible campaign portrait set.",
                         ))
                     }),
             )
-    }
-
-    fn is_current_portrait(&self, item: &Portrait) -> bool {
-        item.key == self.character().art_set
-            && self.source.as_ref().map(|source| &source.path)
-                == self.character().portrait_pack.as_ref()
     }
 
     fn workshop(&self, cx: &mut Context<Self>) -> Div {
@@ -2414,10 +2447,8 @@ impl Editor {
                     col()
                         .gap_1()
                         .children(matches[page.range()].iter().map(|&path| {
-                            let selected = self
-                                .source
-                                .as_ref()
-                                .is_some_and(|source| &source.path == path);
+                            let selected =
+                                self.source.as_ref().is_some_and(|source| source == path);
                             let chosen = path.clone();
                             control(format!("workshop-{}", path.display()), selected)
                                 .w_full()
@@ -3468,7 +3499,8 @@ impl Editor {
                     .child(panel().gap_3()
                         .child(self.heading("Pack settings", 28.))
                         .child(self.toggle("trom", "TROM compatibility", compatibility, self.config.trom_compat,
-                            |this, _| {
+                            |this, cx| {
+                                this.clear_galleries();
                                 this.config.trom_compat = !this.config.trom_compat;
                                 this.relationship_editor.clear_selection();
                                 if this.config.trom_compat {
@@ -3477,6 +3509,7 @@ impl Editor {
                                     if this.config.settlement().is_none() { this.config.start_region = HEPU.into(); }
                                 }
                                 this.remove_incompatible_equipment();
+                                this.refresh_galleries(cx);
                             }, cx))
                         .child(self.expanded_toggle(cx))
                         .child(col().gap_2().child(caption("Output folder"))
