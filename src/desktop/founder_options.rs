@@ -1,10 +1,10 @@
 use super::catalog::filter_menu;
 use super::ui_length;
 use super::{
-    Attribute, Button, CINNABAR, CLASSES, Career, Catalog, CatalogView, Context, Div, Editor,
-    Entity, GOLD, Gender, Input, InputEvent, InputState, LINE, PAPER, SharedString, Stateful,
-    Window, body, caption, col, control, dot, name_generator, notice, panel, px, relative, rgb,
-    row_ui,
+    Attribute, Button, CINNABAR, CLASSES, Career, Catalog, CatalogView, CharacterTab, Context, Div,
+    Editor, Entity, GOLD, Gender, Input, InputEvent, InputState, LINE, PAPER, SharedString,
+    Stateful, Window, body, caption, col, control, dot, name_generator, notice, panel, px,
+    relative, rgb, row_ui,
 };
 use crate::game::career_search::{self, CareerMatch, Direction, Scope, Sort};
 use crate::{
@@ -17,6 +17,7 @@ use gpui_component::{Disableable, Selectable, Sizable, button::ButtonVariants};
 
 pub(super) struct OfficerEditor {
     pub(super) index: usize,
+    pub(super) tab: CharacterTab,
     pub(super) names: [Entity<InputState>; 2],
     age: Entity<InputState>,
     attributes: [Entity<InputState>; 5],
@@ -575,14 +576,15 @@ impl Editor {
         let attributes = Self::attribute_inputs(window, cx, &mut subscriptions, Some((index, o)));
         self.officer_editor = Some(OfficerEditor {
             index,
+            tab: CharacterTab::Identity,
             names,
             age,
             attributes,
             _subscriptions: subscriptions,
         });
-        self.founder_tab = super::FounderTab::Identity;
         self.restore_portrait_source(cx);
         self.clear_search(window, cx);
+        self.motion += 1;
         cx.notify();
     }
 
@@ -675,17 +677,19 @@ impl Editor {
             .rosters
             .get(&base)
             .and_then(Option::as_ref);
-        if self.relationship_editor.picking_officers {
+        if self.picking_officers {
             let mut picker = self.catalog_column().gap_2().child(
-                row_ui().gap_3().items_center()
+                row_ui().gap_3().items_center().flex_wrap()
                     .child(control("back-to-roster", false).child("← Starting officers")
                         .on_click(cx.listener(|s, _, window, cx| {
-                            s.relationship_editor.picking_officers = false;
-                            s.clear_search(window, cx);
-                            cx.notify();
+                            s.return_to_officers(window, cx);
                         })))
-                    .child(caption(format!("Starting officers · {} / {MAX_OFFICERS} places filled", self.config.officer_count()))))
+                    .child(self.heading("Recruit historical officers", 28.).flex_1())
+                    .child(caption(format!("{} / {MAX_OFFICERS} places filled", self.config.officer_count()))))
                 .child(body("Serving officers transfer to your court. Absent and deceased characters are summoned as adults. Living children keep their age."));
+            if self.library.is_none() {
+                return picker.child(self.game_notice(cx)).into_any_element();
+            }
             let roster = match catalog {
                 Some(Ok(r)) => r,
                 Some(Err(error)) => {
@@ -774,25 +778,28 @@ impl Editor {
         }
         col()
             .gap_3()
+            .child(self.header(
+                "Starting officers",
+                "These officers join your court on turn one.",
+            ))
             .child(
                 row_ui()
                     .gap_2()
+                    .flex_wrap()
                     .items_center()
                     .child(
-                        col()
-                            .flex_1()
-                            .child(caption(format!(
-                                "Starting officers · {} / {MAX_OFFICERS}",
-                                self.config.officer_count()
-                            )))
-                            .child(body("Starting officers join your court on turn one.")),
+                        caption(format!(
+                            "{} / {MAX_OFFICERS} places filled",
+                            self.config.officer_count()
+                        ))
+                        .flex_1()
+                        .min_w(ui_length(150.)),
                     )
                     .child(
                         Button::new("add-historical-officer")
                             .label("Recruit historical")
                             .on_click(cx.listener(|s, _, window, cx| {
-                                s.relationship_editor.picking_officers = true;
-                                s.load_relationships(cx);
+                                s.picking_officers = true;
                                 s.clear_search(window, cx);
                                 cx.notify();
                             })),

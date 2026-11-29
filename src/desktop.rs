@@ -156,28 +156,30 @@ impl CharacterCatalog {
 enum Page {
     Identity,
     Founder,
+    Officers,
+    Relationships,
     Settlement,
     Review,
 }
 
 impl Page {
-    const ALL: [(Self, &'static str, &'static str); 4] = [
+    const ALL: [(Self, &'static str, &'static str); 6] = [
         (Self::Identity, "Identity", "◇"),
         (Self::Founder, "Founder", "♙"),
+        (Self::Officers, "Starting officers", "♟"),
+        (Self::Relationships, "Relationships", "∞"),
         (Self::Settlement, "Starting settlement", "⌖"),
         (Self::Review, "Review & export", "↗"),
     ];
 }
 
 #[derive(Clone, Copy, PartialEq, Eq)]
-enum FounderTab {
+enum CharacterTab {
     Identity,
     Portrait,
     Traits,
     Loadout,
     Career,
-    Officers,
-    Relationships,
 }
 
 #[derive(Clone, Copy)]
@@ -225,7 +227,7 @@ struct Editor {
     exporting: bool,
     export_status: Option<String>,
     page: Page,
-    founder_tab: FounderTab,
+    founder_tab: CharacterTab,
     slot: &'static str,
     equipment_filters: EquipmentFilters,
     attribute_mode: crate::startpos::Mode,
@@ -255,6 +257,7 @@ struct Editor {
     founder_title: Entity<InputState>,
     attribute_inputs: [Entity<InputState>; 5],
     officer_editor: Option<founder_options::OfficerEditor>,
+    picking_officers: bool,
     relationship_editor: relationship_editor::RelationshipEditor,
     #[cfg(windows)]
     update_status: updater::Status,
@@ -480,7 +483,7 @@ impl Editor {
             exporting: false,
             export_status: None,
             page: Page::Identity,
-            founder_tab: FounderTab::Identity,
+            founder_tab: CharacterTab::Identity,
             slot: "weapon",
             equipment_filters: EquipmentFilters::default(),
             attribute_mode: crate::startpos::Mode::Romance,
@@ -510,6 +513,7 @@ impl Editor {
             founder_title,
             attribute_inputs,
             officer_editor: None,
+            picking_officers: false,
             relationship_editor: Default::default(),
             #[cfg(windows)]
             update_status: updater::Status::Current,
@@ -587,7 +591,7 @@ impl Editor {
                             }
                             editor.workshop = workshop;
                             editor.relationship_editor = Default::default();
-                            editor.load_relationships(cx);
+                            editor.load_campaign_roster(cx);
                             if let Some(Ok(map)) = editor.expanded_map.take() {
                                 for id in map.art {
                                     editor.artwork.discard(id);
@@ -793,10 +797,12 @@ impl Editor {
 
     fn change_page(&mut self, page: Page, window: &mut Window, cx: &mut Context<Self>) {
         if self.page != page {
-            self.page = page;
-            if page == Page::Founder {
-                self.load_relationships(cx);
+            if self.officer_editor.take().is_some() {
+                self.restore_portrait_source(cx);
             }
+            self.picking_officers = false;
+            self.page = page;
+            self.load_campaign_roster(cx);
             self.clear_search(window, cx);
             self.motion += 1;
             cx.notify();
@@ -807,16 +813,14 @@ impl Editor {
         self.set_results_page(0);
         self.inspecting = None;
         self.workspace_scroll.set_offset(point(px(0.), px(0.)));
-        let placeholder = if self.page == Page::Founder && self.founder_tab == FounderTab::Career {
-            "Search a name, stat or bonus, e.g. reduced faction-wide army upkeep"
-        } else if self.page == Page::Founder
-            && self.founder_tab == FounderTab::Officers
-            && self.relationship_editor.picking_officers
-        {
-            "Search historical officers by name, faction or class"
-        } else {
-            "Search by name"
-        };
+        let placeholder =
+            if self.in_character_editor() && self.character_tab() == CharacterTab::Career {
+                "Search a name, stat or bonus, e.g. reduced faction-wide army upkeep"
+            } else if self.page == Page::Officers && self.picking_officers {
+                "Search historical officers by name, faction or class"
+            } else {
+                "Search by name"
+            };
         self.search.update(cx, |input, cx| {
             input.set_placeholder(placeholder, window, cx);
             input.set_value("", window, cx);
@@ -882,16 +886,18 @@ impl Editor {
                                 input.update(cx, |input, cx| input.set_value(value, window, cx));
                             }
                             editor.officer_editor = None;
-                            editor.founder_tab = FounderTab::Identity;
+                            editor.founder_tab = CharacterTab::Identity;
+                            editor.picking_officers = false;
                             editor.relationship_editor.clear_selection();
                             if let Some(warlord) = config.warlord() {
                                 editor.playstyle_family = warlord.family;
                             }
                             editor.config = config;
-                            editor.load_relationships(cx);
+                            editor.load_campaign_roster(cx);
                             editor.load_expanded(cx);
                             editor.clear_galleries();
                             editor.restore_portrait_source(cx);
+                            editor.clear_search(window, cx);
                             editor.exported = None;
                             editor.export_status = None;
                             editor.remember_project_folder(&path);
@@ -1841,38 +1847,41 @@ impl Editor {
     }
 
     fn return_to_officers(&mut self, window: &mut Window, cx: &mut Context<Self>) {
-        self.officer_editor = None;
-        self.founder_tab = FounderTab::Officers;
-        self.restore_portrait_source(cx);
+        if self.officer_editor.take().is_some() {
+            self.restore_portrait_source(cx);
+        }
+        self.picking_officers = false;
         self.clear_search(window, cx);
+        self.motion += 1;
         cx.notify();
     }
 
-    fn in_character_catalog(&self) -> bool {
-        self.page == Page::Founder
-            && ((self.founder_tab == FounderTab::Officers
-                && self.relationship_editor.picking_officers)
-                || matches!(
-                    self.founder_tab,
-                    FounderTab::Career
-                        | FounderTab::Portrait
-                        | FounderTab::Traits
-                        | FounderTab::Loadout
-                        | FounderTab::Relationships
-                ))
+    fn in_character_editor(&self) -> bool {
+        self.page == Page::Founder || (self.page == Page::Officers && self.officer_editor.is_some())
     }
 
-    fn founder(&self, window: &mut Window, cx: &mut Context<Self>) -> AnyElement {
+    fn character_tab(&self) -> CharacterTab {
+        self.officer_editor
+            .as_ref()
+            .map_or(self.founder_tab, |editor| editor.tab)
+    }
+
+    fn in_character_catalog(&self) -> bool {
+        self.page == Page::Relationships
+            || (self.page == Page::Officers && self.picking_officers)
+            || (self.in_character_editor() && self.character_tab() != CharacterTab::Identity)
+    }
+
+    fn character_editor(&self, window: &mut Window, cx: &mut Context<Self>) -> AnyElement {
         let tabs = [
-            (FounderTab::Identity, "Personal details"),
-            (FounderTab::Career, "Career"),
-            (FounderTab::Portrait, "Portrait"),
-            (FounderTab::Traits, "Traits"),
-            (FounderTab::Loadout, "Equipment"),
-            (FounderTab::Officers, "Starting officers"),
-            (FounderTab::Relationships, "Relationships"),
+            (CharacterTab::Identity, "Personal details"),
+            (CharacterTab::Career, "Career"),
+            (CharacterTab::Portrait, "Portrait"),
+            (CharacterTab::Traits, "Traits"),
+            (CharacterTab::Loadout, "Equipment"),
         ];
         let officer = self.officer_editor.as_ref();
+        let selected_tab = self.character_tab();
         let catalog = self.in_character_catalog();
         let mut view = if catalog {
             self.catalog_column().w_full().gap_2()
@@ -1914,42 +1923,35 @@ impl Editor {
                 .flex_shrink_0()
                 .border_b_1()
                 .border_color(rgb(LINE))
-                .children(
-                    tabs.into_iter()
-                        .filter(|(tab, _)| {
-                            officer.is_none()
-                                || !matches!(tab, FounderTab::Officers | FounderTab::Relationships)
-                        })
-                        .map(|(tab, title)| {
-                            let text = if tab == FounderTab::Traits {
-                                format!("Traits · {}", self.character().starting_traits.len())
-                            } else {
-                                title.into()
-                            };
-                            control(title, self.founder_tab == tab)
-                                .child(text)
-                                .on_click(cx.listener(move |this, _, window, cx| {
-                                    this.founder_tab = tab;
-                                    this.load_relationships(cx);
-                                    this.clear_search(window, cx);
-                                    this.motion += 1;
-                                    cx.notify();
-                                }))
-                        }),
-                ),
+                .children(tabs.map(|(tab, title)| {
+                    let text = if tab == CharacterTab::Traits {
+                        format!("Traits · {}", self.character().starting_traits.len())
+                    } else {
+                        title.into()
+                    };
+                    control(title, selected_tab == tab)
+                        .child(text)
+                        .on_click(cx.listener(move |this, _, window, cx| {
+                            match this.officer_editor.as_mut() {
+                                Some(editor) => editor.tab = tab,
+                                None => this.founder_tab = tab,
+                            }
+                            this.clear_search(window, cx);
+                            this.motion += 1;
+                            cx.notify();
+                        }))
+                })),
         )
-        .child(match self.founder_tab {
-            FounderTab::Identity => match officer {
+        .child(match selected_tab {
+            CharacterTab::Identity => match officer {
                 Some(e) => self.officer_details(e, cx),
                 None => self.founder_identity(cx),
             }
             .into_any_element(),
-            FounderTab::Portrait => self.portraits(cx),
-            FounderTab::Traits => self.traits(window, cx),
-            FounderTab::Loadout => self.equipment(window, cx),
-            FounderTab::Career => self.career_picker(window, cx),
-            FounderTab::Officers => self.officers(cx),
-            FounderTab::Relationships => self.relationships(cx),
+            CharacterTab::Portrait => self.portraits(cx),
+            CharacterTab::Traits => self.traits(window, cx),
+            CharacterTab::Loadout => self.equipment(window, cx),
+            CharacterTab::Career => self.career_picker(window, cx),
         })
         .into_any_element()
     }
@@ -3710,8 +3712,10 @@ impl Editor {
                 }))
                 .child(match self.page {
                     Page::Identity => "Edit founder →",
-                    Page::Founder if self.officer_editor.is_some() => "Done editing officer",
-                    Page::Founder => "Choose settlement →",
+                    Page::Officers if self.officer_editor.is_some() => "Done editing officer",
+                    Page::Officers if self.picking_officers => "Back to starting officers",
+                    Page::Officers => "Set relationships →",
+                    Page::Founder | Page::Relationships => "Choose settlement →",
                     Page::Settlement => "Review pack →",
                     Page::Review if self.exporting => "Building pack…",
                     Page::Review => "Export mod pack ↗",
@@ -3719,10 +3723,15 @@ impl Editor {
                 .on_click(cx.listener(
                     move |this, _, window, cx| match this.page {
                         Page::Identity => this.change_page(Page::Founder, window, cx),
-                        Page::Founder if this.officer_editor.is_some() => {
+                        Page::Officers
+                            if this.officer_editor.is_some() || this.picking_officers =>
+                        {
                             this.return_to_officers(window, cx)
                         }
-                        Page::Founder => this.change_page(Page::Settlement, window, cx),
+                        Page::Officers => this.change_page(Page::Relationships, window, cx),
+                        Page::Founder | Page::Relationships => {
+                            this.change_page(Page::Settlement, window, cx)
+                        }
                         Page::Settlement => this.change_page(Page::Review, window, cx),
                         Page::Review if can_export => this.export(cx),
                         Page::Review => {}
@@ -3829,7 +3838,10 @@ impl Render for Editor {
         self.scale_factor = window.scale_factor();
         let content = match self.page {
             Page::Identity => self.identity(window, cx),
-            Page::Founder => self.founder(window, cx),
+            Page::Founder => self.character_editor(window, cx),
+            Page::Officers if self.officer_editor.is_some() => self.character_editor(window, cx),
+            Page::Officers => self.officers(cx),
+            Page::Relationships => self.relationships(cx),
             Page::Settlement => self.settlement(window, cx),
             Page::Review => self.review(cx),
         };
@@ -3908,23 +3920,16 @@ impl Render for Editor {
                             ))
                             .into_any_element()
                     })
-                    .when(
-                        self.page == Page::Founder
-                            && !matches!(
-                                self.founder_tab,
-                                FounderTab::Officers | FounderTab::Relationships
-                            ),
-                        |workspace| {
-                            workspace.child(
-                                div()
-                                    .id("attribute-preview-scroll")
-                                    .flex_shrink_0()
-                                    .max_h(relative(0.30))
-                                    .overflow_y_scroll()
-                                    .child(self.attribute_preview(cx)),
-                            )
-                        },
-                    )
+                    .when(self.in_character_editor(), |workspace| {
+                        workspace.child(
+                            div()
+                                .id("attribute-preview-scroll")
+                                .flex_shrink_0()
+                                .max_h(relative(0.30))
+                                .overflow_y_scroll()
+                                .child(self.attribute_preview(cx)),
+                        )
+                    })
                     .child(self.footer(cx)),
             )
     }

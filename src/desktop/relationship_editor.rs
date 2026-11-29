@@ -6,7 +6,6 @@ use std::collections::BTreeMap;
 pub(super) struct RelationshipEditor {
     // The absence of a result means the background read is still running.
     pub(super) rosters: BTreeMap<(bool, bool), Option<Result<Roster, String>>>,
-    pub(super) picking_officers: bool,
     pair: [Option<Person>; 2],
     side: usize,
     tie: Tie,
@@ -20,11 +19,8 @@ impl RelationshipEditor {
     }
 }
 impl Editor {
-    pub(super) fn load_relationships(&mut self, cx: &mut Context<Self>) {
-        if !matches!(
-            self.founder_tab,
-            FounderTab::Relationships | FounderTab::Officers
-        ) {
+    pub(super) fn load_campaign_roster(&mut self, cx: &mut Context<Self>) {
+        if !matches!(self.page, Page::Officers | Page::Relationships) {
             return;
         }
         let Some(game) = self.library.as_ref().map(|l| l.game.clone()) else {
@@ -87,13 +83,25 @@ impl Editor {
     }
 
     pub(super) fn relationships(&self, cx: &mut Context<Self>) -> AnyElement {
+        let page_view = self
+            .catalog_column()
+            .gap_3()
+            .child(self.heading("Relationships", 32.));
+        if self.library.is_none() {
+            return page_view.child(self.game_notice(cx)).into_any_element();
+        }
         let state = &self.relationship_editor;
         let base = (self.config.trom_compat, self.config.expanded_compat);
         let roster = match state.rosters.get(&base).and_then(Option::as_ref) {
             Some(Ok(r)) => r,
-            Some(Err(e)) => return notice(e.clone(), CINNABAR).into_any_element(),
+            Some(Err(e)) => {
+                return page_view
+                    .child(notice(e.clone(), CINNABAR))
+                    .into_any_element();
+            }
             None => {
-                return body("Reading characters from the selected 190 campaign…")
+                return page_view
+                    .child(body("Reading characters from the selected 190 campaign…"))
                     .into_any_element();
             }
         };
@@ -274,7 +282,7 @@ impl Editor {
                     })),
             );
         }
-        row_ui()
+        let columns = row_ui()
             .flex_1()
             .min_h_0()
             .gap_3()
@@ -334,7 +342,7 @@ impl Editor {
                                 }),
                         ),
                     ),
-            )
-            .into_any_element()
+            );
+        page_view.child(columns).into_any_element()
     }
 }
