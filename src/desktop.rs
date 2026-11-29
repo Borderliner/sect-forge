@@ -12,7 +12,7 @@ use std::{
 use anyhow::{Context as _, Result};
 use gpui::{
     Animation, AnimationExt as _, AnyElement, App, Application, AssetSource, Bounds, Context, Div,
-    Entity, Hsla, ImageSource, ObjectFit, PathPromptOptions, Pixels, Point, Render, Resource, Rgba,
+    Entity, Hsla, ObjectFit, PathPromptOptions, Pixels, Point, Render, RenderImage, Rgba,
     ScrollHandle, ScrollWheelEvent, SharedString, Stateful, StyledImage as _, Subscription,
     TitlebarOptions, Window, WindowBounds, WindowOptions, div, ease_in_out, img, linear_color_stop,
     linear_gradient, point, prelude::*, px, relative, rgb, rgba, size,
@@ -71,7 +71,7 @@ const JADE: u32 = 0xa5bf91;
 const CINNABAR: u32 = 0xeb967e;
 const RAIL_WIDTH: f32 = 208.;
 const PAGE_PAD: f32 = 36.;
-const APP_ICON: &str = "sect-forge.png";
+const APP_ICON_SIZE: f32 = 32.;
 
 #[derive(Clone, Default)]
 struct Artwork {
@@ -93,9 +93,6 @@ impl Artwork {
 
 impl AssetSource for Artwork {
     fn load(&self, key: &str) -> Result<Option<Cow<'static, [u8]>>> {
-        if key == APP_ICON {
-            return Ok(Some(Cow::Borrowed(include_bytes!("data/sect-forge.png"))));
-        }
         let Some((id, path)) = key
             .strip_prefix("forge-art/")
             .and_then(|rest| rest.split_once('/'))
@@ -245,6 +242,7 @@ struct Editor {
     results_scroll: ScrollHandle,
     workshop_scroll: ScrollHandle,
     scale_factor: f32,
+    app_icon: Option<Arc<RenderImage>>,
     zoom: f32,
     map_scroll: ScrollHandle,
     warlords: bool,
@@ -501,6 +499,7 @@ impl Editor {
             results_scroll: ScrollHandle::new(),
             workshop_scroll: ScrollHandle::new(),
             scale_factor: window.scale_factor(),
+            app_icon: None,
             zoom: 1.,
             map_scroll: ScrollHandle::new(),
             warlords: true,
@@ -1447,11 +1446,11 @@ impl Editor {
                         row_ui()
                             .items_center()
                             .gap_3()
-                            .child(
-                                img(ImageSource::Resource(Resource::Embedded(APP_ICON.into())))
-                                    .size(ui_length(32.))
-                                    .flex_shrink_0(),
-                            )
+                            .children(self.app_icon.iter().map(|icon| {
+                                img(icon.clone())
+                                    .size(ui_length(APP_ICON_SIZE))
+                                    .flex_shrink_0()
+                            }))
                             .child(self.heading("Sect Forge", 24.)),
                     )
                     .child(
@@ -3842,6 +3841,16 @@ impl Render for Editor {
     fn render(&mut self, window: &mut Window, cx: &mut Context<Self>) -> impl IntoElement {
         let _subscriptions = &self.subscriptions;
         self.scale_factor = window.scale_factor();
+        // Prefilter the logo at the display size to preserve its thin border under downscaling.
+        let icon_pixels =
+            (APP_ICON_SIZE * self.text_size.factor() * self.scale_factor).ceil() as u32;
+        if self
+            .app_icon
+            .as_ref()
+            .is_none_or(|icon| u32::from(icon.size(0).width) != icon_pixels)
+        {
+            self.app_icon = render_app_icon(icon_pixels);
+        }
         let content = match self.page {
             Page::Identity => self.identity(window, cx),
             Page::Founder => self.character_editor(window, cx),
@@ -3939,6 +3948,30 @@ impl Render for Editor {
                     .child(self.footer(cx)),
             )
     }
+}
+
+fn render_app_icon(side: u32) -> Option<Arc<RenderImage>> {
+    use image::{Frame, ImageFormat, RgbaImage, imageops};
+
+    let icon = image::load_from_memory_with_format(
+        include_bytes!("data/sect-forge.png"),
+        ImageFormat::Png,
+    )
+    .ok()?
+    .into_rgba8();
+    let [_, red, green, blue] = RAIL.to_be_bytes();
+    // Blend the transparent edge into the sidebar before filtering to keep it free of fringes.
+    let mut tile = RgbaImage::from_pixel(
+        icon.width(),
+        icon.height(),
+        image::Rgba([red, green, blue, 255]),
+    );
+    imageops::overlay(&mut tile, &icon, 0, 0);
+    let mut pixels = imageops::resize(&tile, side, side, imageops::FilterType::Lanczos3);
+    for pixel in pixels.pixels_mut() {
+        pixel.0.swap(0, 2); // GPUI takes BGRA.
+    }
+    Some(Arc::new(RenderImage::new([Frame::new(pixels)])))
 }
 
 fn asset(id: usize, path: &str) -> String {
