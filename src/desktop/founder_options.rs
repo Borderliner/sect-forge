@@ -1,15 +1,18 @@
+use super::catalog::filter_menu;
 use super::ui_length;
 use super::{
     Attribute, Button, CINNABAR, CLASSES, Career, Catalog, CatalogView, Context, Div, Editor,
     Entity, GOLD, Gender, Input, InputEvent, InputState, LINE, PAPER, SharedString, Stateful,
-    Window, body, caption, col, control, dot, matches_text, name_generator, notice, panel, px,
-    relative, rgb, row_ui,
+    Window, body, caption, col, control, dot, name_generator, notice, panel, px, relative, rgb,
+    row_ui,
 };
+use crate::game::career_search::{self, CareerMatch, Direction, Scope, Sort};
 use crate::{
     config::{MAX_ATTRIBUTE, MAX_OFFICERS, MIN_ATTRIBUTE, Officer},
     portraits::words,
 };
 use gpui::prelude::*;
+use gpui_component::select::{SearchableVec, Select, SelectEvent, SelectState};
 use gpui_component::{Disableable, Selectable, Sizable, button::ButtonVariants};
 
 pub(super) struct OfficerEditor {
@@ -167,7 +170,7 @@ impl Editor {
 
     pub(super) fn career_picker(
         &self,
-        window: &Window,
+        window: &mut Window,
         cx: &mut Context<Self>,
     ) -> gpui::AnyElement {
         let selected = self.character().starting_career.as_deref();
@@ -189,10 +192,34 @@ impl Editor {
                 }),
         };
         let query = self.query(cx);
-        let entries: Vec<_> = careers
-            .iter()
-            .filter(|career| matches_text(&query, &[&career.title, &career.key]))
-            .collect();
+        let editor = cx.weak_entity();
+        let effect_picker = window.use_keyed_state(
+            ("career-effect", careers.as_ptr() as usize),
+            cx,
+            |window, cx| {
+                cx.subscribe(
+                    &cx.entity(),
+                    move |_, _, _: &SelectEvent<SearchableVec<String>>, cx| {
+                        let _ = editor.update(cx, |this, cx| {
+                            this.set_results_page(0);
+                            cx.notify();
+                        });
+                    },
+                )
+                .detach();
+                SelectState::new(
+                    SearchableVec::new(career_search::topics(careers)),
+                    None,
+                    window,
+                    cx,
+                )
+                .searchable(true)
+            },
+        );
+        let topic = effect_picker.read(cx).selected_value().map(String::as_str);
+        let filters = self.career_filters;
+        let filtered = topic.is_some() || filters != Default::default();
+        let entries = filters.results(careers, &query, topic);
         let page = self.catalog_page(Catalog::Careers, entries.len());
         let grid = self.career_view == CatalogView::Grid;
         let columns = if window.viewport_size().width < px(900. * self.text_size.factor()) {
@@ -227,6 +254,79 @@ impl Editor {
                     }),
             )
             .child(self.catalog_search(Catalog::Careers, cx))
+            .child(
+                row_ui()
+                    .gap_3()
+                    .flex_wrap()
+                    .items_end()
+                    .child(
+                        col()
+                            .w(ui_length(190.))
+                            .gap_1()
+                            .child(caption("Stat or effect"))
+                            .child(
+                                Select::new(&effect_picker)
+                                    .small()
+                                    .w_full()
+                                    .menu_width(ui_length(340.))
+                                    .placeholder("Any stat or effect")
+                                    .search_placeholder("Find a stat or effect")
+                                    .cleanable(true),
+                            ),
+                    )
+                    .child(filter_menu(
+                        "Scope",
+                        vec![
+                            (Scope::Any, "Any scope"),
+                            (Scope::Personal, "Character"),
+                            (Scope::Army, "Own army or retinue"),
+                            (Scope::Commandery, "Administered commandery"),
+                            (Scope::Faction, "Faction-wide"),
+                            (Scope::Minister, "As minister"),
+                        ],
+                        filters.scope,
+                        |this, v| this.career_filters.scope = v,
+                        cx,
+                    ))
+                    .child(filter_menu(
+                        "Modifier",
+                        vec![
+                            (Direction::Any, "Any modifier"),
+                            (Direction::Decrease, "Decrease"),
+                            (Direction::Increase, "Increase"),
+                        ],
+                        filters.direction,
+                        |this, v| this.career_filters.direction = v,
+                        cx,
+                    ))
+                    .child(filter_menu(
+                        "Sort by",
+                        vec![
+                            (Sort::Name, "Career name"),
+                            (Sort::Lowest, "Lowest matching value"),
+                            (Sort::Highest, "Highest matching value"),
+                        ],
+                        filters.sort,
+                        |this, v| this.career_filters.sort = v,
+                        cx,
+                    ))
+                    .when(filtered, |row| {
+                        row.child(
+                            Button::new("clear-career-filters")
+                                .ghost()
+                                .small()
+                                .label("Reset filters")
+                                .on_click(cx.listener(move |editor, _, window, cx| {
+                                    effect_picker.update(cx, |picker, cx| {
+                                        picker.set_selected_index(None, window, cx)
+                                    });
+                                    editor.career_filters = Default::default();
+                                    editor.set_results_page(0);
+                                    cx.notify();
+                                })),
+                        )
+                    }),
+            )
             .child(self.pagination(Catalog::Careers, page, cx))
             .child(
                 self.catalog_results(
@@ -242,26 +342,37 @@ impl Editor {
                                 .map(|career| self.career_entry(career, grid, cx)),
                         )
                         .when(entries.is_empty(), |sheet| {
-                            sheet.child(body("No careers match your search."))
+                            sheet.child(body("No careers match this search and these filters."))
                         }),
                 ),
             )
             .into_any_element()
     }
 
-    fn career_entry(&self, career: &Career, grid: bool, cx: &mut Context<Self>) -> Stateful<Div> {
+    fn career_entry(
+        &self,
+        entry: &CareerMatch,
+        grid: bool,
+        cx: &mut Context<Self>,
+    ) -> Stateful<Div> {
+        let career = entry.career;
         let key = &career.key;
         let chosen = self.character().starting_career.as_ref() == Some(key);
         let expanded = self.inspecting.as_ref() == Some(key);
         let historical_name = key
             .split_once("_career_historical_")
             .map(|(_, name)| words(name));
-        let effects = &career.effects[..career.effects.len().min(2)];
+        let effects: Vec<_> = entry
+            .effects
+            .iter()
+            .take(2)
+            .map(|e| e.label.clone())
+            .collect();
         let remaining = career.effects.len() - effects.len();
         let modifiers = if effects.is_empty() {
             vec!["No listed gameplay modifiers".into()]
         } else if grid {
-            effects.to_vec()
+            effects
         } else {
             vec![effects.join("  •  ")]
         };
@@ -374,7 +485,7 @@ impl Editor {
                                 .items_start()
                                 .child(caption("•").text_color(rgb(GOLD)).flex_shrink_0())
                                 .child(
-                                    body(effect.clone())
+                                    body(effect.label.clone())
                                         .flex_1()
                                         .min_w_0()
                                         .text_size(ui_length(12.))

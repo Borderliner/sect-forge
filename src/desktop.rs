@@ -233,6 +233,7 @@ struct Editor {
     trait_category: Option<TraitCategory>,
     trait_view: CatalogView,
     career_view: CatalogView,
+    career_filters: game::career_search::CareerFilters,
     portrait_filter: &'static str,
     city_filter: &'static str,
     results_page: usize,
@@ -487,6 +488,7 @@ impl Editor {
             trait_category: None,
             trait_view: CatalogView::List,
             career_view: CatalogView::List,
+            career_filters: Default::default(),
             portrait_filter: "All",
             city_filter: "All",
             results_page: 0,
@@ -805,8 +807,15 @@ impl Editor {
         self.set_results_page(0);
         self.inspecting = None;
         self.workspace_scroll.set_offset(point(px(0.), px(0.)));
-        self.search
-            .update(cx, |input, cx| input.set_value("", window, cx));
+        let placeholder = if self.page == Page::Founder && self.founder_tab == FounderTab::Career {
+            "Search a name, stat or bonus, e.g. reduced faction-wide army upkeep"
+        } else {
+            "Search by name"
+        };
+        self.search.update(cx, |input, cx| {
+            input.set_placeholder(placeholder, window, cx);
+            input.set_value("", window, cx);
+        });
     }
 
     fn open_project(&mut self, window: &mut Window, cx: &mut Context<Self>) {
@@ -1834,7 +1843,7 @@ impl Editor {
             )
     }
 
-    fn founder(&self, window: &Window, cx: &mut Context<Self>) -> AnyElement {
+    fn founder(&self, window: &mut Window, cx: &mut Context<Self>) -> AnyElement {
         let tabs = [
             (FounderTab::Identity, "Personal details"),
             (FounderTab::Career, "Career"),

@@ -1,12 +1,7 @@
-use super::ui_length;
+use super::{catalog::filter_menu, ui_length};
 use std::collections::BTreeMap;
 
 use gpui::{Context, Div, ObjectFit, div, prelude::*, px, rgb};
-use gpui_component::{
-    Sizable,
-    button::Button,
-    menu::{DropdownMenu, PopupMenuItem},
-};
 
 use crate::{
     config::{CLASSES, CharacterBuild, SLOTS},
@@ -64,45 +59,6 @@ impl EquipmentFilters {
     }
 }
 
-fn filter_menu<T: Copy + Eq + 'static>(
-    title: &'static str,
-    choices: Vec<(T, &'static str)>,
-    selected: T,
-    select: fn(&mut EquipmentFilters, T),
-    cx: &Context<Editor>,
-) -> Div {
-    let current = choices
-        .iter()
-        .find(|(value, _)| *value == selected)
-        .unwrap()
-        .1;
-    let editor = cx.weak_entity();
-    col().gap_1().child(caption(title)).child(
-        Button::new(title)
-            .small()
-            .outline()
-            .label(current)
-            .dropdown_caret(true)
-            .dropdown_menu(move |mut menu, _, _| {
-                for &(value, label) in &choices {
-                    let editor = editor.clone();
-                    menu = menu.item(
-                        PopupMenuItem::new(label)
-                            .checked(value == selected)
-                            .on_click(move |_, _, cx| {
-                                let _ = editor.update(cx, |this, cx| {
-                                    select(&mut this.equipment_filters, value);
-                                    this.set_results_page(0);
-                                    cx.notify();
-                                });
-                            }),
-                    );
-                }
-                menu
-            }),
-    )
-}
-
 impl Editor {
     pub(super) fn equipment_filter_bar(&self, cx: &mut Context<Self>) -> Div {
         let filters = self.equipment_filters;
@@ -129,7 +85,7 @@ impl Editor {
                 "Class",
                 classes,
                 filters.class,
-                |f, v| f.class = v,
+                |this, v| this.equipment_filters.class = v,
                 cx,
             ))
             .child(filter_menu(
@@ -141,14 +97,14 @@ impl Editor {
                     (Some(EquipmentMode::Dynasty), "Dynasty"),
                 ],
                 filters.mode,
-                |f, v| f.mode = v,
+                |this, v| this.equipment_filters.mode = v,
                 cx,
             ))
             .child(filter_menu(
                 "Rarity",
                 rarities,
                 filters.rarity,
-                |f, v| f.rarity = v,
+                |this, v| this.equipment_filters.rarity = v,
                 cx,
             ))
             .child(filter_menu(
@@ -159,7 +115,7 @@ impl Editor {
                     (Some(false), "Locked when equipped"),
                 ],
                 filters.removable,
-                |f, v| f.removable = v,
+                |this, v| this.equipment_filters.removable = v,
                 cx,
             ))
             .child(

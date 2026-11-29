@@ -1,15 +1,24 @@
-use std::collections::HashMap;
+use std::{
+    collections::{HashMap, HashSet},
+    sync::LazyLock,
+};
 
 use anyhow::Result;
+use regex::{Captures, Regex};
 use rpfm_lib::files::{Container, pack::Pack};
 
-use super::{Game, ceo::ceo_effects, localization};
+use super::career_search::CareerEffect;
+use super::{Game, ceo::map_ceo_effects, localization, open_pack};
+
+const TERMS_LOC: &str = "text/db/ui_text_replacements__.loc";
+const TERM_PREFIX: &str = "ui_text_replacements_localised_text_";
+static TERM: LazyLock<Regex> = LazyLock::new(|| Regex::new(r"\{\{tr:([^{}]+)\}\}").unwrap());
 
 pub struct Career {
     pub key: String,
     pub title: String,
     pub description: String,
-    pub effects: Vec<String>,
+    pub effects: Vec<CareerEffect>,
 }
 
 impl Game {
@@ -29,6 +38,9 @@ impl Game {
         let doc = self.ceo_data(overlay.copied())?;
         let mut loc = self.loc.clone();
         let mut effects_loc = self.effect_labels();
+        let mut terms = localization(&self.pack, TERMS_LOC)
+            .or_else(|_| localization(&open_pack(&self.local_en)?, TERMS_LOC))
+            .unwrap_or_default();
         for pack in overlays.iter().rev() {
             for path in pack.files().keys().filter(|path| path.ends_with(".loc")) {
                 let Ok(entries) = localization(pack, path) else {
@@ -39,9 +51,22 @@ impl Game {
                         loc.insert(key, value);
                     } else if key.starts_with("effects_description_") {
                         effects_loc.insert(key, value);
+                    } else if key.starts_with(TERM_PREFIX) {
+                        terms.insert(key, value);
                     }
                 }
             }
+        }
+        for template in effects_loc.values_mut().filter(|s| s.contains("{{tr:")) {
+            *template = TERM
+                .replace_all(template, |m: &Captures<'_>| {
+                    terms
+                        .get(&format!("{TERM_PREFIX}{}", &m[1]))
+                        .map(String::as_str)
+                        .unwrap_or(&m[0])
+                        .to_owned()
+                })
+                .into_owned();
         }
         let groups = |name| -> Result<HashMap<_, _>> {
             Ok(doc
@@ -53,8 +78,7 @@ impl Game {
         };
         let thresholds = groups("CEO_THRESHOLD_TABLE_POPULATE")?;
         let nodes = groups("CEO_NODE_TABLE_POPULATE")?;
-        let effects = ceo_effects(&doc, &effects_loc, |_| true);
-        let mut careers = Vec::new();
+        let mut backgrounds = Vec::new();
         for (key, record) in groups("CEO_TABLE_POPULATE")? {
             let fields = record.fields();
             if fields.first().and_then(|field| doc.text(field))
@@ -99,13 +123,19 @@ impl Game {
                 .first()
                 .and_then(|field| doc.text(field))
                 .unwrap_or(node_key);
-            careers.push(Career {
+            backgrounds.push((key, title, description, effect_key));
+        }
+        let lists: HashSet<_> = backgrounds.iter().map(|b| b.3).collect();
+        let effects = map_ceo_effects(&doc, &effects_loc, |k| lists.contains(k), CareerEffect::new);
+        let mut careers: Vec<_> = backgrounds
+            .into_iter()
+            .map(|(key, title, description, effect_key)| Career {
                 key: key.into(),
                 title: title.clone(),
                 description,
                 effects: effects.get(effect_key).cloned().unwrap_or_default(),
-            });
-        }
+            })
+            .collect();
         careers.sort_by_cached_key(|career| (career.title.to_lowercase(), career.key.clone()));
         Ok(careers)
     }

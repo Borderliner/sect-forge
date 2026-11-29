@@ -154,6 +154,15 @@ pub(super) fn ceo_effects<'a>(
     labels: &Localization,
     include: impl Fn(&str) -> bool,
 ) -> BTreeMap<&'a str, Vec<String>> {
+    map_ceo_effects(doc, labels, include, |_, _, _, _, label| label)
+}
+
+pub(super) fn map_ceo_effects<'a, T: PartialEq>(
+    doc: &'a Document,
+    labels: &Localization,
+    include: impl Fn(&str) -> bool,
+    map: impl Fn(&str, f32, &str, &str, String) -> T,
+) -> BTreeMap<&'a str, Vec<T>> {
     let mut result = BTreeMap::new();
     for table in doc.find(&doc.root, "EFFECTS_LIST_TABLE_POPULATE") {
         for group in &table.groups {
@@ -178,12 +187,13 @@ pub(super) fn ceo_effects<'a>(
                     else {
                         continue;
                     };
-                    if let Some(label) = labels
-                        .get(&format!("effects_description_{effect}"))
-                        .and_then(|label| format_effect(label, value, scope))
-                        && !effects.contains(&label)
+                    if let Some(template) = labels.get(&format!("effects_description_{effect}"))
+                        && let Some(label) = format_effect(template, value, scope)
                     {
-                        effects.push(label);
+                        let item = map(effect, value, scope, template, label);
+                        if !effects.contains(&item) {
+                            effects.push(item);
+                        }
                     }
                 }
             }
@@ -198,19 +208,9 @@ fn format_effect(template: &str, value: f32, scope: &str) -> Option<String> {
     if template.is_empty() || template.starts_with("[HIDDEN]") {
         return None;
     }
-    let mut label = template
-        .replace("[[b]]", "")
-        .replace("[[/b]]", "")
+    let mut label = effect_text(template)
         .replace("%+n", &format!("{value:+}"))
-        .replace("%n", &value.to_string())
-        .replace("{{tr:military_supplies}}", "military supplies")
-        .replace("{{tr:public_order}}", "public order");
-    if label.contains("{{tr:3k_general_type_") {
-        for (class, name, _, _) in CLASSES {
-            let element = class.trim_start_matches("3k_general_");
-            label = label.replace(&format!("{{{{tr:3k_general_type_{element}}}}}"), name);
-        }
-    }
+        .replace("%n", &value.to_string());
     let context = match scope {
         "character_to_force_own" => "own army",
         "character_to_force_own_when_commanding" => "when commanding",
@@ -246,6 +246,21 @@ fn format_effect(template: &str, value: f32, scope: &str) -> Option<String> {
         label.push_str(context);
     }
     Some(label)
+}
+
+pub(super) fn effect_text(template: &str) -> String {
+    let mut label = template
+        .replace("[[b]]", "")
+        .replace("[[/b]]", "")
+        .replace("{{tr:military_supplies}}", "military supplies")
+        .replace("{{tr:public_order}}", "public order");
+    if label.contains("{{tr:3k_general_type_") {
+        for (class, name, _, _) in CLASSES {
+            let element = class.trim_start_matches("3k_general_");
+            label = label.replace(&format!("{{{{tr:3k_general_type_{element}}}}}"), name);
+        }
+    }
+    label
 }
 
 #[cfg(test)]
