@@ -1538,6 +1538,18 @@ impl Editor {
                 col()
                     .gap_1()
                     .child(status)
+                    .when(
+                        matches!(self.update_status, updater::Status::Error(_)),
+                        |status| {
+                            status.child(
+                                Button::new("open-releases")
+                                    .small()
+                                    .outline()
+                                    .label("Open GitHub releases")
+                                    .on_click(|_, _, cx| cx.open_url(updater::RELEASES_URL)),
+                            )
+                        },
+                    )
                     .child(
                         Button::new("check-for-updates")
                             .small()
@@ -1568,7 +1580,7 @@ impl Editor {
                     editor.update_status = match result {
                         Ok(Some(update)) => updater::Status::Available(Arc::new(update)),
                         Ok(None) => updater::Status::Current,
-                        Err(_) => updater::Status::Error("Couldn’t check for updates.".into()),
+                        Err(error) => updater::Status::Error(format!("{error:#}")),
                     };
                     cx.notify();
                 })
@@ -1593,7 +1605,7 @@ impl Editor {
                 .update(cx, |editor, cx| {
                     editor.update_status = match result {
                         Ok(()) => updater::Status::Ready,
-                        Err(error) => updater::Status::Error(error.to_string()),
+                        Err(error) => updater::Status::Error(format!("{error:#}")),
                     };
                     cx.notify();
                 })

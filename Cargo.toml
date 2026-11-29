@@ -1,6 +1,6 @@
 [package]
 name = "sect-forge"
-version = "0.31.0"
+version = "0.31.1"
 edition = "2024"
 default-run = "sect-forge"
 
@@ -15,7 +15,7 @@ path = "src/main.rs"
 
 [features]
 default = ["desktop"]
-desktop = ["dep:async-channel", "dep:fastrand", "dep:gpui", "dep:gpui-component", "dep:image", "dep:raw-window-handle", "dep:rfd"]
+desktop = ["dep:async-channel", "dep:fastrand", "dep:gpui", "dep:gpui-component", "dep:image", "dep:raw-window-handle", "dep:rfd", "dep:windows-sys"]
 
 [dependencies]
 anyhow = "1"
@@ -42,6 +42,9 @@ tempfile = "3"
 unicode-normalization = "0.1"
 uuid = { version = "1", features = ["v5"] }
 xmltree = "0.11"
+
+[target.'cfg(windows)'.dependencies]
+windows-sys = { version = "0.61.2", optional = true, features = ["Win32_Networking_WinHttp"] }
 
 [build-dependencies]
 embed-resource = "=3.0.12"

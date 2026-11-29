@@ -60,7 +60,7 @@ In the character catalogs, scroll through results while the search, filters, and
 
 Use **Text size** in the sidebar to choose 100%, 110%, 125%, or 150%. The change applies immediately across the editor and is remembered the next time you open Sect Forge.
 
-Sect Forge checks for stable GitHub releases on startup. Click **Check for updates** beside the app version to check again. If an update is available, click **Update to v…** and close the app after the download finishes. The updated version opens the next time you start Sect Forge.
+Sect Forge checks for stable GitHub releases on startup. Click **Check for updates** beside the app version to check again. If an update is available, click **Update to v…** and close the app after the download finishes. The updated version opens the next time you start Sect Forge. If an update check fails, **Open GitHub releases** takes you to the manual download.
 
 ## Screenshots
 
@@ -187,6 +187,8 @@ The hook stages a **patch** bump on each commit by default and updates the app e
 pwsh -File tools/version.ps1 minor  # Compatible feature
 pwsh -File tools/version.ps1 major  # Breaking change
 ```
+
+For a GitHub release, build both release binaries with `cargo build --release --locked --bins`. Run `pwsh -File tools/update-manifest.ps1` and upload the generated `sect-forge-update.json` alongside `sect-forge.exe`.
 
 <details>
 <summary><strong>Source and credits</strong></summary>
