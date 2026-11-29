@@ -12,10 +12,10 @@ use std::{
 use anyhow::{Context as _, Result};
 use gpui::{
     Animation, AnimationExt as _, AnyElement, App, Application, AssetSource, Bounds, Context, Div,
-    Entity, Hsla, ObjectFit, PathPromptOptions, Pixels, Point, Render, Rgba, ScrollHandle,
-    ScrollWheelEvent, SharedString, Stateful, StyledImage as _, Subscription, TitlebarOptions,
-    Window, WindowBounds, WindowOptions, div, ease_in_out, img, linear_color_stop, linear_gradient,
-    point, prelude::*, px, relative, rgb, rgba, size,
+    Entity, Hsla, ImageSource, ObjectFit, PathPromptOptions, Pixels, Point, Render, Resource, Rgba,
+    ScrollHandle, ScrollWheelEvent, SharedString, Stateful, StyledImage as _, Subscription,
+    TitlebarOptions, Window, WindowBounds, WindowOptions, div, ease_in_out, img, linear_color_stop,
+    linear_gradient, point, prelude::*, px, relative, rgb, rgba, size,
 };
 use gpui_component::{
     Disableable, Root, Selectable, Sizable, Theme, ThemeMode,
@@ -71,6 +71,7 @@ const JADE: u32 = 0xa5bf91;
 const CINNABAR: u32 = 0xeb967e;
 const RAIL_WIDTH: f32 = 208.;
 const PAGE_PAD: f32 = 36.;
+const APP_ICON: &str = "sect-forge.png";
 
 #[derive(Clone, Default)]
 struct Artwork {
@@ -92,7 +93,7 @@ impl Artwork {
 
 impl AssetSource for Artwork {
     fn load(&self, key: &str) -> Result<Option<Cow<'static, [u8]>>> {
-        if key == "sect-forge.png" {
+        if key == APP_ICON {
             return Ok(Some(Cow::Borrowed(include_bytes!("data/sect-forge.png"))));
         }
         let Some((id, path)) = key
@@ -166,10 +167,10 @@ impl Page {
     const ALL: [(Self, &'static str, &'static str); 6] = [
         (Self::Identity, "Identity", "◇"),
         (Self::Founder, "Founder", "♙"),
-        (Self::Officers, "Starting officers", "♟"),
+        (Self::Officers, "Starting officers", "♖"),
         (Self::Relationships, "Relationships", "∞"),
         (Self::Settlement, "Starting settlement", "⌖"),
-        (Self::Review, "Review & export", "↗"),
+        (Self::Review, "Review & export", "⇧"),
     ];
 }
 
@@ -1446,7 +1447,11 @@ impl Editor {
                         row_ui()
                             .items_center()
                             .gap_3()
-                            .child(img("sect-forge.png").size(px(32.)).flex_shrink_0())
+                            .child(
+                                img(ImageSource::Resource(Resource::Embedded(APP_ICON.into())))
+                                    .size(ui_length(32.))
+                                    .flex_shrink_0(),
+                            )
                             .child(self.heading("Sect Forge", 24.)),
                     )
                     .child(
@@ -1471,7 +1476,8 @@ impl Editor {
                             .child(
                                 div()
                                     .w(ui_length(16.))
-                                    .text_color(rgb(if selected { GOLD } else { MUTED }))
+                                    .flex_shrink_0()
+                                    .text_color(rgb(MUTED))
                                     .child(glyph),
                             )
                             .child(title)
