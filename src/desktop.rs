@@ -29,7 +29,7 @@ use rpfm_lib::files::{Container, pack::Pack};
 use crate::{
     config::{
         Attribute, CLASSES, Config, HEPU, MAX_FOUNDER_AGE, MAX_FOUNDER_TITLE, MIN_FOUNDER_AGE,
-        SETTLEMENTS, Settlement, Variant, WARLORDS, WarlordFamily, output_dir,
+        SETTLEMENTS, Settlement, Variant, WarlordFamily, output_dir,
     },
     expanded, export,
     game::{self, Career, EquipmentCatalog, Game, MAP_IMAGE, Trait, TraitCategory},
@@ -115,7 +115,7 @@ impl AssetSource for Artwork {
 struct Library {
     game: Arc<Game>,
     art_id: usize,
-    map_portraits: HashMap<&'static str, Arc<gpui::RenderImage>>,
+    map_portraits: Vec<map_portraits::WarlordPin>,
     portraits: Vec<Portrait>,
     careers: Result<Vec<Career>, String>,
     trom_careers: Option<Result<Vec<Career>, String>>,
@@ -134,6 +134,7 @@ struct Source {
 
 struct ExpandedMap {
     map: expanded::CampaignMap,
+    pins: Vec<map_portraits::WarlordPin>,
     art: [usize; 2],
     careers: Result<Vec<Career>, String>,
     catalog: Result<CharacterCatalog, String>,
@@ -1068,12 +1069,13 @@ impl Editor {
             );
             let map = expanded::catalog(&pack)?;
             let characters = Arc::new(game::open_pack(&character_path)?);
+            let pins = map_portraits::expanded(&game, &pack, &characters, &map);
             let careers = game
                 .expanded_careers(&pack, &characters)
                 .map_err(|error| format!("{error:#}"));
             let catalog = CharacterCatalog::read(&game, Some([&pack, &characters]))
                 .map_err(|error| format!("{error:#}"));
-            Ok::<_, anyhow::Error>(([pack, characters], map, careers, catalog))
+            Ok::<_, anyhow::Error>(([pack, characters], map, pins, careers, catalog))
         });
         cx.spawn(async move |entity, cx| {
             let result = work.await;
@@ -1081,8 +1083,9 @@ impl Editor {
                 .update(cx, |editor, cx| {
                     editor.expanded_loading = false;
                     editor.expanded_map = Some(match result {
-                        Ok((packs, map, careers, catalog)) => Ok(ExpandedMap {
+                        Ok((packs, map, pins, careers, catalog)) => Ok(ExpandedMap {
                             map,
+                            pins,
                             art: packs.map(|pack| editor.artwork.register(pack)),
                             careers,
                             catalog,
@@ -3006,65 +3009,94 @@ impl Editor {
                     .opacity(0.78),
             );
         }
-        for candidate in &sites {
-            let current = candidate.key == self.config.start_region;
-            if current {
-                continue;
+        let expanded = self
+            .expanded_map
+            .as_ref()
+            .and_then(|result| result.as_ref().ok())
+            .filter(|_| self.config.expanded_compat);
+        if let Some(expanded) = expanded {
+            for town in &expanded.map.unavailable {
+                let owner = match town.owner.as_str() {
+                    "rebels" => "Unoccupied",
+                    expanded::REBELS => "Rebel-held",
+                    key => expanded
+                        .pins
+                        .iter()
+                        .find(|p| p.key == key)
+                        .map_or("Occupied", |p| p.faction_name.as_str()),
+                };
+                map = map.child(
+                    self.map_pin(
+                        f32::from(town.x) * width / 892.,
+                        (1. - f32::from(town.y) / 702.5) * height,
+                        7.,
+                    )
+                    .id(SharedString::from(format!("unavailable-{}", town.key)))
+                    .group("occupied-site")
+                    .child(
+                        div()
+                            .size_full()
+                            .border(self.map_px(1.))
+                            .border_color(rgb(MUTED))
+                            .bg(rgb(INK)),
+                    )
+                    .child(
+                        self.map_label(4., f32::from(town.x) / 892.)
+                            .hidden()
+                            .group_hover("occupied-site", |s| s.visible())
+                            .child(format!("{} · {} · {}", town.name, owner, town.reason)),
+                    ),
+                );
             }
-            map = map.child(self.site_marker(candidate, width, height, false, cx));
         }
         if self.warlords {
-            for warlord in WARLORDS.iter() {
-                let position = if self.config.expanded_compat {
-                    self.expanded_map
-                        .as_ref()
-                        .and_then(|map| map.as_ref().ok())
-                        .and_then(|map| map.map.faction_positions.get(&warlord.faction))
-                        .copied()
-                } else {
-                    Some((f32::from(warlord.x) / 892., f32::from(warlord.y) / 702.5))
-                };
-                let Some((x, y)) = position else { continue };
-                let primary = colour(&warlord.primary, LINE);
-                let secondary = colour(&warlord.secondary, GOLD);
-                let face = self
-                    .library
-                    .as_ref()
-                    .and_then(|lib| lib.map_portraits.get(warlord.portrait.as_str()));
+            let pins = if self.config.expanded_compat {
+                expanded.map(|m| &m.pins)
+            } else {
+                self.library.as_ref().map(|lib| &lib.map_portraits)
+            };
+            for warlord in pins.into_iter().flatten() {
+                let (x, y) = warlord.position;
+                let [primary, secondary] = warlord.colours;
+                let face = warlord.image.as_ref();
                 map = map.child(
-                    self.map_pin(x * width, (1. - y) * height, 24.)
-                        .id(SharedString::from(format!("warlord-{}", warlord.name)))
-                        .group("warlord")
-                        .child(
-                            div()
-                                .size_full()
-                                .flex()
-                                .items_center()
-                                .justify_center()
-                                .rounded_full()
-                                .overflow_hidden()
-                                .border(self.map_px(1.))
-                                .border_color(rgb(secondary))
-                                .bg(rgb(primary))
-                                .text_size(self.map_px(14.))
-                                .child(match face {
-                                    Some(face) => img(face.clone())
-                                        .size_full()
-                                        .rounded_full()
-                                        .into_any_element(),
-                                    None => div().child("♙").into_any_element(),
-                                }),
-                        )
-                        .child(
-                            self.map_label(8.)
-                                .top(px(0.))
-                                .hidden()
-                                .group_hover("warlord", |style| style.visible())
-                                .border(self.map_px(1.))
-                                .border_color(rgb(secondary))
-                                .rounded(self.map_px(3.))
-                                .child(warlord.name.clone()),
-                        ),
+                    self.map_pin(
+                        x * width,
+                        (1. - y) * height,
+                        if expanded.is_some() { 20. } else { 24. },
+                    )
+                    .id(SharedString::from(format!("warlord-{}", warlord.key)))
+                    .group("warlord")
+                    .child(
+                        div()
+                            .size_full()
+                            .flex()
+                            .items_center()
+                            .justify_center()
+                            .rounded_full()
+                            .overflow_hidden()
+                            .border(self.map_px(1.))
+                            .border_color(rgb(secondary))
+                            .bg(rgb(primary))
+                            .text_size(self.map_px(14.))
+                            .child(match face {
+                                Some(face) => img(face.clone())
+                                    .size_full()
+                                    .rounded_full()
+                                    .into_any_element(),
+                                None => div().child("♙").into_any_element(),
+                            }),
+                    )
+                    .child(
+                        self.map_label(8., x)
+                            .top(px(0.))
+                            .hidden()
+                            .group_hover("warlord", |style| style.visible())
+                            .border(self.map_px(1.))
+                            .border_color(rgb(secondary))
+                            .rounded(self.map_px(3.))
+                            .child(warlord.label.clone()),
+                    ),
                 );
             }
             if !self.config.expanded_compat {
@@ -3074,6 +3106,13 @@ impl Editor {
                         .bg(rgb(CINNABAR)),
                 );
             }
+        }
+        for candidate in &sites {
+            let current = candidate.key == self.config.start_region;
+            if current {
+                continue;
+            }
+            map = map.child(self.site_marker(candidate, width, height, false, cx));
         }
         if let Some(site) = site {
             map = map.child(self.site_marker(site, width, height, true, cx));
@@ -3183,7 +3222,19 @@ impl Editor {
                                     .child(legend(JADE, "Unoccupied"))
                                     .child(legend(GOLD, "Han Empire"))
                                     .when(self.config.expanded_compat, |row| {
-                                        row.child(legend(CINNABAR, "Rebel-held"))
+                                        row.child(legend(CINNABAR, "Rebel-held")).child(
+                                            row_ui()
+                                                .items_center()
+                                                .gap_1()
+                                                .child(
+                                                    div()
+                                                        .size(px(7.))
+                                                        .border_1()
+                                                        .border_color(rgb(MUTED))
+                                                        .bg(rgb(INK)),
+                                                )
+                                                .child(caption("Unavailable")),
+                                        )
                                     })
                                     .when(!self.config.expanded_compat, |row| {
                                         row.child(legend(CINNABAR, "Guangxin · Han capital"))
@@ -3275,10 +3326,14 @@ impl Editor {
             .size(diameter)
     }
 
-    fn map_label(&self, padding_at_fit: f32) -> Div {
-        div()
-            .absolute()
-            .left(relative(1.))
+    fn map_label(&self, padding_at_fit: f32, x_fraction: f32) -> Div {
+        let label = div().absolute();
+        let label = if x_fraction > 0.7 {
+            label.right(relative(1.))
+        } else {
+            label.left(relative(1.))
+        };
+        label
             .whitespace_nowrap()
             .bg(rgb(INK))
             .px(self.map_px(padding_at_fit))
@@ -3313,7 +3368,7 @@ impl Editor {
                 .bg(rgb(colour)),
         )
         .child(
-            self.map_label(4.)
+            self.map_label(4., f32::from(site.x) / 892.)
                 .ml(self.map_px(2.))
                 .top(self.map_px(-3.))
                 .rounded(self.map_px(2.))

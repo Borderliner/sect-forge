@@ -96,6 +96,14 @@ pub struct FounderArt {
     pub is_male: bool,
 }
 
+#[cfg(feature = "desktop")]
+impl Portrait {
+    pub(crate) fn map_face(&self) -> Option<(&str, &str)> {
+        let art = self.art.as_ref()?;
+        Some((field(art, "portrait").trim_matches('/'), field(art, "card")))
+    }
+}
+
 pub fn words(key: &str) -> String {
     key.split('_')
         .filter(|word| !word.is_empty())

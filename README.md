@@ -117,7 +117,7 @@ Enable one generated faction pack at a time. Other mods that replace the same ca
 
 ### 190 Expanded
 
-Install both [190 Expanded’s Extra Regions](https://steamcommunity.com/sharedfiles/filedetails/?id=3240150507) and [190 Expanded Factions & Characters](https://steamcommunity.com/sharedfiles/filedetails/?id=2875547086), along with their Workshop requirements. Turn on **190 Expanded compatibility** on **Starting settlement** or **Review & export**. The picker uses the installed map and offers eligible Han, unoccupied, and rebel-held settlements in Korea, the northwest, and the rest of the expanded campaign.
+Install both [190 Expanded’s Extra Regions](https://steamcommunity.com/sharedfiles/filedetails/?id=3240150507) and [190 Expanded Factions & Characters](https://steamcommunity.com/sharedfiles/filedetails/?id=2875547086), along with their Workshop requirements. Turn on **190 Expanded compatibility** on **Starting settlement** or **Review & export**. The picker uses the installed map and offers eligible Han, unoccupied, and rebel-held settlements in Korea, the northwest, and the rest of the expanded campaign. The **Warlords** layer shows the installed campaign’s leaders in their faction colours, including the Korean kingdoms. Hover over a pin to identify its leader and faction. Hollow squares mark unavailable settlements, including other warlords’ cities. Only the coloured settlement dots and the results list can select a start.
 
 ![The 190 Expanded settlement picker with Pyongyang selected on the Korean Peninsula](docs/media/190-expanded-map.jpg)
 

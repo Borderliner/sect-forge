@@ -106,10 +106,26 @@ pub struct Game {
 }
 
 impl Game {
-    pub(crate) fn relationship_labels(&self) -> Result<Localization> {
+    pub(crate) fn relationship_labels<'a>(
+        &self,
+        packs: impl IntoIterator<Item = &'a Pack>,
+    ) -> Result<Localization> {
         let english = open_pack(&self.local_en)?;
         let mut loc = localization(&english, "text/db/names__.loc")?;
         loc.extend(localization(&english, "text/db/factions__.loc")?);
+        for pack in packs {
+            let mut paths = pack
+                .files()
+                .keys()
+                .filter(|p| p.ends_with(".loc"))
+                .collect::<Vec<_>>();
+            paths.sort();
+            for path in paths {
+                loc.extend(localization(pack, path)?.into_iter().filter(|(k, _)| {
+                    k.starts_with("names_name_") || k.starts_with("factions_screen_name_")
+                }));
+            }
+        }
         Ok(loc)
     }
     pub fn open(path: &Path) -> Result<Self> {

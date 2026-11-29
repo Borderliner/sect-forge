@@ -81,12 +81,9 @@ pub fn build(game: &Game, config: Config, output: &Path, report: impl Fn(&str)) 
         None
     };
     let expanded_pack = expanded_packs.as_ref().map(|[regions, _]| regions);
-    let expanded_sites = expanded_pack.map(expanded::catalog).transpose()?;
+    let expanded_sites = expanded_pack.map(expanded::starting_sites).transpose()?;
     let site = match &expanded_sites {
-        Some(map) => map
-            .sites
-            .iter()
-            .find(|site| site.key == config.start_region),
+        Some(sites) => sites.iter().find(|site| site.key == config.start_region),
         None => config.settlement(),
     }
     .context("Choose an eligible starting settlement in the selected 190 CE campaign.")?;

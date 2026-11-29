@@ -214,24 +214,7 @@ impl Roster {
             .iter()
             .map(|p| game::open_pack(p))
             .collect::<Result<Vec<_>>>()?;
-        let mut loc = game.relationship_labels()?;
-        for pack in &packs {
-            let mut paths = pack
-                .files()
-                .keys()
-                .filter(|p| p.ends_with(".loc"))
-                .collect::<Vec<_>>();
-            paths.sort();
-            for path in paths {
-                loc.extend(
-                    game::localization(pack, path)?
-                        .into_iter()
-                        .filter(|(k, _)| {
-                            k.starts_with("names_name_") || k.starts_with("factions_screen_name_")
-                        }),
-                );
-            }
-        }
+        let loc = game.relationship_labels(&packs)?;
         // Vanilla exports use the bundled campaign as their starting point.
         let template;
         let base = if let Some(pack) = packs.first() {
