@@ -1,10 +1,13 @@
-use std::{collections::BTreeMap, sync::Arc};
+use std::{
+    collections::{BTreeMap, BTreeSet},
+    sync::Arc,
+};
 
 use anyhow::{Context, Result, ensure};
 use rpfm_lib::files::{Container, pack::Pack};
 
 use crate::{
-    config::{LEGACY_EQUIPMENT, SLOTS},
+    config::{CharacterBuild, LEGACY_EQUIPMENT, SLOTS},
     portraits::words,
     unlocks::Sources,
 };
@@ -24,6 +27,8 @@ pub struct Equipment {
     pub icon: String,
     pub icon_source: usize,
     pub rarity: String,
+    pub removable: bool,
+    pub modes: EquipmentModes,
     pub stats: EquipmentStats,
     pub sets: Vec<Arc<EquipmentSet>>,
     pub character_owned: bool,
@@ -41,16 +46,63 @@ pub struct EquipmentSet {
     pub bonuses: Vec<SetBonus>,
 }
 
+impl EquipmentSet {
+    pub fn missing_members(&self, character: &CharacterBuild) -> Vec<&(String, String)> {
+        self.members
+            .iter()
+            .filter(|(key, _)| {
+                !character
+                    .starting_ancillaries
+                    .values()
+                    .any(|equipped| equipped == key)
+            })
+            .collect()
+    }
+}
+
 pub struct SetBonus {
     pub pieces: u32,
     pub effects: Vec<String>,
 }
 
+#[derive(Clone, Copy, PartialEq, Eq)]
+pub enum EquipmentMode {
+    Romance,
+    Records,
+    Dynasty,
+}
+
+pub struct EquipmentModes {
+    romance: bool,
+    records: bool,
+    dynasty: bool,
+}
+
+impl EquipmentModes {
+    pub fn campaign_restriction(&self) -> Option<&'static str> {
+        match (self.romance, self.records) {
+            (true, false) => Some("Romance variant"),
+            (false, true) => Some("Records variant"),
+            _ => None,
+        }
+    }
+
+    pub fn includes(&self, mode: EquipmentMode) -> bool {
+        match mode {
+            EquipmentMode::Romance => self.romance,
+            EquipmentMode::Records => self.records,
+            EquipmentMode::Dynasty => self.dynasty,
+        }
+    }
+}
+
 impl Equipment {
+    pub fn supports_class(&self, element: &str) -> bool {
+        self.classes.is_empty() || self.classes.split_ascii_whitespace().any(|c| c == element)
+    }
+
     pub fn fits(&self, element: &str) -> bool {
-        self.unavailable.is_none()
-            && (self.classes.is_empty()
-                || self.classes.split_ascii_whitespace().any(|c| c == element))
+        self.unavailable.is_none() && self.supports_class(element)
     }
 }
 
@@ -79,6 +131,18 @@ impl CampaignCeos<'_> {
                 .or_default()
                 .insert(field(&row, "game_mode").to_owned(), row);
         }
+
+        let dynasty_loadouts: BTreeSet<_> = sources
+            .effective("dynasty_mode_characters", &["character"])?
+            .iter()
+            .map(|r| field(r, "loadout").to_owned())
+            .collect();
+        let dynasty_items: BTreeSet<_> = sources
+            .effective("custom_battle_loadouts_to_ceos", &["loadout", "ceo"])?
+            .iter()
+            .filter(|r| dynasty_loadouts.contains(field(r, "loadout")))
+            .map(|r| field(r, "ceo").to_owned())
+            .collect();
 
         let mut tables = BTreeMap::new();
         for name in [
@@ -162,6 +226,18 @@ impl CampaignCeos<'_> {
                 .map(str::to_owned);
             let class_access = class_permissions(slot, &available_permissions);
             let dynasties = key.starts_with("ep_dyn_");
+            // Accessories and followers often have no battle variant. They work in both campaigns.
+            // Dynasty-only copies reuse Romance battle data but cannot start a campaign.
+            let supported_modes = EquipmentModes {
+                romance: !dynasties && (modes.is_none() || variant("romance").is_some()),
+                records: !dynasties && (modes.is_none() || variant("historical").is_some()),
+                dynasty: dynasties || dynasty_items.contains(key),
+            };
+            let removable = match data.get(20).map(|n| doc.raw(n)) {
+                Some([0x12] | [1, 1]) => true,
+                Some([0x13] | [1, 0]) => false,
+                _ => anyhow::bail!("Invalid can_be_unequipped flag for {key}"),
+            };
             let alias = key.ends_with("_faction")
                 && nodes
                     .get(node)
@@ -243,6 +319,8 @@ impl CampaignCeos<'_> {
                     icon,
                     icon_source,
                     rarity: text(18).into(),
+                    removable,
+                    modes: supported_modes,
                     sets: Vec::new(),
                     stats: EquipmentStats {
                         effects: effects

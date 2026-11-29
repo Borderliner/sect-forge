@@ -51,6 +51,16 @@ fn check_character_catalog(
                 || t.key == "3k_ytr_ceo_trait_physical_wound")
     );
     let items = data.equipment()?;
+    use game::EquipmentMode::{Dynasty, Records, Romance};
+    let dynasty_armour = &items["ep_dyn_ancillary_armour_lu_bus_armour_unique"];
+    assert!(dynasty_armour.modes.includes(Dynasty) && !dynasty_armour.fits("fire"));
+    assert!(!dynasty_armour.modes.includes(Romance) && !dynasty_armour.modes.includes(Records));
+    let follower = &items["3k_main_ancillary_follower_elite_trainer"];
+    assert!(follower.modes.includes(Romance) && follower.modes.includes(Records));
+    assert!(items["3k_main_ancillary_mount_red_hare"].removable);
+    assert!(!items["3k_main_ancillary_armour_lu_bus_armour_unique"].removable);
+    let spear = &items["3k_main_ancillary_weapon_two_handed_spear_common"];
+    assert!(spear.fits("wood") && !spear.supports_class("earth"));
     let sets: BTreeMap<_, _> = items
         .values()
         .flat_map(|i| &i.sets)
@@ -83,6 +93,22 @@ fn check_character_catalog(
     );
     let fortress = sets["3k_main_item_set_the_fortress"];
     assert_eq!(fortress.members.len(), 2);
+    let weapon = "3k_main_ancillary_weapon_halberd_unique";
+    let armour = "3k_main_ancillary_armour_heavy_armour_wood_unique";
+    let mut founder = CharacterBuild {
+        starting_ancillaries: BTreeMap::from([("weapon".into(), weapon.into())]),
+        ..Default::default()
+    };
+    let officer = CharacterBuild {
+        starting_ancillaries: BTreeMap::from([("armour".into(), armour.into())]),
+        ..Default::default()
+    };
+    assert_eq!(fortress.missing_members(&founder)[0].0, armour);
+    founder
+        .starting_ancillaries
+        .insert("armour".into(), armour.into());
+    assert!(fortress.missing_members(&founder).is_empty());
+    assert_eq!(fortress.missing_members(&officer)[0].0, weapon);
     for key in [
         "3k_main_ancillary_weapon_halberd_unique",
         "3k_main_ancillary_armour_heavy_armour_wood_unique",

@@ -46,7 +46,7 @@ Sect Forge remembers the last folder where you opened or saved a project, separa
 | **Starting officers** | Create up to 12 officers under **Founder → Starting officers**. Choose **Create officer** or **Edit character** for personal details, all five base attributes, Legendary status, career, vanilla or Workshop portrait, traits, and five equipment slots. Each officer joins your court on turn one. The character title shown on faction selection belongs to the founder. An officer’s in-game background comes from their career. |
 | **Relationships** | Choose Friends, Oathsworn, Rivals, or Nemeses between the founder, starting officers, and historical characters. Your choice replaces the pair’s starting social history on turn one of a new campaign. Later events can change the bond. You can also add a spouse or assign parents and children. Assign a shared parent to create siblings. Set a custom officer’s age under **Starting officers** before assigning parentage. |
 | **Traits** | Choose up to three starting traits for each founder or officer, including one physical trait. The selected campaign supplies their names, icons, effects, class eligibility, and conflicts. Search for *Committed* or filter the List and Grid views by element, Good, or Bad. |
-| **Equipment** | Compare combat stats and character bonuses across five slots. Search for a set by name to find its pieces in each slot. Each piece lists its partners, the number required, and the bonuses in your selected campaign. A checkmark identifies pieces already selected for this character. |
+| **Equipment** | See all five starting slots for the founder or officer you’re editing. Filter by class, Romance, Records, or Dynasty mode, rarity (including non-unique), and whether gear can be removed in-game. **Can equip** limits results to that character’s available starting items. For each set in the loadout, click a missing piece to find it and see how many pieces the next bonus requires. |
 | **Settlement** | Browse 88 base-game starts or open the installed 190 Expanded map to choose eligible settlements in Korea and the northwest. |
 
 Workshop packs can be found by filename or ID, or opened directly from disk. Complete image-only portraits can use their original artwork and unit card with a vanilla female 3D model. Exports that use Workshop artwork list the source pack as a dependency.
@@ -72,7 +72,7 @@ Sect Forge checks for stable GitHub releases on startup. Click **Check for updat
 
 ### Starting equipment
 
-![Starting equipment catalog filtered to unique weapons with separate Romance and Records stats](docs/media/founder-equipment.jpg)
+![Founder equipment showing Ancestral Pledge equipped, its Records stats, and the missing armour for the Fireborn set](docs/media/founder-equipment.jpg)
 
 </details>
 

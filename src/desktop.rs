@@ -29,15 +29,16 @@ use rpfm_lib::files::{Container, pack::Pack};
 use crate::{
     config::{
         Attribute, CLASSES, Config, HEPU, MAX_FOUNDER_AGE, MAX_FOUNDER_TITLE, MIN_FOUNDER_AGE,
-        SETTLEMENTS, SLOTS, Settlement, Variant, WARLORDS, WarlordFamily, output_dir,
+        SETTLEMENTS, Settlement, Variant, WARLORDS, WarlordFamily, output_dir,
     },
     expanded, export,
-    game::{self, Career, EquipmentCatalog, EquipmentStats, Game, MAP_IMAGE, Trait, TraitCategory},
+    game::{self, Career, EquipmentCatalog, Game, MAP_IMAGE, Trait, TraitCategory},
     portraits::{self, Portrait},
     trom,
 };
 
 mod catalog;
+mod equipment_picker;
 mod folders;
 mod founder_options;
 mod game_font;
@@ -47,6 +48,7 @@ mod relationship_editor;
 mod updater;
 mod warlord_picker;
 use catalog::{Catalog, CatalogPage, CatalogView, RARITIES, TRAIT_CATEGORIES};
+use equipment_picker::EquipmentFilters;
 use folders::Folder;
 use game_font::GameHeadingFont;
 use name_generator::Gender;
@@ -219,7 +221,7 @@ struct Editor {
     page: Page,
     founder_tab: FounderTab,
     slot: &'static str,
-    equipment_rarity: Option<&'static str>,
+    equipment_filters: EquipmentFilters,
     trait_category: Option<TraitCategory>,
     trait_view: CatalogView,
     career_view: CatalogView,
@@ -461,7 +463,7 @@ impl Editor {
             page: Page::Identity,
             founder_tab: FounderTab::Identity,
             slot: "weapon",
-            equipment_rarity: None,
+            equipment_filters: EquipmentFilters::default(),
             trait_category: None,
             trait_view: CatalogView::List,
             career_view: CatalogView::List,
@@ -2494,15 +2496,16 @@ impl Editor {
         let query = self.query(cx);
         let slot = self.slot;
         let selected = self.character().starting_ancillaries.get(slot);
-        let catalog = self.equipment_catalog();
+        let catalog = match self.equipment_catalog() {
+            Ok(items) => items,
+            Err(error) => return notice(error.to_owned(), GOLD).into_any_element(),
+        };
+        let element = self.character().element();
         let mut entries = catalog
             .iter()
-            .flat_map(|items| items.iter())
             .filter(|(key, item)| {
                 item.slot == slot
-                    && self
-                        .equipment_rarity
-                        .is_none_or(|rarity| item.rarity == rarity)
+                    && self.equipment_filters.matches(item, element)
                     && (matches_text(&query, &[&item.title, key, &item.rarity, &item.description])
                         || item
                             .sets
@@ -2510,69 +2513,27 @@ impl Editor {
                             .any(|set| matches_text(&query, &[&set.title])))
             })
             .collect::<Vec<_>>();
-        let element = self.character().element();
         entries.sort_by_cached_key(|(_, item)| (!item.fits(element), item.title.to_lowercase()));
         let page = self.catalog_page(Catalog::Equipment, entries.len());
         col()
             .gap_4()
-            .child(
-                row_ui()
-                    .gap_2()
-                    .flex_wrap()
-                    .children(SLOTS.map(|(id, name)| {
-                        control(format!("slot-{id}"), slot == id)
-                            .gap_2()
-                            .child(name)
-                            .when(
-                                self.character().starting_ancillaries.contains_key(id),
-                                |element| element.child(dot(JADE, 6.)),
-                            )
-                            .on_click(cx.listener(move |this, _, window, cx| {
-                                this.slot = id;
-                                this.clear_search(window, cx);
-                                cx.notify();
-                            }))
-                    })),
-            )
+            .child(self.equipped_loadout(catalog, cx))
             .child(
                 row_ui()
                     .gap_2()
                     .child(div().flex_1().min_w_0().child(self.search_box()))
-                    .child(
-                        control("gear-default", selected.is_none())
-                            .child("Campaign default")
-                            .on_click(cx.listener(move |this, _, _, cx| {
-                                this.character_mut().starting_ancillaries.remove(slot);
-                                this.edited(cx);
-                            })),
-                    ),
+                    .when(selected.is_some(), |row| {
+                        row.child(
+                            control("gear-default", false)
+                                .child(format!("Reset {slot} to default"))
+                                .on_click(cx.listener(move |this, _, _, cx| {
+                                    this.character_mut().starting_ancillaries.remove(slot);
+                                    this.edited(cx);
+                                })),
+                        )
+                    }),
             )
-            .child(
-                row_ui()
-                    .gap_2()
-                    .items_center()
-                    .flex_wrap()
-                    .child(caption("Rarity"))
-                    .children(
-                        std::iter::once((None, "All", MUTED))
-                            .chain(RARITIES.map(|(key, title, tone)| (Some(key), title, tone)))
-                            .map(|(rarity, title, tone)| {
-                                control(format!("rarity-{title}"), self.equipment_rarity == rarity)
-                                    .h(px(30.))
-                                    .gap_2()
-                                    .when(rarity.is_some(), |filter| filter.child(dot(tone, 7.)))
-                                    .child(title)
-                                    .on_click(cx.listener(move |this, _, _, cx| {
-                                        this.equipment_rarity = rarity;
-                                        this.results_page = 0;
-                                        cx.notify();
-                                    }))
-                            }),
-                    ),
-            )
-            .when_some(catalog.err(), |list, error| {
-                list.child(notice(error.to_owned(), GOLD))
-            })
+            .child(self.equipment_filter_bar(cx))
             .child(self.pagination(Catalog::Equipment, page, false, cx))
             .child(
                 col()
@@ -2616,9 +2577,19 @@ impl Editor {
                                             .items_center()
                                             .flex_wrap()
                                             .child(item.title.clone())
-                                            .child(caption(rarity).text_color(rgb(tone))),
+                                            .child(caption(rarity).text_color(rgb(tone)))
+                                            .when_some(
+                                                item.modes.campaign_restriction(),
+                                                |line, label| line.child(caption(label)),
+                                            )
+                                            .when(!item.removable, |line| {
+                                                line.child(
+                                                    caption("Locked when equipped")
+                                                        .text_color(rgb(GOLD)),
+                                                )
+                                            }),
                                     )
-                                    .child(equipment_stat_lines(&item.stats))
+                                    .child(equipment_stat_lines(item, self.equipment_filters.mode))
                                     .children(
                                         item.sets
                                             .iter()
@@ -3400,7 +3371,7 @@ fn equipment_set_lines(set: &game::EquipmentSet, character: &crate::config::Char
         }))
 }
 
-fn equipment_stat_lines(stats: &EquipmentStats) -> Div {
+fn equipment_stat_lines(item: &game::Equipment, mode: Option<game::EquipmentMode>) -> Div {
     fn line(label: Option<&str>, stats: &[String], tone: u32) -> Div {
         row_ui()
             .gap_1()
@@ -3421,17 +3392,31 @@ fn equipment_stat_lines(stats: &EquipmentStats) -> Div {
             }))
     }
 
+    let stats = &item.stats;
+    let records_only = mode == Some(game::EquipmentMode::Records) && stats.records.is_some();
     col()
         .gap_1()
-        .when(!stats.battle.is_empty(), |content| {
+        .when(!records_only && !stats.battle.is_empty(), |content| {
             content.child(line(
-                stats.records.as_ref().map(|_| "Romance"),
+                stats.records.as_ref().map(|_| {
+                    if mode == Some(game::EquipmentMode::Dynasty)
+                        || (!item.modes.includes(game::EquipmentMode::Romance)
+                            && item.modes.includes(game::EquipmentMode::Dynasty))
+                    {
+                        "Dynasty"
+                    } else {
+                        "Romance"
+                    }
+                }),
                 &stats.battle,
                 PAPER,
             ))
         })
         .when_some(
-            stats.records.as_ref().filter(|stats| !stats.is_empty()),
+            stats
+                .records
+                .as_ref()
+                .filter(|stats| !stats.is_empty() && (mode.is_none() || records_only)),
             |content, records| content.child(line(Some("Records"), records, PAPER)),
         )
         .when(!stats.effects.is_empty(), |content| {
