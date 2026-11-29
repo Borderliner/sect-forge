@@ -112,12 +112,10 @@ struct Library {
     game: Arc<Game>,
     art_id: usize,
     portraits: Vec<Portrait>,
-    traits: Vec<Trait>,
-    trait_error: Option<String>,
     careers: Result<Vec<Career>, String>,
     trom_careers: Option<Result<Vec<Career>, String>>,
-    equipment: Result<EquipmentCatalog, String>,
-    trom_equipment: Option<Result<EquipmentCatalog, String>>,
+    catalog: Result<CharacterCatalog, String>,
+    trom_catalog: Option<Result<CharacterCatalog, String>>,
     trom_art: Option<[usize; 2]>,
 }
 
@@ -133,7 +131,22 @@ struct ExpandedMap {
     map: expanded::CampaignMap,
     art: [usize; 2],
     careers: Result<Vec<Career>, String>,
+    catalog: Result<CharacterCatalog, String>,
+}
+
+struct CharacterCatalog {
+    traits: Result<Vec<Trait>, String>,
     equipment: Result<EquipmentCatalog, String>,
+}
+
+impl CharacterCatalog {
+    fn read(game: &Game, packs: Option<[&Pack; 2]>) -> Result<Self> {
+        let data = game.campaign_ceos(packs)?;
+        Ok(Self {
+            traits: data.traits().map_err(|e| format!("{e:#}")),
+            equipment: data.equipment().map_err(|e| format!("{e:#}")),
+        })
+    }
 }
 
 #[derive(Clone, Copy, PartialEq, Eq)]
@@ -495,16 +508,12 @@ impl Editor {
             let path = chosen.context("Choose the folder where Three Kingdoms is installed.")?;
             let game = Arc::new(Game::open(&path)?);
             let portraits = portraits::catalog(&game.pack, None)?;
-            let (traits, trait_error) = match game.traits() {
-                Ok(traits) => (traits, None),
-                Err(error) => (Vec::new(), Some(format!("{error:#}"))),
-            };
             let workshop = game::workshop_packs();
             let careers = game.careers(&[]).map_err(|error| format!("{error:#}"));
-            let equipment = game.equipment(None).map_err(|error| format!("{error:#}"));
+            let catalog = CharacterCatalog::read(&game, None).map_err(|error| format!("{error:#}"));
             let mut trom_art = None;
             let mut trom_careers = None;
-            let trom_equipment = trom::packs(&workshop).ok().map(|[part_one, part_two]| {
+            let trom_catalog = trom::packs(&workshop).ok().map(|[part_one, part_two]| {
                 (|| -> Result<_> {
                     let a = Arc::new(game::open_pack(&part_one)?);
                     let b = Arc::new(game::open_pack(&part_two)?);
@@ -512,7 +521,7 @@ impl Editor {
                         game.careers(&[&a, &b])
                             .map_err(|error| format!("{error:#}")),
                     );
-                    let catalog = game.equipment(Some([&a, &b]))?;
+                    let catalog = CharacterCatalog::read(&game, Some([&a, &b]))?;
                     trom_art = Some([artwork.register(a), artwork.register(b)]);
                     Ok(catalog)
                 })()
@@ -525,12 +534,10 @@ impl Editor {
                     game,
                     art_id,
                     portraits,
-                    traits,
-                    trait_error,
                     careers,
                     trom_careers,
-                    equipment,
-                    trom_equipment,
+                    catalog,
+                    trom_catalog,
                     trom_art,
                 },
                 workshop,
@@ -1024,10 +1031,9 @@ impl Editor {
             let careers = game
                 .expanded_careers(&pack, &characters)
                 .map_err(|error| format!("{error:#}"));
-            let equipment = game
-                .equipment(Some([&pack, &characters]))
+            let catalog = CharacterCatalog::read(&game, Some([&pack, &characters]))
                 .map_err(|error| format!("{error:#}"));
-            Ok::<_, anyhow::Error>(([pack, characters], map, careers, equipment))
+            Ok::<_, anyhow::Error>(([pack, characters], map, careers, catalog))
         });
         cx.spawn(async move |entity, cx| {
             let result = work.await;
@@ -1035,11 +1041,11 @@ impl Editor {
                 .update(cx, |editor, cx| {
                     editor.expanded_loading = false;
                     editor.expanded_map = Some(match result {
-                        Ok((packs, map, careers, equipment)) => Ok(ExpandedMap {
+                        Ok((packs, map, careers, catalog)) => Ok(ExpandedMap {
                             map,
                             art: packs.map(|pack| editor.artwork.register(pack)),
                             careers,
-                            equipment,
+                            catalog,
                         }),
                         Err(error) => Err(format!("{error:#}")),
                     });
@@ -1103,24 +1109,48 @@ impl Editor {
         )
     }
 
-    fn equipment_catalog(&self) -> Result<&EquipmentCatalog, &str> {
-        let data = self.library.as_ref().ok_or("Reading game equipment…")?;
+    fn character_catalog(&self) -> Result<&CharacterCatalog, &str> {
+        let data = self.library.as_ref().ok_or("Reading character data…")?;
         let catalog = if self.config.expanded_compat {
             &self
                 .expanded_map
                 .as_ref()
-                .ok_or("Reading 190 Expanded equipment…")?
+                .ok_or("Reading 190 Expanded character data…")?
                 .as_ref()
                 .map_err(String::as_str)?
-                .equipment
+                .catalog
         } else if self.config.trom_compat {
-            data.trom_equipment
+            data.trom_catalog
                 .as_ref()
-                .ok_or("Install both TROM packs to browse TROM equipment.")?
+                .ok_or("Install both TROM packs to browse TROM character data.")?
         } else {
-            &data.equipment
+            &data.catalog
         };
         catalog.as_ref().map_err(String::as_str)
+    }
+
+    fn equipment_catalog(&self) -> Result<&EquipmentCatalog, &str> {
+        self.character_catalog()?
+            .equipment
+            .as_ref()
+            .map_err(String::as_str)
+    }
+
+    fn catalog_art(&self, source: usize, path: &str) -> Option<String> {
+        let overlays = if self.config.expanded_compat {
+            self.expanded_map
+                .as_ref()
+                .and_then(|r| r.as_ref().ok())
+                .map(|m| m.art)
+        } else if self.config.trom_compat {
+            self.library.as_ref()?.trom_art
+        } else {
+            None
+        };
+        match (source, overlays) {
+            (1, Some([id, _])) | (2, Some([_, id])) => Some(asset(id, path)),
+            _ => self.art(path),
+        }
     }
 
     fn remove_incompatible_equipment(&mut self) {
@@ -2244,15 +2274,18 @@ impl Editor {
     }
 
     fn traits(&self, window: &Window, cx: &mut Context<Self>) -> AnyElement {
-        let Some(data) = &self.library else {
+        if self.library.is_none() {
             return self.game_notice(cx);
-        };
-        if let Some(error) = &data.trait_error {
-            return notice(error.clone(), CINNABAR).into_any_element();
         }
+        let traits = match self
+            .character_catalog()
+            .and_then(|c| c.traits.as_deref().map_err(String::as_str))
+        {
+            Ok(traits) => traits,
+            Err(error) => return notice(error.to_owned(), GOLD).into_any_element(),
+        };
         let query = self.query(cx);
-        let entries = data
-            .traits
+        let entries = traits
             .iter()
             .filter(|item| {
                 self.trait_category
@@ -2274,29 +2307,32 @@ impl Editor {
         } else {
             2
         };
-        let picks = self
-            .character()
-            .starting_traits
-            .iter()
-            .filter_map(|key| data.traits.iter().find(|item| item.key == *key))
-            .map(|item| {
-                let key = item.key.clone();
-                control(format!("remove-{key}"), true)
-                    .gap_2()
-                    .child(div().size(px(22.)).child(picture(
-                        item.icon.as_deref().and_then(|path| self.art(path)),
-                        "◇",
-                        ObjectFit::Contain,
-                    )))
-                    .child(item.title.clone())
-                    .child("×")
-                    .on_click(cx.listener(move |this, _, _, cx| {
-                        this.character_mut()
-                            .starting_traits
-                            .retain(|item| item != &key);
-                        this.edited(cx);
-                    }))
-            });
+        let picks = self.character().starting_traits.iter().map(|key| {
+            let item = traits.iter().find(|item| item.key == *key);
+            let issue = item.map_or_else(
+                || Some("Unavailable in this campaign".into()),
+                |t| t.selection_issue(self.config.character_family(), self.character(), traits),
+            );
+            let key = key.clone();
+            control(format!("remove-{key}"), true)
+                .gap_2()
+                .child(div().size(px(22.)).child(picture(
+                    item.and_then(|t| self.catalog_art(t.icon_source, t.icon.as_deref()?)),
+                    "◇",
+                    ObjectFit::Contain,
+                )))
+                .child(item.map_or_else(|| key.clone(), |t| t.title.clone()))
+                .when_some(issue, |chip, reason| {
+                    chip.child(caption(reason).text_color(rgb(CINNABAR)))
+                })
+                .child("×")
+                .on_click(cx.listener(move |this, _, _, cx| {
+                    this.character_mut()
+                        .starting_traits
+                        .retain(|item| item != &key);
+                    this.edited(cx);
+                }))
+        });
         col().gap_4()
             .child(panel().p_4().gap_2()
                 .child(row_ui().justify_between().items_center().gap_3()
@@ -2322,21 +2358,27 @@ impl Editor {
             .child(self.pagination(Catalog::Traits, page, false, cx))
             .child(col().gap_3()
                 .when(self.trait_view == CatalogView::Grid, |grid| grid.grid().grid_cols(columns))
-                .children(entries[page.range()].iter().map(|item| self.trait_card(item, cx))))
+                .children(entries[page.range()].iter().map(|item| self.trait_card(item, traits, cx))))
             .when(entries.is_empty(), |element| element.child(notice("No matching traits.", MUTED)))
             .when(page.pages > 1, |list| list.child(self.pagination(Catalog::Traits, page, true, cx)))
             .into_any_element()
     }
 
-    fn trait_card(&self, item: &Trait, cx: &mut Context<Self>) -> Stateful<Div> {
+    fn trait_card(&self, item: &Trait, traits: &[Trait], cx: &mut Context<Self>) -> Stateful<Div> {
         let selected = self.character().starting_traits.contains(&item.key);
-        let can_add = self.character().starting_traits.len() < 3
-            && (!item.physical
-                || !self
-                    .character()
-                    .starting_traits
-                    .iter()
-                    .any(|key| key.contains("_physical_")));
+        let family = self.config.character_family();
+        let issue = item.selection_issue(family, self.character(), traits);
+        let can_add = self.character().starting_traits.len() < 3 && issue.is_none();
+        let classes: Vec<_> = CLASSES
+            .iter()
+            .filter(|(subtype, ..)| item.fits(family, subtype))
+            .map(|(_, name, ..)| *name)
+            .collect();
+        let access = match classes.len() {
+            0 => "No eligible classes in this playstyle".to_owned(),
+            5 => "All five classes".to_owned(),
+            _ => classes.join(", "),
+        };
         let key = item.key.clone();
         let kind = if item.physical {
             "Physical"
@@ -2346,7 +2388,10 @@ impl Editor {
         let category = TRAIT_CATEGORIES
             .iter()
             .find(|(category, _, _)| Some(*category) == item.category);
-        let icon = item.icon.as_deref().and_then(|path| self.art(path));
+        let icon = item
+            .icon
+            .as_deref()
+            .and_then(|path| self.catalog_art(item.icon_source, path));
         let grid = self.trait_view == CatalogView::Grid;
         let marker = if selected {
             "✓"
@@ -2390,10 +2435,14 @@ impl Editor {
                             .flex_wrap()
                             .child(item.title.clone())
                             .child(caption(kind))
+                            .child(caption(access))
                             .when_some(category, |heading, (_, label, tone)| {
                                 heading.child(caption(*label).text_color(rgb(*tone)))
                             }),
                     )
+                    .when_some(issue, |content, reason| {
+                        content.child(caption(reason).text_color(rgb(GOLD)))
+                    })
                     .when(!item.description.is_empty(), |content| {
                         content.child(body(item.description.clone()))
                     })
@@ -2439,23 +2488,13 @@ impl Editor {
     }
 
     fn equipment(&self, cx: &mut Context<Self>) -> AnyElement {
-        let Some(data) = &self.library else {
+        if self.library.is_none() {
             return self.game_notice(cx);
-        };
+        }
         let query = self.query(cx);
         let slot = self.slot;
         let selected = self.character().starting_ancillaries.get(slot);
         let catalog = self.equipment_catalog();
-        let overlay_art = if self.config.expanded_compat {
-            self.expanded_map
-                .as_ref()
-                .and_then(|result| result.as_ref().ok())
-                .map(|map| map.art)
-        } else if self.config.trom_compat {
-            data.trom_art
-        } else {
-            None
-        };
         let mut entries = catalog
             .iter()
             .flat_map(|items| items.iter())
@@ -2464,7 +2503,11 @@ impl Editor {
                     && self
                         .equipment_rarity
                         .is_none_or(|rarity| item.rarity == rarity)
-                    && matches_text(&query, &[&item.title, key, &item.rarity, &item.description])
+                    && (matches_text(&query, &[&item.title, key, &item.rarity, &item.description])
+                        || item
+                            .sets
+                            .iter()
+                            .any(|set| matches_text(&query, &[&set.title])))
             })
             .collect::<Vec<_>>();
         let element = self.character().element();
@@ -2540,10 +2583,7 @@ impl Editor {
                         let unavailable = item.unavailable.or_else(|| {
                             (!item.fits(element)).then_some("Requires a different character class")
                         });
-                        let icon = match (item.icon_source, overlay_art) {
-                            (1, Some([id, _])) | (2, Some([_, id])) => Some(asset(id, &item.icon)),
-                            _ => self.art(&item.icon),
-                        };
+                        let icon = self.catalog_art(item.icon_source, &item.icon);
                         let (rarity, tone) = RARITIES
                             .iter()
                             .find(|(raw, _, _)| *raw == item.rarity)
@@ -2579,6 +2619,11 @@ impl Editor {
                                             .child(caption(rarity).text_color(rgb(tone))),
                                     )
                                     .child(equipment_stat_lines(&item.stats))
+                                    .children(
+                                        item.sets
+                                            .iter()
+                                            .map(|set| equipment_set_lines(set, self.character())),
+                                    )
                                     .when(!item.description.is_empty(), |element| {
                                         element.child(body(item.description.clone()).w_full())
                                     })
@@ -3318,6 +3363,41 @@ impl Editor {
                 )),
             )
     }
+}
+
+fn equipment_set_lines(set: &game::EquipmentSet, character: &crate::config::CharacterBuild) -> Div {
+    let mut selected = 0;
+    let members = set
+        .members
+        .iter()
+        .map(|(key, name)| {
+            if character.starting_ancillaries.values().any(|k| k == key) {
+                selected += 1;
+                format!("✓ {name}")
+            } else {
+                name.clone()
+            }
+        })
+        .collect::<Vec<_>>()
+        .join(" · ");
+    col()
+        .gap_1()
+        .mt_1()
+        .items_start()
+        .child(caption(set.title.clone()).text_color(rgb(GOLD)))
+        .child(body(members))
+        .children(set.bonuses.iter().map(|bonus| {
+            let effects = if bonus.effects.is_empty() {
+                "No listed modifiers".to_owned()
+            } else {
+                bonus.effects.join(" · ")
+            };
+            let units = if bonus.pieces == 1 { "piece" } else { "pieces" };
+            let active = selected >= bonus.pieces;
+            let marker = if active { "✓ " } else { "" };
+            caption(format!("{marker}{} {units} · {effects}", bonus.pieces))
+                .text_color(rgb(if active { JADE } else { PAPER }))
+        }))
 }
 
 fn equipment_stat_lines(stats: &EquipmentStats) -> Div {

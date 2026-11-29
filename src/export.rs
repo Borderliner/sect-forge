@@ -110,15 +110,6 @@ pub fn build(game: &Game, config: Config, output: &Path, report: impl Fn(&str)) 
     };
     let characters =
         std::iter::once(&config.character).chain(config.officers.iter().map(|o| &o.character));
-    if characters.clone().any(|c| !c.starting_traits.is_empty()) {
-        let available = game.traits()?;
-        for key in characters.clone().flat_map(|c| &c.starting_traits) {
-            ensure!(
-                available.iter().any(|item| item.key == *key),
-                "Unknown starting trait {key}"
-            );
-        }
-    }
     let trom_packs = if config.trom_compat {
         report("Reading TROM 5.2 campaign");
         let parts = trom::packs(&game::workshop_packs())?;
@@ -156,28 +147,7 @@ pub fn build(game: &Game, config: Config, output: &Path, report: impl Fn(&str)) 
     let playstyle = warlord
         .map(|entry| warlord_sources.playstyle(entry))
         .transpose()?;
-    let equipment = if characters
-        .clone()
-        .any(|c| !c.starting_ancillaries.is_empty())
-    {
-        let available = game.equipment(campaign_packs)?;
-        for character in characters {
-            for (slot, key) in &character.starting_ancillaries {
-                let item = available.get(key).with_context(|| {
-                    format!("Starting item {key} is missing from this campaign.")
-                })?;
-                ensure!(
-                    item.slot == slot && item.fits(character.element()),
-                    "{} cannot be equipped in the {slot} slot for a {}.",
-                    item.title,
-                    character.subtype
-                );
-            }
-        }
-        available
-    } else {
-        BTreeMap::new()
-    };
+    let equipment = starting_loadout(game, &config, campaign_packs)?;
     report("Preparing character artwork");
     let mut artwork = character_artwork(game, &config, &mut pack, &mut dependencies)?;
     let art = artwork.remove(&key).context("Missing founder artwork")?;
@@ -1069,6 +1039,59 @@ fn variant(
         add_rows(pack, table, &suffix, rows)?;
     }
     Ok(())
+}
+
+fn starting_loadout(
+    game: &Game,
+    config: &Config,
+    campaign_packs: Option<[&Pack; 2]>,
+) -> Result<game::EquipmentCatalog> {
+    let characters = std::iter::once((&config.forename, &config.character))
+        .chain(config.officers.iter().map(|o| (&o.forename, &o.character)));
+    let has_traits = characters
+        .clone()
+        .any(|(_, c)| !c.starting_traits.is_empty());
+    let has_items = characters
+        .clone()
+        .any(|(_, c)| !c.starting_ancillaries.is_empty());
+    if !has_traits && !has_items {
+        return Ok(BTreeMap::new());
+    }
+    let catalog = game.campaign_ceos(campaign_packs)?;
+    let traits = if has_traits {
+        catalog.traits()?
+    } else {
+        Vec::new()
+    };
+    let items = if has_items {
+        catalog.equipment()?
+    } else {
+        BTreeMap::new()
+    };
+    for (name, character) in characters {
+        for key in &character.starting_traits {
+            let item = traits.iter().find(|t| &t.key == key).with_context(|| {
+                format!("{name}’s starting trait {key} is unavailable in this campaign.")
+            })?;
+            if let Some(reason) =
+                item.selection_issue(config.character_family(), character, &traits)
+            {
+                anyhow::bail!("Cannot give {} to {name}: {reason}", item.title);
+            }
+        }
+        for (slot, key) in &character.starting_ancillaries {
+            let item = items
+                .get(key)
+                .with_context(|| format!("Starting item {key} is missing from this campaign."))?;
+            ensure!(
+                item.slot == slot && item.fits(character.element()),
+                "{} cannot be equipped in the {slot} slot for a {}.",
+                item.title,
+                character.subtype
+            );
+        }
+    }
+    Ok(items)
 }
 
 fn scripts(

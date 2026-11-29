@@ -1,11 +1,16 @@
-use std::collections::BTreeMap;
+use std::collections::{BTreeMap, BTreeSet};
 
-use anyhow::Result;
+use anyhow::{Context, Result};
 use rpfm_lib::files::Container;
 
-use super::{Game, ceo::ceo_effects};
-
-const NODE_PREFIX: &str = "3k_main_ceo_node_trait_";
+use super::{
+    Game,
+    ceo::{CampaignCeos, ceo_effects, ceo_ids, scripted_permissions, sections},
+};
+use crate::{
+    caab::Document,
+    config::{CAMPAIGN, CLASSES, CharacterBuild, WarlordFamily},
+};
 
 #[derive(Clone, Copy, PartialEq, Eq)]
 pub enum TraitCategory {
@@ -41,60 +46,224 @@ pub struct Trait {
     pub icon: Option<String>,
     pub category: Option<TraitCategory>,
     pub effects: Vec<String>,
+    pub icon_source: usize,
+    classes: Vec<(WarlordFamily, &'static str)>,
+    conflicts: Vec<String>,
+}
+
+impl Trait {
+    pub fn fits(&self, family: WarlordFamily, subtype: &str) -> bool {
+        self.classes
+            .iter()
+            .any(|&(f, class)| f == family && class == subtype)
+    }
+
+    pub(crate) fn selection_issue(
+        &self,
+        family: WarlordFamily,
+        character: &CharacterBuild,
+        traits: &[Trait],
+    ) -> Option<String> {
+        if !self.fits(family, &character.subtype) {
+            return Some("Unavailable for this character’s class and playstyle".into());
+        }
+        for other in traits
+            .iter()
+            .filter(|t| t.key != self.key && character.starting_traits.contains(&t.key))
+        {
+            if self.conflicts.contains(&other.key) || other.conflicts.contains(&self.key) {
+                return Some(format!("Conflicts with {}", other.title));
+            }
+            if self.physical && other.physical {
+                return Some("Choose at most one physical trait".into());
+            }
+        }
+        None
+    }
 }
 
 impl Game {
     pub fn traits(&self) -> Result<Vec<Trait>> {
-        let doc = self.ceo_data(None)?;
-        let mut icons = BTreeMap::new();
-        for node in doc.find(&doc.root, "CEO_NODE_DATA_SECTION") {
-            for group in &node.groups {
-                if let (Some(key), Some(path)) = (
-                    group.first().and_then(|field| doc.text(field)),
-                    group.get(4).and_then(|field| doc.text(field)),
-                ) && key.starts_with(NODE_PREFIX)
-                {
-                    icons.insert(key, path.to_ascii_lowercase());
-                }
+        self.campaign_ceos(None)?.traits()
+    }
+}
+
+// Resolve the 190 campaign's equipment-manager lookup for a generated general.
+// Named faction and historical-template overrides cannot match a custom character.
+fn class_managers(doc: &Document) -> Result<BTreeMap<&str, Vec<(WarlordFamily, &'static str)>>> {
+    let key = format!("{CAMPAIGN}character_equipment");
+    let rules = doc
+        .find(&doc.root, "LOOKUPS_MAP_BLOCK")
+        .into_iter()
+        .flat_map(|table| &table.groups)
+        .find(|r| r.first().and_then(|n| doc.text(n)) == Some(&key))
+        .and_then(|r| r.get(1))
+        .context("Missing 190 character equipment manager lookup")?;
+    let mut managers = BTreeMap::new();
+    for (family, subculture) in [
+        (WarlordFamily::Han, "3k_main_chinese"),
+        (WarlordFamily::Bandit, "3k_dlc05_subculture_bandits"),
+        (
+            WarlordFamily::YellowTurban,
+            "3k_main_subculture_yellow_turban",
+        ),
+        (WarlordFamily::Nanman, "3k_dlc06_subculture_nanman"),
+    ] {
+        for (subtype, _, _, _) in CLASSES {
+            let criteria = ["", subculture, "", "general", subtype, ""];
+            let manager = rules
+                .groups
+                .iter()
+                .filter_map(|row| {
+                    let mut specificity = 0;
+                    for (i, actual) in criteria.iter().enumerate() {
+                        let required = doc.text(row.get(i)?)?;
+                        if !required.is_empty() {
+                            if required != *actual {
+                                return None;
+                            }
+                            specificity += 1;
+                        }
+                    }
+                    Some((specificity, doc.text(row.get(6)?)?))
+                })
+                .max_by_key(|(score, _)| *score);
+            if let Some((_, manager)) = manager {
+                managers
+                    .entry(manager)
+                    .or_insert_with(Vec::new)
+                    .push((family, subtype));
             }
         }
-        let mut effects = ceo_effects(&doc, &self.effect_labels(), |key| {
-            key.starts_with(NODE_PREFIX)
-        });
+    }
+    Ok(managers)
+}
+
+impl CampaignCeos<'_> {
+    pub(crate) fn traits(&self) -> Result<Vec<Trait>> {
+        let Self { doc, loc, packs } = self;
+        let nodes = sections(doc, "CEO_NODE_TABLE_POPULATE")?;
+        let thresholds = sections(doc, "CEO_THRESHOLD_TABLE_POPULATE")?;
+        let effects = ceo_effects(doc, loc, |_| true);
+        let managers = sections(doc, "CEO_EQUIPMENT_MANAGER_TABLE_POPULATE")?;
+        let mut classes = BTreeMap::<_, Vec<_>>::new();
+        for (manager, eligible) in class_managers(doc)? {
+            let allowed = managers
+                .get(manager)
+                .and_then(|r| r.get(2))
+                .with_context(|| format!("Missing character manager {manager}"))?;
+            for key in doc.text_array(allowed)? {
+                classes.entry(key).or_default().extend_from_slice(&eligible);
+            }
+        }
+        let template = sections(doc, "CEO_TEMPLATE_MANAGER_TABLE_POPULATE")?;
+        let owned = template
+            .get("3k_main_ceo_template_manager_character_generic")
+            .and_then(|r| r.get(6))
+            .context("Missing character ownership permissions")?;
+        let owned: BTreeSet<_> = doc.text_array(owned)?.into_iter().collect();
+        let permissions = scripted_permissions(doc)?;
+        let grants: Vec<_> = permissions
+            .iter()
+            .filter(|p| {
+                p.character
+                    && matches!(
+                        p.key,
+                        "3k_main_ceo_permissions_trait_physical_all"
+                            | "3k_main_ceo_permissions_trait_personality_all"
+                    )
+            })
+            .collect();
+        let ids = ceo_ids(doc)?;
         let mut traits = Vec::new();
-        for (loc_key, title) in &self.loc {
-            let Some(node) = loc_key.strip_prefix("ceo_nodes_title_") else {
+        for (key, data) in sections(doc, "CEO_TABLE_POPULATE")? {
+            let category = data.first().and_then(|n| doc.text(n));
+            if !matches!(
+                category,
+                Some(
+                    "3k_main_ceo_category_traits_personality"
+                        | "3k_main_ceo_category_traits_physical"
+                )
+            ) {
                 continue;
-            };
-            let Some(kind) = node
-                .strip_prefix(NODE_PREFIX)
-                .and_then(|key| key.strip_suffix("_01"))
-            else {
-                continue;
-            };
-            if title.is_empty()
-                || !(kind.starts_with("personality_") || kind.starts_with("physical_"))
+            }
+            // The same categories also contain faction milestones and a learning progression.
+            if !key.contains("_trait_")
+                || !owned.contains(key)
+                || !ids
+                    .get(key)
+                    .is_some_and(|&id| grants.iter().any(|p| p.includes(id)))
             {
                 continue;
             }
-            let icon = icons.get(node);
+            // A manual grant cannot guarantee an additional CEO prerequisite.
+            if data.iter().skip(8).take(2).any(|n| {
+                doc.find(n, "MATCH_ANY_CEO_SET_BLOCK")
+                    .iter()
+                    .any(|b| !b.groups.is_empty())
+            }) {
+                continue;
+            }
+            let threshold = data
+                .get(13)
+                .and_then(|n| doc.text(n))
+                .and_then(|k| thresholds.get(k))
+                .context("Missing starting trait threshold")?;
+            // add_ceo grants the initial point value. Later wound stages need a campaign event.
+            let starting_points = threshold
+                .get(2)
+                .and_then(|n| doc.number(n))
+                .context("Missing trait starting points")?;
+            let activation = threshold
+                .first()
+                .and_then(|n| doc.number(n))
+                .context("Missing trait activation threshold")?;
+            if starting_points < activation {
+                continue;
+            }
+            let stages = threshold.get(6).context("Missing trait progression")?;
+            let Some((_, node_key)) = doc
+                .find(stages, "CEO_THRESHOLD_NODE_SECTION")
+                .into_iter()
+                .filter_map(|n| {
+                    Some((
+                        doc.number(n.fields().get(1)?)?,
+                        doc.text(n.fields().first()?)?,
+                    ))
+                })
+                .filter(|(points, _)| *points <= starting_points)
+                .max_by_key(|(points, _)| *points)
+            else {
+                continue;
+            };
+            let presentation = nodes
+                .get(node_key)
+                .with_context(|| format!("Missing trait node {node_key}"))?;
+            let text = |i: usize| presentation.get(i).and_then(|n| doc.text(n)).unwrap_or("");
+            let Some(title) = loc.get(text(2)).filter(|s| !s.trim().is_empty()) else {
+                continue;
+            };
+            let icon = text(4).replace('\\', "/").to_ascii_lowercase();
+            let source = packs.iter().rposition(|p| p.file(&icon, true).is_some());
             traits.push(Trait {
-                key: format!("3k_main_ceo_trait_{kind}"),
+                key: key.into(),
                 title: title.clone(),
-                description: self
-                    .loc
-                    .get(&format!("ceo_nodes_description_{node}"))
-                    .cloned()
-                    .unwrap_or_default(),
-                physical: kind.starts_with("physical_"),
-                icon: icon
-                    .filter(|path| self.pack.file(path, true).is_some())
-                    .cloned(),
-                category: icon.and_then(|path| TraitCategory::from_icon(path)),
-                effects: effects.remove(node).unwrap_or_default(),
+                description: loc.get(text(3)).cloned().unwrap_or_default(),
+                physical: key.contains("_trait_physical_")
+                    || category == Some("3k_main_ceo_category_traits_physical"),
+                category: TraitCategory::from_icon(&icon),
+                icon: source.map(|_| icon),
+                icon_source: source.unwrap_or(0),
+                effects: effects.get(text(0)).cloned().unwrap_or_default(),
+                classes: classes.remove(key).unwrap_or_default(),
+                conflicts: doc
+                    .text_array(data.get(12).context("Missing trait exclusions")?)?
+                    .into_iter()
+                    .map(str::to_owned)
+                    .collect(),
             });
         }
-        traits.sort_by_cached_key(|item| item.title.to_lowercase());
+        traits.sort_by_cached_key(|t| (t.title.to_lowercase(), t.key.clone()));
         Ok(traits)
     }
 }

@@ -1,16 +1,19 @@
-use std::collections::BTreeMap;
+use std::{collections::BTreeMap, sync::Arc};
 
 use anyhow::{Context, Result, ensure};
 use rpfm_lib::files::{Container, pack::Pack};
 
 use crate::{
-    caab::Document,
     config::{LEGACY_EQUIPMENT, SLOTS},
     portraits::words,
     unlocks::Sources,
 };
 
-use super::{Game, Row, ceo::ceo_effects, field, localization};
+use super::{
+    Game, Row,
+    ceo::{CampaignCeos, ceo_effects, ceo_ids, scripted_permissions, sections},
+    field,
+};
 
 pub type EquipmentCatalog = BTreeMap<String, Equipment>;
 
@@ -22,12 +25,25 @@ pub struct Equipment {
     pub icon_source: usize,
     pub rarity: String,
     pub stats: EquipmentStats,
+    pub sets: Vec<Arc<EquipmentSet>>,
     pub character_owned: bool,
     pub(crate) initial_node: String,
     pub(crate) world_limit: Option<u32>,
     pub permission: Option<String>,
     classes: String,
     pub unavailable: Option<&'static str>,
+}
+
+pub struct EquipmentSet {
+    pub key: String,
+    pub title: String,
+    pub members: Vec<(String, String)>,
+    pub bonuses: Vec<SetBonus>,
+}
+
+pub struct SetBonus {
+    pub pieces: u32,
+    pub effects: Vec<String>,
 }
 
 impl Equipment {
@@ -46,34 +62,15 @@ pub struct EquipmentStats {
 
 impl Game {
     pub fn equipment(&self, campaign_packs: Option<[&Pack; 2]>) -> Result<EquipmentCatalog> {
-        let [part_one, part_two] = campaign_packs.map_or([None, None], |[a, b]| [Some(a), Some(b)]);
-        let doc = self.ceo_data(
-            part_two
-                .filter(|p| p.file(super::ceo::CEO_DATA, false).is_some())
-                .or(part_one),
-        )?;
-        let mut loc = self.loc.clone();
-        let mut labels = self.effect_labels();
-        let packs = [Some(self.pack.as_ref()), part_one, part_two];
-        for pack in [part_one, part_two].into_iter().flatten() {
-            let mut tables = pack
-                .files()
-                .keys()
-                .filter(|p| p.ends_with(".loc"))
-                .collect::<Vec<_>>();
-            tables.sort_unstable();
-            for path in tables {
-                for (key, value) in localization(pack, path)? {
-                    if key.starts_with("ceo_nodes_") {
-                        loc.insert(key, value);
-                    } else if key.starts_with("effects_description_") {
-                        labels.insert(key, value);
-                    }
-                }
-            }
-        }
-        let sources = Sources::new(&self.pack, [part_one, part_two].into_iter().flatten());
-        let effects = ceo_effects(&doc, &labels, |_| true);
+        self.campaign_ceos(campaign_packs)?.equipment()
+    }
+}
+
+impl CampaignCeos<'_> {
+    pub(crate) fn equipment(&self) -> Result<EquipmentCatalog> {
+        let Self { doc, loc, packs } = self;
+        let sources = Sources::new(packs[0], packs[1..].iter().copied());
+        let effects = ceo_effects(doc, loc, |_| true);
         let mut variants = BTreeMap::<String, BTreeMap<String, Row>>::new();
         for row in sources.effective("ceos_to_equipment_variants", &["ceos_key", "game_mode"])? {
             let key = field(&row, "ceos_key");
@@ -105,15 +102,10 @@ impl Game {
             );
         }
 
-        let ids = doc
-            .one(&doc.root, "CEO_TABLE_CREATE")?
-            .groups
-            .iter()
-            .filter_map(|row| Some((doc.text(row.first()?)?, doc.number(row.get(1)?)? as usize)))
-            .collect::<BTreeMap<_, _>>();
-        let nodes = sections(&doc, "CEO_NODE_TABLE_POPULATE")?;
-        let thresholds = sections(&doc, "CEO_THRESHOLD_TABLE_POPULATE")?;
-        let permissions = equipment_permissions(&doc)?;
+        let ids = ceo_ids(doc)?;
+        let nodes = sections(doc, "CEO_NODE_TABLE_POPULATE")?;
+        let thresholds = sections(doc, "CEO_THRESHOLD_TABLE_POPULATE")?;
+        let permissions = scripted_permissions(doc)?;
         let managers = doc.one(&doc.root, "CEO_TEMPLATE_MANAGER_TABLE_POPULATE")?;
         let world = managers
             .groups
@@ -129,7 +121,7 @@ impl Game {
             }
         }
         let mut items = BTreeMap::new();
-        for (key, data) in sections(&doc, "CEO_TABLE_POPULATE")? {
+        for (key, data) in sections(doc, "CEO_TABLE_POPULATE")? {
             let text = |field| data.get(field).and_then(|n| doc.text(n)).unwrap_or("");
             let category = text(0).strip_prefix("3k_main_ceo_category_ancillary_");
             let Some((slot, _)) = SLOTS.into_iter().find(|(slot, _)| Some(*slot) == category)
@@ -226,7 +218,7 @@ impl Game {
             };
             let icon_source = packs
                 .iter()
-                .rposition(|p| p.is_some_and(|p| p.file(&icon, true).is_some()))
+                .rposition(|p| p.file(&icon, true).is_some())
                 .unwrap_or(0);
             let title = loc
                 .get(presentation(2))
@@ -251,6 +243,7 @@ impl Game {
                     icon,
                     icon_source,
                     rarity: text(18).into(),
+                    sets: Vec::new(),
                     stats: EquipmentStats {
                         effects: effects
                             .get(node)
@@ -268,33 +261,79 @@ impl Game {
             );
         }
         ensure!(!items.is_empty(), "The game equipment catalog is empty");
+        self.attach_sets(&mut items, &effects)?;
         Ok(items)
     }
-}
 
-fn sections<'a>(
-    doc: &'a Document,
-    table: &str,
-) -> Result<BTreeMap<&'a str, &'a [crate::caab::Node]>> {
-    Ok(doc
-        .one(&doc.root, table)?
-        .groups
-        .iter()
-        .filter_map(|row| Some((doc.text(row.first()?)?, row.get(1)?.fields())))
-        .collect())
-}
-
-struct EquipmentPermission<'a> {
-    key: &'a str,
-    character: bool,
-    items: &'a [u8],
-}
-
-impl EquipmentPermission<'_> {
-    fn includes(&self, id: usize) -> bool {
-        self.items
-            .get(id / 8)
-            .is_some_and(|byte| byte & (1 << (id % 8)) != 0)
+    fn attach_sets(
+        &self,
+        items: &mut EquipmentCatalog,
+        effects: &BTreeMap<&str, Vec<String>>,
+    ) -> Result<()> {
+        let doc = &self.doc;
+        for (key, set) in sections(doc, "EQUIPPED_SET_BONUS_TABLE_POPULATE")? {
+            // Location 0 is a character inventory. Faction collections also live in this table.
+            if set.first().and_then(|n| doc.number(n)) != Some(0) {
+                continue;
+            }
+            let keys = doc.text_array(set.get(1).context("Missing equipment set members")?)?;
+            let mut bonuses = Vec::new();
+            for row in &set
+                .get(2)
+                .context("Missing equipment set thresholds")?
+                .groups
+            {
+                let pieces = doc.id(row.first().context("Missing equipment set piece count")?)?;
+                if pieces == 0 {
+                    continue;
+                }
+                let effect_key = row
+                    .get(1)
+                    .and_then(|n| doc.text(n))
+                    .context("Missing equipment set bonus")?;
+                bonuses.push(SetBonus {
+                    pieces,
+                    effects: effects.get(effect_key).cloned().unwrap_or_default(),
+                });
+            }
+            if bonuses.is_empty() || !keys.iter().any(|k| items.contains_key(*k)) {
+                continue;
+            }
+            bonuses.sort_by_key(|b| b.pieces);
+            let title = set
+                .get(3)
+                .and_then(|n| doc.text(n))
+                .and_then(|k| self.loc.get(k))
+                .filter(|s| !s.trim().is_empty())
+                .cloned()
+                .unwrap_or_else(|| {
+                    words(key.split_once("item_set_").map_or(key, |(_, name)| name))
+                });
+            let members = keys
+                .iter()
+                .map(|&k| {
+                    (
+                        k.to_owned(),
+                        items
+                            .get(k)
+                            .map(|i| i.title.clone())
+                            .unwrap_or_else(|| words(k)),
+                    )
+                })
+                .collect();
+            let set = Arc::new(EquipmentSet {
+                key: key.to_owned(),
+                title,
+                members,
+                bonuses,
+            });
+            for key in keys {
+                if let Some(item) = items.get_mut(key) {
+                    item.sets.push(set.clone());
+                }
+            }
+        }
+        Ok(())
     }
 }
 
@@ -363,35 +402,6 @@ fn class_permissions(slot: &str, permissions: &[&str]) -> String {
     .map(|(element, _)| element)
     .collect::<Vec<_>>()
     .join(" ")
-}
-
-fn equipment_permissions(doc: &Document) -> Result<Vec<EquipmentPermission<'_>>> {
-    let mut result = Vec::new();
-    for (key, data) in sections(doc, "SCRIPTED_PERMISSIONS_TABLE_POPULATE")? {
-        // The permission starts with its inventory location: character (0) or faction (1).
-        let location = match data.first().and_then(|n| doc.number(n)) {
-            Some(location @ (0 | 1)) => location,
-            _ => continue,
-        };
-        let Some(locations) = data.get(2) else {
-            continue;
-        };
-        if let Some(items) = locations
-            .groups
-            .iter()
-            .find(|row| row.first().and_then(|n| doc.number(n)) == Some(location))
-            .and_then(|row| row.get(1))
-            .and_then(|slot| slot.fields().first())
-            .and_then(|bitset| doc.bitset(bitset))
-        {
-            result.push(EquipmentPermission {
-                key,
-                character: location == 0,
-                items,
-            });
-        }
-    }
-    Ok(result)
 }
 
 fn battle_stats(variant: &Row, tables: &BTreeMap<&str, BTreeMap<String, Row>>) -> Vec<String> {

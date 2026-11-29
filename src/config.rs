@@ -264,9 +264,7 @@ static SLUG: LazyLock<Regex> = LazyLock::new(|| Regex::new("[^a-z0-9]+").unwrap(
 static FACTION_KEY: LazyLock<Regex> =
     LazyLock::new(|| Regex::new(r"\Asects_[a-z0-9][a-z0-9_]{0,47}\z").unwrap());
 static ART_SET: LazyLock<Regex> = LazyLock::new(|| Regex::new(r"\A[A-Za-z0-9_]{1,160}\z").unwrap());
-static TRAIT: LazyLock<Regex> = LazyLock::new(|| {
-    Regex::new(r"\A3k_main_ceo_trait_(?:personality|physical)_[a-z0-9_]+\z").unwrap()
-});
+static TRAIT: LazyLock<Regex> = LazyLock::new(|| Regex::new(r"\A[A-Za-z0-9_-]{1,160}\z").unwrap());
 
 impl CharacterBuild {
     pub fn element(&self) -> &str {
@@ -300,14 +298,6 @@ impl CharacterBuild {
                 .iter()
                 .all(|key| TRAIT.is_match(key) && unique.insert(key)),
             "Choose each eligible trait once."
-        );
-        ensure!(
-            self.starting_traits
-                .iter()
-                .filter(|key| key.contains("_physical_"))
-                .count()
-                <= 1,
-            "Choose at most one physical trait."
         );
         if let Some(key) = self.starting_ancillaries.remove("extra") {
             let item = LEGACY_EQUIPMENT
@@ -384,6 +374,16 @@ impl Config {
         WARLORDS
             .iter()
             .find(|entry| Some(&entry.faction) == self.warlord.as_ref())
+    }
+
+    pub(crate) fn character_family(&self) -> WarlordFamily {
+        self.warlord()
+            .map(|entry| entry.family)
+            .unwrap_or(if self.variant == Variant::Cult {
+                WarlordFamily::Bandit
+            } else {
+                WarlordFamily::Han
+            })
     }
 
     pub fn validated(mut self) -> Result<Self> {

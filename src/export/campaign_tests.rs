@@ -1,5 +1,117 @@
 use super::*;
 
+const COMMITTED: &str = "3k_ytr_ceo_trait_personality_land_aspiring";
+
+fn check_character_catalog(
+    game: &Game,
+    overlays: &[PathBuf],
+    trom: bool,
+    expanded: bool,
+) -> Result<()> {
+    use crate::config::{CLASSES, CharacterBuild, WarlordFamily};
+    let packs = overlays
+        .iter()
+        .map(|p| game::open_pack(p))
+        .collect::<Result<Vec<_>>>()?;
+    let data = game.campaign_ceos(match packs.as_slice() {
+        [a, b] => Some([a, b]),
+        [] => None,
+        _ => unreachable!(),
+    })?;
+    let traits = data.traits()?;
+    let committed = traits
+        .iter()
+        .find(|t| t.key == COMMITTED)
+        .context("Committed trait")?;
+    assert_eq!(committed.title, "Committed");
+    assert!(committed.icon.is_some() && !committed.effects.is_empty());
+    for family in [
+        WarlordFamily::Han,
+        WarlordFamily::Bandit,
+        WarlordFamily::YellowTurban,
+        WarlordFamily::Nanman,
+    ] {
+        for (subtype, ..) in CLASSES {
+            assert!(committed.fits(family, subtype), "{family:?} {subtype}");
+        }
+    }
+    let character = CharacterBuild {
+        starting_traits: vec!["3k_main_ceo_trait_personality_indecisive".into()],
+        ..Default::default()
+    };
+    assert!(
+        committed
+            .selection_issue(WarlordFamily::Han, &character, &traits)
+            .is_some_and(|s| s.contains("Indecisive"))
+    );
+    assert!(
+        !traits
+            .iter()
+            .any(|t| t.key == "3k_ytr_ceo_learning_student_non_yt"
+                || t.key == "3k_ytr_ceo_trait_physical_wound")
+    );
+    let items = data.equipment()?;
+    let sets: BTreeMap<_, _> = items
+        .values()
+        .flat_map(|i| &i.sets)
+        .map(|s| (s.key.as_str(), s))
+        .collect();
+    for set in sets.values() {
+        for (member, _) in &set.members {
+            assert!(
+                items.contains_key(member),
+                "Unresolved member {member} of {}",
+                set.key
+            );
+        }
+        for bonus in &set.bonuses {
+            assert!(
+                (1..=set.members.len()).contains(&(bonus.pieces as usize))
+                    && !bonus.effects.is_empty(),
+                "Incomplete bonus for {}",
+                set.key
+            );
+        }
+    }
+    assert_eq!(
+        sets.contains_key("3k_mtu_item_set_changshan_zhaozilong"),
+        trom || expanded
+    );
+    assert_eq!(
+        sets.contains_key("3k_ironic_item_set_amongst_men"),
+        expanded
+    );
+    let fortress = sets["3k_main_item_set_the_fortress"];
+    assert_eq!(fortress.members.len(), 2);
+    for key in [
+        "3k_main_ancillary_weapon_halberd_unique",
+        "3k_main_ancillary_armour_heavy_armour_wood_unique",
+    ] {
+        assert!(
+            fortress
+                .members
+                .iter()
+                .any(|(k, name)| k == key && name == &items[key].title)
+        );
+        assert!(items[key].sets.iter().any(|s| s.key == fortress.key));
+    }
+    assert_eq!(fortress.bonuses.len(), 1);
+    assert_eq!(fortress.bonuses[0].pieces, 2);
+    let effect = fortress.bonuses[0].effects.join(" ").to_lowercase();
+    assert!(
+        effect.contains(if expanded { "armour" } else { "morale" })
+            && effect.contains(if expanded { "+10" } else { "+3" }),
+        "{effect}"
+    );
+    eprintln!(
+        "TROM={trom} Expanded={expanded}: {} traits and {} personal equipment sets. {}: {effect}",
+        traits.len(),
+        sets.len(),
+        fortress.title
+    );
+    Ok(())
+}
+
 #[test]
 fn white_lotus_keeps_its_starting_city_when_migrated() -> Result<()> {
     let project = include_str!("../../configs/white_lotus.json");
@@ -32,6 +144,7 @@ fn export_against_installed_campaigns() -> Result<()> {
         } else {
             Vec::new()
         };
+        check_character_catalog(&game, &overlays, trom_compat, expanded_compat)?;
         let roster = crate::relationships::Roster::read(&game, &overlays)?;
         let liu = roster
             .people
@@ -50,7 +163,10 @@ fn export_against_installed_campaigns() -> Result<()> {
                     subtype: "3k_general_water".into(),
                     art_set: "3k_main_art_set_historical_zheng_jiang_general".into(),
                     starting_career: Some("3k_main_ceo_career_historical_cao_pi".into()),
-                    starting_traits: vec!["3k_main_ceo_trait_personality_ambitious".into()],
+                    starting_traits: vec![
+                        "3k_main_ceo_trait_personality_ambitious".into(),
+                        COMMITTED.into(),
+                    ],
                     starting_ancillaries: BTreeMap::from([(
                         "follower".into(),
                         "3k_main_ancillary_follower_elite_trainer".into(),
@@ -87,6 +203,10 @@ fn export_against_installed_campaigns() -> Result<()> {
             expanded_compat,
             ..sample.clone()
         };
+        config.character.starting_traits = vec![
+            COMMITTED.into(),
+            "3k_main_ceo_trait_physical_one-eyed".into(),
+        ];
         if expanded_compat {
             config.start_region = "ironic_region_lelang_capital".into();
             config
@@ -103,6 +223,9 @@ fn export_against_installed_campaigns() -> Result<()> {
         let pack = game::open_pack(&build(&game, config, out.path(), |_| {})?)?;
         let rules =
             String::from_utf8(raw(&pack, &format!("script/campaign/mod/{key}_rules.lua"))?)?;
+        assert!(rules.contains(&format!(
+            r#"local starting_traits = {{ "{COMMITTED}", "3k_main_ceo_trait_physical_one-eyed" }}"#
+        )));
         assert!(rules.contains(&format!("local starting_region = \"{region}\"")));
         assert!(rules.contains(&format!(
             "{{\"{key}_leader\", \"parent\", \"{key}_officer_1\"}}"
@@ -147,6 +270,7 @@ fn export_against_installed_campaigns() -> Result<()> {
             .find(|line| line.contains(&format!(r#""{officer_key}", "3k_general_water""#)))
             .context("Officer loadout")?;
         for key in [
+            COMMITTED,
             "3k_main_ceo_trait_personality_ambitious",
             "3k_main_ceo_career_historical_cao_pi",
             "3k_main_ancillary_follower_elite_trainer",

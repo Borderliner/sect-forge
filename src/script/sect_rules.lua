@@ -211,7 +211,12 @@ local function set_starting_traits(leader, starting_traits)
         local traits = query:all_ceos_for_category("3k_main_ceo_category_traits_" .. kind)
         for i = 0, traits:num_items() - 1 do
             local key = traits:item_at(i):ceo_data_key()
-            if wanted[key] then present[key] = true else remove[#remove + 1] = key end
+            if wanted[key] then
+                present[key] = true
+            elseif string.find(key, "_trait_", 1, true) then
+                -- Learning progress and faction milestones can share these categories.
+                remove[#remove + 1] = key
+            end
         end
     end
     -- Removing a CEO invalidates iterators over the character's CEO lists.

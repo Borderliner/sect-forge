@@ -234,6 +234,27 @@ impl Document {
         bytes.get(data..data + length)
     }
 
+    /// CEO catalogs store lists of keys as arrays of string-table indices.
+    pub fn text_array(&self, node: &Node) -> Result<Vec<&str>> {
+        let strings = match node.kind {
+            0x4e => &self.wide,
+            0x4f => &self.strings,
+            _ => bail!("Expected a string array at {}", node.start),
+        };
+        let bytes = self.raw(node);
+        let (length, start) = sized(bytes, 1)?;
+        ensure!(length % 4 == 0, "Invalid string array length");
+        bytes[start..start + length]
+            .chunks_exact(4)
+            .map(|id| {
+                strings
+                    .get(&u32::from_le_bytes(id.try_into().unwrap()))
+                    .map(String::as_str)
+                    .context("Unknown string in CEO catalog")
+            })
+            .collect()
+    }
+
     pub fn float(&self, node: &Node) -> Option<f32> {
         match self.raw(node) {
             [0x0a, a, b, c, d] => Some(f32::from_le_bytes([*a, *b, *c, *d])),

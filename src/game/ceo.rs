@@ -3,14 +3,137 @@ use std::collections::BTreeMap;
 use anyhow::{Context, Result};
 use rpfm_lib::files::{Container, pack::Pack};
 
-use crate::{caab::Document, config::CLASSES};
+use crate::{
+    caab::{Document, Node},
+    config::CLASSES,
+};
 
 use super::{Game, Localization, localization, open_pack, raw};
 
 pub(super) const CEO_DATA: &str = "campaigns/ceo_data.ccd";
 const EFFECT_LOC: &str = "text/db/effects__.loc";
+const SET_LOC: &str = "text/db/ceo_equipped_set_bonuses__.loc";
+
+pub(crate) struct CampaignCeos<'a> {
+    pub(super) doc: Document,
+    pub(super) loc: Localization,
+    // Retail first, then Workshop packs in increasing priority.
+    pub(super) packs: Vec<&'a Pack>,
+}
+
+pub(super) fn sections<'a>(doc: &'a Document, name: &str) -> Result<BTreeMap<&'a str, &'a [Node]>> {
+    Ok(doc
+        .one(&doc.root, name)?
+        .groups
+        .iter()
+        .filter_map(|row| Some((doc.text(row.first()?)?, row.get(1)?.fields())))
+        .collect())
+}
+
+pub(super) fn ceo_ids(doc: &Document) -> Result<BTreeMap<&str, usize>> {
+    Ok(doc
+        .one(&doc.root, "CEO_TABLE_CREATE")?
+        .groups
+        .iter()
+        .filter_map(|row| Some((doc.text(row.first()?)?, doc.number(row.get(1)?)? as usize)))
+        .collect())
+}
+
+pub(super) struct CeoPermission<'a> {
+    pub(super) key: &'a str,
+    pub(super) character: bool,
+    items: &'a [u8],
+}
+
+impl CeoPermission<'_> {
+    pub(super) fn includes(&self, id: usize) -> bool {
+        self.items
+            .get(id / 8)
+            .is_some_and(|byte| byte & (1 << (id % 8)) != 0)
+    }
+}
+
+pub(super) fn scripted_permissions(doc: &Document) -> Result<Vec<CeoPermission<'_>>> {
+    let mut result = Vec::new();
+    for (key, data) in sections(doc, "SCRIPTED_PERMISSIONS_TABLE_POPULATE")? {
+        // The permission starts with its inventory location: character (0) or faction (1).
+        let location = match data.first().and_then(|n| doc.number(n)) {
+            Some(location @ (0 | 1)) => location,
+            _ => continue,
+        };
+        let Some(locations) = data.get(2) else {
+            continue;
+        };
+        if let Some(items) = locations
+            .groups
+            .iter()
+            .find(|row| row.first().and_then(|n| doc.number(n)) == Some(location))
+            .and_then(|row| row.get(1))
+            .and_then(|slot| slot.fields().first())
+            .and_then(|bitset| doc.bitset(bitset))
+        {
+            result.push(CeoPermission {
+                key,
+                character: location == 0,
+                items,
+            });
+        }
+    }
+    Ok(result)
+}
 
 impl Game {
+    pub(crate) fn campaign_ceos<'a>(
+        &'a self,
+        overlays: Option<[&'a Pack; 2]>,
+    ) -> Result<CampaignCeos<'a>> {
+        let packs: Vec<_> = std::iter::once(self.pack.as_ref())
+            .chain(overlays.into_iter().flatten())
+            .collect();
+        let doc = self.ceo_data(
+            packs
+                .iter()
+                .rev()
+                .copied()
+                .find(|p| p.file(CEO_DATA, false).is_some()),
+        )?;
+        let mut loc = Localization::new();
+        for path in [super::CEO_LOC, EFFECT_LOC, SET_LOC] {
+            if packs[1..].iter().any(|p| p.file(path, false).is_some()) {
+                continue;
+            }
+            match path {
+                super::CEO_LOC => loc.extend(self.loc.clone()),
+                EFFECT_LOC => loc.extend(self.effect_labels()),
+                _ => loc.extend(
+                    localization(&self.pack, path)
+                        .or_else(|_| localization(&open_pack(&self.local_en)?, path))?,
+                ),
+            }
+        }
+        for (i, pack) in packs.iter().enumerate().skip(1) {
+            let mut paths: Vec<_> = pack
+                .files()
+                .keys()
+                .filter(|p| {
+                    p.ends_with(".loc")
+                        && !packs[i + 1..]
+                            .iter()
+                            .any(|higher| higher.file(p, false).is_some())
+                })
+                .collect();
+            paths.sort_unstable();
+            for path in paths {
+                loc.extend(localization(pack, path)?.into_iter().filter(|(key, _)| {
+                    key.starts_with("ceo_nodes_")
+                        || key.starts_with("ceo_equipped_set_bonuses_")
+                        || key.starts_with("effects_description_")
+                }));
+            }
+        }
+        Ok(CampaignCeos { doc, loc, packs })
+    }
+
     pub(super) fn ceo_data(&self, overlay: Option<&Pack>) -> Result<Document> {
         let pack = overlay
             .filter(|pack| pack.file(CEO_DATA, false).is_some())
@@ -91,9 +214,14 @@ fn format_effect(template: &str, value: f32, scope: &str) -> Option<String> {
     let context = match scope {
         "character_to_force_own" => "own army",
         "character_to_force_own_when_commanding" => "when commanding",
-        "character_to_character_own_retinue" => "own retinue",
+        "character_to_character_own_retinue" | "character_to_military_force_retinue_own" => {
+            "own retinue"
+        }
         "character_to_character_own_forcewide" => "characters in the same army",
         "character_to_character_regionwide" => "characters in the same region",
+        "character_to_character_own_provincewide_when_governor" => {
+            "friendly characters in the administered commandery"
+        }
         "character_to_character_own_factionwide" | "character_to_faction_unseen" => "faction-wide",
         "character_to_province_own_when_governor"
         | "character_to_region_own_provincewide_when_governor" => "administered commandery",
@@ -105,7 +233,9 @@ fn format_effect(template: &str, value: f32, scope: &str) -> Option<String> {
         }
         "character_to_force_regionwide_own" => "friendly armies in the same region",
         "character_to_force_regionwide_enemy" => "enemy armies in the same region",
-        "character_minister_to_faction"
+        "character_to_province_own" => "local commandery",
+        "character_minister_to_force_factionwide"
+        | "character_minister_to_faction"
         | "character_minister_to_character_factionwide"
         | "character_minister_to_region_factionwide"
         | "character_minister_to_province_factionwide" => "faction-wide as minister",
