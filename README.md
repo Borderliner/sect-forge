@@ -50,6 +50,8 @@ Sect Forge remembers the last folder where you opened or saved a project, separa
 | **Equipment** | See all five starting slots for the founder or officer you’re editing. Filter by class, Romance, Records, or Dynasty mode, rarity (including non-unique), and whether gear can be removed in-game. **Can equip** limits results to that character’s available starting items. For each set in the loadout, click a missing piece to find it and see how many pieces the next bonus requires. |
 | **Settlement** | Browse 88 base-game starts or open the installed 190 Expanded map to choose eligible settlements in Korea and the northwest. |
 
+In **Portrait**, hover over a tile to see the larger artwork in the side panel. Click a playable portrait to select it for the founder or officer you’re editing. The selected tile keeps its gold marker while you browse.
+
 Workshop packs can be found by filename or ID, or opened directly from disk. Complete image-only portraits can use their original artwork and unit card with a vanilla female 3D model. Exports that use Workshop artwork list the source pack as a dependency.
 
 In the character catalogs, scroll through results while the search, filters, and page buttons stay in place. Lists show up to 40 entries per page. Trait, career, and portrait grids show up to 60.
@@ -71,7 +73,7 @@ Sect Forge checks for stable GitHub releases on startup. Click **Check for updat
 
 ### Founder portraits
 
-![Founder portrait browser showing vanilla portraits and a preview of Diaochan](docs/media/founder-portraits.jpg)
+![Hovering over Diaochan shows her enlarged portrait while Cao Cao remains selected for the founder](docs/media/founder-portraits.jpg)
 
 ### Starting equipment
 

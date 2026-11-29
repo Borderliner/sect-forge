@@ -209,6 +209,7 @@ struct Editor {
     expanded_loading: bool,
     source: Option<Arc<Source>>,
     selected_source: Option<Arc<Source>>,
+    officer_portrait_source: Option<Arc<Source>>,
     workshop: Vec<PathBuf>,
     show_workshop: bool,
     source_loading: bool,
@@ -243,6 +244,7 @@ struct Editor {
     warlords: bool,
     playstyle_family: WarlordFamily,
     inspecting: Option<String>,
+    hovered_portrait: Option<usize>,
     motion: usize,
     fields: [Entity<InputState>; 5],
     colour_pickers: [Entity<ColorPickerState>; 2],
@@ -455,6 +457,7 @@ impl Editor {
             expanded_loading: false,
             source: None,
             selected_source: None,
+            officer_portrait_source: None,
             workshop: Vec::new(),
             show_workshop: false,
             source_loading: false,
@@ -489,6 +492,7 @@ impl Editor {
             warlords: true,
             playstyle_family: WarlordFamily::Han,
             inspecting: None,
+            hovered_portrait: None,
             motion: 0,
             fields,
             colour_pickers,
@@ -634,7 +638,6 @@ impl Editor {
                             editor.browse_source(Some(source));
                             editor.set_results_page(0);
                             editor.show_workshop = false;
-                            editor.inspecting = None;
                             editor.motion += 1;
                         }
                         Err(error) => editor.source_error = Some(format!("{error:#}")),
@@ -949,15 +952,9 @@ impl Editor {
         self.source_error = None;
         self.show_workshop = false;
         let path = self.character().portrait_pack.clone();
-        let loaded = self
-            .source
+        let loaded = path
             .as_ref()
-            .filter(|s| Some(&s.path) == path.as_ref())
-            .or_else(|| {
-                self.selected_source
-                    .as_ref()
-                    .filter(|s| Some(&s.path) == path.as_ref())
-            })
+            .and_then(|path| self.loaded_source(path))
             .cloned();
         self.browse_source(loaded);
         if self.source.is_none()
@@ -975,9 +972,31 @@ impl Editor {
         }
     }
 
+    fn loaded_source(&self, path: &Path) -> Option<&Arc<Source>> {
+        [
+            &self.source,
+            &self.selected_source,
+            &self.officer_portrait_source,
+        ]
+        .into_iter()
+        .flatten()
+        .find(|source| source.path == path)
+    }
+
     fn browse_source(&mut self, source: Option<Arc<Source>>) {
+        self.hovered_portrait = None;
+        self.inspecting = None;
+        // Keep the edited officer's chosen art available while browsing a different pack.
+        let selected = self
+            .officer_editor
+            .as_ref()
+            .and_then(|officer| self.config.officers[officer.index].portrait_pack.as_ref())
+            .and_then(|path| self.loaded_source(path))
+            .cloned();
+        let old_selection = std::mem::replace(&mut self.officer_portrait_source, selected);
         let previous = std::mem::replace(&mut self.source, source);
         self.discard_unused_source(previous);
+        self.discard_unused_source(old_selection);
     }
 
     fn select_source(&mut self, source: Option<Arc<Source>>) {
@@ -987,10 +1006,14 @@ impl Editor {
 
     fn discard_unused_source(&self, source: Option<Arc<Source>>) {
         if let Some(source) = source
-            && [&self.source, &self.selected_source]
-                .into_iter()
-                .flatten()
-                .all(|current| current.art_id != source.art_id)
+            && [
+                &self.source,
+                &self.selected_source,
+                &self.officer_portrait_source,
+            ]
+            .into_iter()
+            .flatten()
+            .all(|current| current.art_id != source.art_id)
         {
             self.artwork.discard(source.art_id);
         }
@@ -1192,40 +1215,58 @@ impl Editor {
         }
     }
 
-    fn portrait_art(&self, portrait: &Portrait, source: Option<&Source>) -> Option<String> {
+    fn portrait_art(
+        &self,
+        portrait: &Portrait,
+        source: Option<&Source>,
+        large: bool,
+    ) -> Option<String> {
+        let find = |pack: &Pack, id, path: &str| {
+            if large && path.contains("/small_panel/") {
+                let larger = path.replacen("/small_panel/", "/large_panel/", 1);
+                if pack.file(&larger, true).is_some() {
+                    return Some(asset(id, &larger));
+                }
+            }
+            pack.file(path, true).is_some().then(|| asset(id, path))
+        };
         if let Some(source) = source {
             for path in portrait.mod_paths.iter().chain(&portrait.game_paths) {
-                if source.pack.file(path, true).is_some() {
-                    return Some(asset(source.art_id, path));
+                if let Some(image) = find(&source.pack, source.art_id, path) {
+                    return Some(image);
                 }
             }
         }
-        portrait.game_paths.iter().find_map(|path| self.art(path))
+        let data = self.library.as_ref()?;
+        portrait
+            .game_paths
+            .iter()
+            .find_map(|path| find(&data.game.pack, data.art_id, path))
     }
 
-    fn selected_portrait(&self) -> Option<(&Portrait, Option<&Source>)> {
-        let (portraits, source) = if let Some(path) = &self.config.portrait_pack {
-            let source = self
-                .selected_source
-                .as_deref()
-                .filter(|source| &source.path == path)?;
+    fn assigned_portrait(
+        &self,
+        character: &crate::config::CharacterBuild,
+    ) -> Option<(&Portrait, Option<&Source>)> {
+        let (portraits, source) = if let Some(path) = &character.portrait_pack {
+            let source = self.loaded_source(path)?.as_ref();
             (&source.portraits, Some(source))
         } else {
             (&self.library.as_ref()?.portraits, None)
         };
         let portrait = portraits
             .iter()
-            .find(|item| item.key == self.config.art_set)?;
+            .find(|item| item.key == character.art_set)?;
         Some((portrait, source))
     }
 
     fn selected_art(&self) -> Option<String> {
-        let (portrait, source) = self.selected_portrait()?;
-        self.portrait_art(portrait, source)
+        let (portrait, source) = self.assigned_portrait(&self.config.character)?;
+        self.portrait_art(portrait, source, false)
     }
 
     fn founder_gender(&self) -> Option<Gender> {
-        let (portrait, _) = self.selected_portrait()?;
+        let (portrait, _) = self.assigned_portrait(&self.config.character)?;
         Gender::from_label(portrait.gender)
     }
 
@@ -2092,26 +2133,30 @@ impl Editor {
             })
             .collect();
         let page = self.catalog_page(Catalog::Portraits, matches.len());
-        let selected = self
-            .source_portraits()
-            .iter()
-            .find(|item| self.inspecting.as_deref() == Some(item.key.as_str()))
+        let visible = &matches[page.range()];
+        let preview = self
+            .hovered_portrait
+            .and_then(|index| visible.get(index).copied())
             .or_else(|| {
-                self.source_portraits()
-                    .iter()
-                    .find(|item| self.is_current_portrait(item))
+                self.inspecting
+                    .as_ref()
+                    .and_then(|key| self.source_portraits().iter().find(|item| &item.key == key))
+            })
+            .map(|item| (item, self.source.as_deref(), self.is_current_portrait(item)))
+            .or_else(|| {
+                self.assigned_portrait(self.character())
+                    .map(|(item, source)| (item, source, true))
             });
-        let portraits = matches[page.range()]
+        let portraits = visible
             .iter()
             .map(|item| {
                 let key = item.key.clone();
                 let label = item.label.clone();
                 let current = self.is_current_portrait(item);
-                let inspecting = self.inspecting.as_ref() == Some(&key);
                 let from = self.source.clone();
                 let playable = item.can_export;
                 let gender = Gender::from_label(item.gender);
-                control(format!("portrait-{key}"), current || inspecting)
+                control(format!("portrait-{key}"), current)
                     .w(px(138.))
                     .h(px(160.))
                     .p_0()
@@ -2128,7 +2173,7 @@ impl Editor {
                             .items_center()
                             .justify_center()
                             .child(picture(
-                                self.portrait_art(item, self.source.as_deref()),
+                                self.portrait_art(item, self.source.as_deref(), false),
                                 "◇",
                                 ObjectFit::Contain,
                             )),
@@ -2155,15 +2200,42 @@ impl Editor {
                             ),
                     )
                     .on_click(cx.listener(move |this, _, window, cx| {
-                        this.inspecting = Some(key.clone());
                         if playable {
+                            this.inspecting = None;
                             this.choose_founder(&key, from.clone(), gender, window, cx);
                         } else {
+                            this.inspecting = Some(key.clone());
                             cx.notify();
                         }
                     }))
             })
             .collect::<Vec<_>>();
+        let previous_hover = self.hovered_portrait;
+        let editor = cx.weak_entity();
+        let grid = row_ui()
+            .gap_2()
+            .flex_wrap()
+            .children(portraits)
+            .on_children_prepainted(move |tiles, window, cx| {
+                // Use the clipped, scrolled tile bounds so the preview also follows a stationary pointer.
+                let pointer = window.mouse_position();
+                let hovered = if window.is_window_hovered()
+                    && window.content_mask().bounds.contains(&pointer)
+                {
+                    tiles.iter().position(|bounds| bounds.contains(&pointer))
+                } else {
+                    None
+                };
+                if hovered != previous_hover {
+                    let editor = editor.clone();
+                    cx.defer(move |cx| {
+                        let _ = editor.update(cx, |editor, cx| {
+                            editor.hovered_portrait = hovered;
+                            cx.notify();
+                        });
+                    });
+                }
+            });
         header
             .child(
                 row_ui()
@@ -2212,52 +2284,72 @@ impl Editor {
                             Catalog::Portraits,
                             col()
                                 .gap_3()
-                                .child(row_ui().gap_2().flex_wrap().children(portraits))
+                                .child(grid)
                                 .when(matches.is_empty(), |element| {
                                     element.child(notice("No portraits match this search.", MUTED))
                                 }),
                         ),
                     )
-                    .when_some(selected, |element, item| {
-                        element.child(
-                            panel()
-                                .w(px(215.))
-                                .h_full()
-                                .max_h(px(340.))
-                                .flex_shrink_0()
-                                .p_0()
-                                .overflow_hidden()
-                                .child(
-                                    div()
-                                        .relative()
-                                        .min_h_0()
-                                        .flex_1()
-                                        .w_full()
-                                        .overflow_hidden()
-                                        .bg(rgb(INK))
-                                        .child(div().absolute().inset_0().child(picture(
-                                            self.portrait_art(item, self.source.as_deref()),
-                                            "◇",
-                                            ObjectFit::Contain,
-                                        ))),
-                                )
-                                .child(
-                                    col()
-                                        .flex_shrink_0()
-                                        .p_4()
-                                        .gap_2()
-                                        .child(self.heading(item.label.clone(), 25.))
-                                        .child(body(item.gender))
-                                        .child(body(if item.can_export {
-                                            "Available for this character."
-                                        } else {
-                                            "This artwork has no compatible campaign portrait set."
-                                        })),
-                                ),
-                        )
-                    }),
+                    .child(self.portrait_preview(preview)),
             )
             .into_any_element()
+    }
+
+    fn portrait_preview(&self, preview: Option<(&Portrait, Option<&Source>, bool)>) -> Div {
+        let frame = panel()
+            .w(relative(0.30))
+            .min_w(px(185.))
+            .max_w(px(360.))
+            .h_full()
+            .max_h(px(560.))
+            .flex_shrink_0()
+            .p_0()
+            .overflow_hidden();
+        let Some((item, source, selected)) = preview else {
+            return frame
+                .items_center()
+                .justify_center()
+                .p_3()
+                .child(body("Hover over a portrait to preview it."));
+        };
+        let status = if selected {
+            "Selected"
+        } else if item.can_export {
+            "Click to select"
+        } else {
+            "Preview only"
+        };
+        frame
+            .child(
+                div()
+                    .relative()
+                    .min_h_0()
+                    .flex_1()
+                    .w_full()
+                    .overflow_hidden()
+                    .bg(rgb(INK))
+                    .child(div().absolute().inset_0().size_full().flex().child(picture(
+                        self.portrait_art(item, source, true),
+                        "◇",
+                        ObjectFit::Contain,
+                    ))),
+            )
+            .child(
+                col()
+                    .flex_shrink_0()
+                    .p_3()
+                    .gap_1()
+                    .child(self.heading(item.label.clone(), 23.))
+                    .child(
+                        caption(format!("{} · {status}", item.gender))
+                            .text_color(rgb(if selected { GOLD } else { MUTED })),
+                    )
+                    .when(!item.can_export, |details| {
+                        details.child(body(
+                            "This artwork has no compatible campaign portrait set.",
+                        ))
+                    }),
+            )
     }
 
     fn is_current_portrait(&self, item: &Portrait) -> bool {
@@ -2689,6 +2781,7 @@ impl Editor {
     }
 
     fn set_results_page(&mut self, index: usize) {
+        self.hovered_portrait = None;
         self.results_page = index;
         self.results_scroll.set_offset(point(px(0.), px(0.)));
     }
