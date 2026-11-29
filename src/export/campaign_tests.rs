@@ -61,17 +61,29 @@ fn check_character_catalog(
             let base = BTreeMap::new();
             for gender in [None, Some(false), Some(true)] {
                 let initial = stats.preview(&build, gender, false, &base, mode, &items)?;
+                let reference = stats.class_defaults(build.element(), gender, false, mode)?;
+                assert_eq!(reference.map(|v| v as f64), initial.base);
+                let legendary_reference =
+                    stats.class_defaults(build.element(), gender, true, mode)?;
+                let legendary = stats.preview(&build, gender, true, &base, mode, &items)?;
+                assert_eq!(legendary_reference.map(|v| v as f64), legendary.base);
                 assert!(initial.total.iter().all(|v| v.is_finite() && *v >= 5.));
                 if !trom && !expanded && class == "3k_general_wood" {
                     assert_eq!(initial.rolled_traits, gender.is_some());
-                    assert_eq!(initial.base, [40., 30., 50., 45., 35.]);
+                    assert_eq!(reference, [40, 30, 50, 45, 35]);
+                    assert_eq!(legendary_reference[2], 130);
+                    let custom = BTreeMap::from([(Attribute::Resolve, 197)]);
+                    assert_eq!(
+                        stats
+                            .preview(&build, gender, true, &custom, mode, &items)?
+                            .base[2],
+                        197.
+                    );
                     if gender.is_none() {
                         assert_eq!(initial.traits, [12., 0., 2., 0., 10.]);
                         assert_eq!(initial.career, [0., 5., 5., 0., 5.]);
                         assert_eq!(initial.gear, [0., -2., 6., 7., 0.]);
                         assert_eq!(initial.skills[2], 12.);
-                        let legendary = stats.preview(&build, None, true, &base, mode, &items)?;
-                        assert_eq!(legendary.base[2], 130.);
                     }
                 }
             }

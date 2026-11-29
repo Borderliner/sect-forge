@@ -41,7 +41,7 @@ Sect Forge remembers the last folder where you opened or saved a project, separa
 | Editor | What you can customize |
 | --- | --- |
 | **Identity** | Choose both faction colours from clickable swatches or enter their hex codes. |
-| **Founder** | Set the founder’s name, class, age (18–60), and five base attributes in **Personal details**. Browse playable male and female artwork in **Portrait**. |
+| **Founder** | Set the founder’s name, class, age (18–60), and five base attributes in **Personal details**. For founders and starting officers, each field shows its class default beside the editable value, including after an override. Browse playable male and female artwork in **Portrait**. |
 | **Career** | Search backgrounds available in the selected campaign, such as Zhao Yun’s *Light in the Dark*, and preview their effects. |
 | **Starting attributes** | See live totals for Authority, Expertise, Resolve, Instinct, and Cunning while editing a founder or officer. Switch between Romance and Records or open **Show breakdown** to see the base, class and starting skills, career, traits, equipped items, and active set bonuses. If the game will roll an officer’s traits, the editor shows the known subtotal until you choose them. |
 | **Starting officers** | Create up to 12 officers under **Founder → Starting officers**. Choose **Create officer** or **Edit character** for personal details, all five base attributes, Legendary status, career, vanilla or Workshop portrait, traits, and five equipment slots. Each officer joins your court on turn one. The character title shown on faction selection belongs to the founder. An officer’s in-game background comes from their career. |

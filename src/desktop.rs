@@ -1950,7 +1950,11 @@ impl Editor {
                 |editor, _| editor.config.legendary_founder = !editor.config.legendary_founder,
                 cx,
             ))
-            .child(self.attribute_fields(&self.attribute_inputs))
+            .child(self.attribute_fields(
+                &self.attribute_inputs,
+                None,
+                self.config.legendary_founder,
+            ))
             .child(
                 col()
                     .gap_2()

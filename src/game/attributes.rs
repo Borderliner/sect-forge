@@ -89,7 +89,7 @@ struct Template {
     officer_skills: Points,
 }
 
-#[derive(Clone, Copy)]
+#[derive(Clone, Copy, Default)]
 struct Base {
     value: i64,
     min: i64,
@@ -400,16 +400,14 @@ impl CampaignCeos<'_> {
 }
 
 impl AttributeCatalog {
-    pub(crate) fn preview(
+    fn starting_bases(
         &self,
-        character: &CharacterBuild,
+        element: &str,
         officer_gender: Option<bool>,
         legendary: bool,
         overrides: &BTreeMap<Attribute, u16>,
         mode: Mode,
-        equipment: &EquipmentCatalog,
-    ) -> Result<StartingAttributes> {
-        let element = character.element();
+    ) -> Result<(&Template, [Base; 5])> {
         let template = self
             .templates
             .get(&(element.into(), officer_gender == Some(true), mode.key()))
@@ -421,9 +419,8 @@ impl AttributeCatalog {
         } else {
             &self.campaign
         };
-        let mut preview = StartingAttributes::default();
-        let mut limits = [(0., 0.); 5];
-        for (i, attribute) in Attribute::ALL.into_iter().enumerate() {
+        let mut starting = [Base::default(); 5];
+        for (slot, attribute) in starting.iter_mut().zip(Attribute::ALL) {
             let base = bases
                 .get(&(
                     template.attribute_set.clone(),
@@ -431,15 +428,48 @@ impl AttributeCatalog {
                 ))
                 .context("Missing starting attribute range")?;
             ensure!(base.min <= base.max, "Invalid starting attribute range");
-            preview.base[i] = attribute.starting_value(
-                element,
-                legendary,
-                overrides.get(&attribute).copied(),
-                base.value,
-                base.max,
-            ) as f64;
-            limits[i] = (base.min as f64, base.max as f64);
+            *slot = Base {
+                value: attribute.starting_value(
+                    element,
+                    legendary,
+                    overrides.get(&attribute).copied(),
+                    base.value,
+                    base.max,
+                ),
+                ..*base
+            };
         }
+        Ok((template, starting))
+    }
+
+    pub(crate) fn class_defaults(
+        &self,
+        element: &str,
+        officer_gender: Option<bool>,
+        legendary: bool,
+        mode: Mode,
+    ) -> Result<[i64; 5]> {
+        let (_, bases) =
+            self.starting_bases(element, officer_gender, legendary, &BTreeMap::new(), mode)?;
+        Ok(bases.map(|base| base.value))
+    }
+
+    pub(crate) fn preview(
+        &self,
+        character: &CharacterBuild,
+        officer_gender: Option<bool>,
+        legendary: bool,
+        overrides: &BTreeMap<Attribute, u16>,
+        mode: Mode,
+        equipment: &EquipmentCatalog,
+    ) -> Result<StartingAttributes> {
+        let element = character.element();
+        let (template, bases) =
+            self.starting_bases(element, officer_gender, legendary, overrides, mode)?;
+        let mut preview = StartingAttributes {
+            base: bases.map(|base| base.value as f64),
+            ..Default::default()
+        };
         let founder;
         let defaults = if officer_gender.is_some() {
             preview.skills = template.officer_skills;
@@ -497,7 +527,8 @@ impl AttributeCatalog {
         for (_, points) in preview.sources() {
             add(&mut total, points);
         }
-        preview.total = std::array::from_fn(|i| total[i].clamp(limits[i].0, limits[i].1));
+        preview.total =
+            std::array::from_fn(|i| total[i].clamp(bases[i].min as f64, bases[i].max as f64));
         Ok(preview)
     }
 }

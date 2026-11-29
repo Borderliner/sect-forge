@@ -34,7 +34,7 @@ impl Editor {
             let input = cx.new(|cx| {
                 InputState::new(window, cx)
                     .default_value(value)
-                    .placeholder("Default")
+                    .placeholder("Auto")
                     .validate(|value, _| {
                         value.is_empty()
                             || value.bytes().all(|byte| byte.is_ascii_digit())
@@ -84,13 +84,32 @@ impl Editor {
         })
     }
 
-    pub(super) fn attribute_fields(&self, inputs: &[Entity<InputState>; 5]) -> Div {
-        col()
-            .gap_2()
-            .child(caption("Base attributes"))
-            .child(body(format!("Enter {MIN_ATTRIBUTE} to {MAX_ATTRIBUTE}, or leave a field empty to use the class default.")))
-            .child(row_ui().gap_3().flex_wrap().children(
-                inputs.iter().zip(Attribute::ALL).map(|(input, attribute)| {
+    pub(super) fn attribute_fields(
+        &self,
+        inputs: &[Entity<InputState>; 5],
+        officer_gender: Option<bool>,
+        legendary: bool,
+    ) -> Div {
+        let defaults = self
+            .character_catalog()
+            .and_then(|catalog| catalog.attributes.as_ref().map_err(String::as_str))
+            .map_err(str::to_owned)
+            .and_then(|stats| {
+                stats
+                    .class_defaults(
+                        self.character().element(),
+                        officer_gender,
+                        legendary,
+                        self.attribute_mode,
+                    )
+                    .map_err(|error| error.to_string())
+            });
+        let fields =
+            inputs
+                .iter()
+                .zip(Attribute::ALL)
+                .enumerate()
+                .map(|(i, (input, attribute))| {
                     let tone = match attribute {
                         Attribute::Authority => CLASSES[2].3,
                         Attribute::Expertise => CLASSES[3].3,
@@ -98,11 +117,37 @@ impl Editor {
                         Attribute::Instinct => CLASSES[1].3,
                         Attribute::Cunning => CLASSES[4].3,
                     };
-                    col().gap_1().flex_1().min_w(px(105.)).child(
-                        row_ui().gap_2().items_center().child(dot(tone, 8.)).child(caption(words(attribute.db_key("romance"))))
-                    ).child(Input::new(input).w_full())
-                }),
-            ))
+                    let reference = match &defaults {
+                        Ok(values) => format!("Default {}", values[i]),
+                        Err(_) => "Default —".into(),
+                    };
+                    col()
+                        .gap_1()
+                        .flex_1()
+                        .min_w(ui_length(135.))
+                        .child(
+                            row_ui()
+                                .gap_2()
+                                .items_center()
+                                .child(dot(tone, 8.))
+                                .child(caption(words(attribute.db_key("romance")))),
+                        )
+                        .child(
+                            row_ui()
+                                .gap_2()
+                                .items_center()
+                                .child(col().flex_1().min_w_0().child(Input::new(input).w_full()))
+                                .child(caption(reference).flex_shrink_0()),
+                        )
+                });
+        col()
+            .gap_2()
+            .child(caption("Base attributes"))
+            .child(body(format!(
+                "Enter {MIN_ATTRIBUTE} to {MAX_ATTRIBUTE} to override a class default. Clear the field to remove the override."
+            )))
+            .when_some(defaults.as_ref().err(), |section, reason| section.child(caption(reason.clone())))
+            .child(row_ui().gap_3().flex_wrap().children(fields))
     }
 
     pub(super) fn available_careers(&self) -> Option<&Result<Vec<Career>, String>> {
@@ -509,7 +554,7 @@ impl Editor {
                 },
                 cx,
             ))
-            .child(self.attribute_fields(&editor.attributes))
+            .child(self.attribute_fields(&editor.attributes, Some(o.female), o.legendary))
     }
 
     pub(super) fn officers(&self, cx: &mut Context<Self>) -> gpui::AnyElement {
