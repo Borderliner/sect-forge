@@ -1,3 +1,4 @@
+use super::CourtView;
 use super::catalog::filter_menu;
 use super::ui_length;
 use super::{
@@ -8,7 +9,7 @@ use super::{
 };
 use crate::game::career_search::{self, CareerMatch, Direction, Scope, Sort};
 use crate::{
-    config::{MAX_ATTRIBUTE, MAX_OFFICERS, MIN_ATTRIBUTE, Officer},
+    config::{DEFAULT_OFFICER_AGE, MAX_ATTRIBUTE, MAX_OFFICERS, MIN_ATTRIBUTE, Officer},
     portraits::words,
 };
 use gpui::prelude::*;
@@ -671,13 +672,16 @@ impl Editor {
     }
 
     pub(super) fn officers(&self, cx: &mut Context<Self>) -> gpui::AnyElement {
+        if self.court_view == CourtView::Library {
+            return self.officer_library(cx);
+        }
         let base = (self.config.trom_compat, self.config.expanded_compat);
         let catalog = self
             .relationship_editor
             .rosters
             .get(&base)
             .and_then(Option::as_ref);
-        if self.picking_officers {
+        if self.court_view == CourtView::Historical {
             let mut picker = self.catalog_column().gap_2().child(
                 row_ui().gap_3().items_center().flex_wrap()
                     .child(control("back-to-roster", false).child("← Starting officers")
@@ -796,10 +800,18 @@ impl Editor {
                         .min_w(ui_length(150.)),
                     )
                     .child(
+                        Button::new("open-officer-library")
+                            .label("Officer library")
+                            .on_click(cx.listener(|s, _, window, cx| {
+                                s.open_officer_library(window, cx);
+                            })),
+                    )
+                    .child(
                         Button::new("add-historical-officer")
                             .label("Recruit historical")
                             .on_click(cx.listener(|s, _, window, cx| {
-                                s.picking_officers = true;
+                                s.court_view = CourtView::Historical;
+                                s.officer_notice = None;
                                 s.clear_search(window, cx);
                                 cx.notify();
                             })),
@@ -816,8 +828,9 @@ impl Editor {
                                 s.config.officers.push(Officer {
                                     surname: name_generator::family_name("").into(),
                                     forename: name_generator::given_name(Gender::Male, "").into(),
+                                    title: String::new(),
                                     female: false,
-                                    age: Some(25),
+                                    age: Some(DEFAULT_OFFICER_AGE),
                                     attributes: Default::default(),
                                     legendary: false,
                                     character: Default::default(),
@@ -863,10 +876,12 @@ impl Editor {
                     row_ui()
                         .gap_3()
                         .items_center()
+                        .flex_wrap()
                         .child(dot(class.3, 9.))
                         .child(
                             col()
                                 .flex_1()
+                                .min_w(ui_length(150.))
                                 .child(caption(format!("{} {}", o.surname, o.forename)))
                                 .child(body(format!(
                                     "{} · {} traits · {} equipped",
@@ -880,6 +895,22 @@ impl Editor {
                                 .child("Edit character")
                                 .on_click(cx.listener(move |s, _, window, cx| {
                                     s.edit_officer(index, window, cx)
+                                })),
+                        )
+                        .child(
+                            control(format!("save-officer-{index}"), false)
+                                .child("Save to library")
+                                .on_click(cx.listener(move |s, _, _, cx| {
+                                    s.save_to_officer_library(Some(index), cx);
+                                })),
+                        )
+                        .child(
+                            control(format!("promote-officer-{index}"), false)
+                                .child("Make founder")
+                                .on_click(cx.listener(move |s, _, window, cx| {
+                                    if let Some(officer) = s.config.officers.get(index).cloned() {
+                                        s.promote_officer(officer, Some(index), window, cx);
+                                    }
                                 })),
                         )
                         .child(

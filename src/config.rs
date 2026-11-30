@@ -13,9 +13,10 @@ use unicode_normalization::UnicodeNormalization;
 pub const BASE_KEY: &str = "sects_white_lotus";
 pub const BASE_ART: &str = "3k_main_art_set_generic_male_48_general_wood";
 pub const MIN_FOUNDER_AGE: u8 = 18;
-pub const MAX_FOUNDER_AGE: u8 = 60;
+pub const MAX_FOUNDER_AGE: u8 = 80;
 pub const MAX_FOUNDER_TITLE: usize = 64;
 pub const MAX_OFFICERS: usize = 12;
+pub(crate) const DEFAULT_OFFICER_AGE: u8 = 25;
 pub const MIN_ATTRIBUTE: u16 = 5;
 pub const MAX_ATTRIBUTE: u16 = 200;
 pub const HEPU: &str = "3k_main_hepu_capital";
@@ -92,7 +93,7 @@ impl Attribute {
     }
 }
 
-#[derive(Clone, Debug, Deserialize, Serialize)]
+#[derive(Clone, Debug, PartialEq, Eq, Deserialize, Serialize)]
 #[serde(rename_all = "camelCase")]
 pub struct CharacterBuild {
     #[serde(default)]
@@ -122,11 +123,13 @@ impl Default for CharacterBuild {
     }
 }
 
-#[derive(Clone, Debug, Deserialize, Serialize)]
+#[derive(Clone, Debug, PartialEq, Eq, Deserialize, Serialize)]
 #[serde(rename_all = "camelCase")]
 pub struct Officer {
     pub forename: String,
     pub surname: String,
+    #[serde(default, skip_serializing_if = "String::is_empty")]
+    pub title: String,
     #[serde(flatten)]
     pub character: CharacterBuild,
     #[serde(default)]
@@ -155,6 +158,63 @@ impl std::ops::DerefMut for Officer {
 impl Officer {
     pub(crate) fn key(faction: &str, index: usize) -> String {
         format!("{faction}_officer_{}", index + 1)
+    }
+
+    pub(crate) fn name(&self) -> String {
+        format!("{} {}", self.surname, self.forename)
+    }
+
+    pub(crate) fn validate(&mut self) -> Result<()> {
+        ensure!(
+            self.age
+                .is_none_or(|age| (MIN_FOUNDER_AGE..=MAX_FOUNDER_AGE).contains(&age)),
+            "Officer ages must be between {MIN_FOUNDER_AGE} and {MAX_FOUNDER_AGE}."
+        );
+        self.character.validate()?;
+        ensure!(
+            self.attributes
+                .values()
+                .all(|v| (MIN_ATTRIBUTE..=MAX_ATTRIBUTE).contains(v)),
+            "Officer base attributes must be between {MIN_ATTRIBUTE} and {MAX_ATTRIBUTE}."
+        );
+        for name in [&mut self.forename, &mut self.surname] {
+            *name = name.trim().to_owned();
+            ensure!(
+                (1..=64).contains(&name.chars().count()) && !name.chars().any(char::is_control),
+                "An officer needs a given and family name of 1 to 64 printable characters."
+            );
+        }
+        validate_title(&mut self.title)?;
+        ensure!(
+            CLASSES.iter().any(|class| class.0 == self.subtype),
+            "Choose a class for this officer."
+        );
+        Ok(())
+    }
+
+    #[cfg(any(feature = "desktop", test))]
+    pub(crate) fn with_founder_defaults(mut self) -> Self {
+        if self.art_set.is_empty() {
+            self.art_set = self.default_founder_art().into();
+        }
+        self.age.get_or_insert(DEFAULT_OFFICER_AGE);
+        self
+    }
+
+    #[cfg(any(feature = "desktop", test))]
+    fn default_founder_art(&self) -> &'static str {
+        match (self.female, self.element()) {
+            (true, "wood") => "3k_main_art_set_historical_zheng_jiang_general",
+            (true, "fire") => "3k_main_art_set_historical_lady_sun_general",
+            (true, "earth") => "3k_main_art_set_generic_female_01_general_earth",
+            (true, "metal") => "3k_main_art_set_generic_female_01_general_metal",
+            (true, _) => "3k_main_art_set_generic_female_01_general_water_strategist",
+            (false, "fire") => "3k_main_art_set_generic_male_01_general_fire",
+            (false, "earth") => "3k_main_art_set_generic_male_01_general_earth",
+            (false, "metal") => "3k_main_art_set_generic_male_01_general_metal",
+            (false, "water") => "3k_main_art_set_generic_male_01_general_water_strategist",
+            (false, _) => BASE_ART,
+        }
     }
 }
 
@@ -412,6 +472,72 @@ impl Config {
         self.officers.len() + self.historical_officers.len()
     }
 
+    #[cfg(any(feature = "desktop", test))]
+    pub(crate) fn founder_as_officer(&self, female: bool) -> Officer {
+        let mut character = self.character.clone();
+        if character.art_set.is_empty() {
+            character.art_set = BASE_ART.into();
+        }
+        Officer {
+            forename: self.forename.clone(),
+            surname: self.surname.clone(),
+            title: self.founder_title.clone(),
+            character,
+            legendary: self.legendary_founder,
+            attributes: self.founder_attributes.clone(),
+            female,
+            age: Some(self.founder_age),
+        }
+    }
+
+    #[cfg(any(feature = "desktop", test))]
+    pub(crate) fn make_founder(
+        &mut self,
+        officer: Officer,
+        index: Option<usize>,
+        female: bool,
+    ) -> Result<()> {
+        use crate::relationships::Person;
+
+        let mut officer = officer;
+        officer.validate()?;
+        let officer = officer.with_founder_defaults();
+        let mut former_founder = self.founder_as_officer(female);
+        former_founder.validate()?;
+        let former_slot = if let Some(index) = index {
+            *self
+                .officers
+                .get_mut(index)
+                .context("The selected officer is missing.")? = former_founder;
+            index
+        } else {
+            ensure!(
+                self.officer_count() < MAX_OFFICERS,
+                "Free a court slot for the current founder or promote an officer from the court."
+            );
+            let index = self.officers.len();
+            self.officers.push(former_founder);
+            index
+        };
+        for link in &mut self.relationships {
+            for person in [&mut link.first, &mut link.second] {
+                match person {
+                    Person::Founder => *person = Person::Officer(former_slot),
+                    Person::Officer(i) if Some(*i) == index => *person = Person::Founder,
+                    _ => {}
+                }
+            }
+        }
+        self.forename = officer.forename;
+        self.surname = officer.surname;
+        self.founder_title = officer.title;
+        self.character = officer.character;
+        self.legendary_founder = officer.legendary;
+        self.founder_attributes = officer.attributes;
+        self.founder_age = officer.age.unwrap_or(DEFAULT_OFFICER_AGE);
+        Ok(())
+    }
+
     pub fn validated(mut self) -> Result<Self> {
         ensure!(
             (MIN_FOUNDER_AGE..=MAX_FOUNDER_AGE).contains(&self.founder_age),
@@ -428,12 +554,7 @@ impl Config {
                 "{label} must contain 1 to 64 printable characters."
             );
         }
-        self.founder_title = self.founder_title.trim().to_owned();
-        ensure!(
-            self.founder_title.chars().count() <= MAX_FOUNDER_TITLE
-                && !self.founder_title.chars().any(char::is_control),
-            "Founder title must contain at most {MAX_FOUNDER_TITLE} printable characters."
-        );
+        validate_title(&mut self.founder_title)?;
         ensure!(
             self.founder_attributes
                 .values()
@@ -450,35 +571,10 @@ impl Config {
                 .all(|key| ART_SET.is_match(key) && !key.starts_with("sects_")),
             "Invalid historical officer template."
         );
-        for (index, officer) in self.officers.iter_mut().enumerate() {
-            ensure!(
-                officer.age.is_none_or(|age| (18..=80).contains(&age)),
-                "Officer ages must be between 18 and 80."
-            );
+        for officer in &mut self.officers {
             officer
-                .character
                 .validate()
-                .with_context(|| format!("Officer {} {}", officer.surname, officer.forename))?;
-            ensure!(
-                officer
-                    .attributes
-                    .values()
-                    .all(|v| (MIN_ATTRIBUTE..=MAX_ATTRIBUTE).contains(v)),
-                "Officer base attributes must be between {MIN_ATTRIBUTE} and {MAX_ATTRIBUTE}."
-            );
-            for name in [&mut officer.forename, &mut officer.surname] {
-                *name = name.trim().to_owned();
-                ensure!(
-                    (1..=64).contains(&name.chars().count()) && !name.chars().any(char::is_control),
-                    "Officer {} needs a given and family name of 1 to 64 printable characters.",
-                    index + 1
-                );
-            }
-            ensure!(
-                CLASSES.iter().any(|class| class.0 == officer.subtype),
-                "Choose a class for officer {}.",
-                index + 1
-            );
+                .with_context(|| format!("{}: invalid officer details", officer.name()))?;
         }
         for link in &self.relationships {
             use crate::relationships::Person;
@@ -535,6 +631,15 @@ impl Config {
         self.character.validate()?;
         Ok(self)
     }
+}
+
+fn validate_title(title: &mut String) -> Result<()> {
+    *title = title.trim().to_owned();
+    ensure!(
+        title.chars().count() <= MAX_FOUNDER_TITLE && !title.chars().any(char::is_control),
+        "Character title must contain at most {MAX_FOUNDER_TITLE} printable characters."
+    );
+    Ok(())
 }
 
 #[derive(Clone, Debug, Deserialize)]
@@ -647,4 +752,100 @@ pub(crate) fn app_dir() -> PathBuf {
 
 pub fn output_dir() -> PathBuf {
     app_dir().join("mods")
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use crate::relationships::{Person, Relationship, Tie};
+
+    #[test]
+    fn promotion_swaps_builds_and_keeps_directed_relationships() -> Result<()> {
+        let mut config = Config {
+            founder_title: "Keeper of the Seal".into(),
+            founder_age: 72,
+            ..Config::default()
+        };
+        let former_founder = config.founder_as_officer(false);
+        let mut officer = former_founder.clone();
+        officer.forename = "Yan".into();
+        officer.title = "Jade Strategist".into();
+        officer.female = true;
+        officer.age = Some(42);
+        officer.legendary = true;
+        officer.attributes.insert(Attribute::Cunning, 102);
+        officer.subtype = "3k_general_water".into();
+        officer.art_set = "workshop_portrait_key".into();
+        officer.portrait_pack = Some("Workshop.pack".into());
+        officer.starting_career = Some("career".into());
+        officer.starting_traits = vec!["trait".into()];
+        officer
+            .starting_ancillaries
+            .insert("mount".into(), "mount".into());
+        config.officers.push(officer.clone());
+        let historical = Person::Historical("historical_general".into());
+        config.relationships = vec![
+            Relationship {
+                first: Person::Founder,
+                tie: Tie::Parent,
+                second: Person::Officer(0),
+            },
+            Relationship {
+                first: historical.clone(),
+                tie: Tie::Oathsworn,
+                second: Person::Officer(0),
+            },
+        ];
+        let original_links = config.relationships.clone();
+        config.make_founder(officer.clone(), Some(0), false)?;
+        assert_eq!(config.founder_as_officer(true), officer);
+        assert_eq!(config.officers, vec![former_founder.clone()]);
+        assert_eq!(config.relationships[0].first, Person::Officer(0));
+        assert_eq!(config.relationships[0].second, Person::Founder);
+        assert_eq!(config.relationships[1].first, historical);
+        assert_eq!(config.relationships[1].second, Person::Founder);
+
+        config.make_founder(former_founder.clone(), Some(0), true)?;
+        assert_eq!(config.founder_as_officer(false), former_founder);
+        assert_eq!(config.officers, vec![officer]);
+        assert_eq!(config.relationships, original_links);
+        config.validated()?;
+        Ok(())
+    }
+
+    #[test]
+    fn imported_founder_gets_defaults_and_keeps_old_founders_ties() -> Result<()> {
+        let mut config = Config::default();
+        let old = config.founder_as_officer(false);
+        let officer = Officer {
+            forename: "Yue".into(),
+            female: true,
+            age: None,
+            character: CharacterBuild::default(),
+            ..old.clone()
+        };
+        let other = Person::Historical("historical_general".into());
+        config.relationships.push(Relationship {
+            first: other.clone(),
+            tie: Tie::Rival,
+            second: Person::Founder,
+        });
+        config.historical_officers = (0..MAX_OFFICERS).map(|i| format!("recruit_{i}")).collect();
+        assert!(config.make_founder(officer.clone(), None, false).is_err());
+        assert_eq!(config.founder_as_officer(false), old);
+        assert!(config.officers.is_empty());
+
+        config.historical_officers.pop_last();
+        config.make_founder(officer, None, false)?;
+        assert_eq!(config.officer_count(), MAX_OFFICERS);
+        assert_eq!(config.founder_age, DEFAULT_OFFICER_AGE);
+        assert_eq!(
+            config.art_set,
+            "3k_main_art_set_historical_zheng_jiang_general"
+        );
+        assert_eq!(config.officers, vec![old]);
+        assert_eq!(config.relationships[0].first, other);
+        assert_eq!(config.relationships[0].second, Person::Officer(0));
+        Ok(())
+    }
 }

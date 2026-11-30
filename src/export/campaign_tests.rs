@@ -255,6 +255,7 @@ fn export_against_installed_campaigns() -> Result<()> {
             officers: vec![crate::config::Officer {
                 surname: "He".into(),
                 forename: "Qing".into(),
+                title: String::new(),
                 age: Some(19),
                 character: crate::config::CharacterBuild {
                     subtype: "3k_general_water".into(),

@@ -47,6 +47,7 @@ mod map_portraits;
 mod portrait_picker;
 use portrait_picker::Gallery;
 mod name_generator;
+mod officer_library;
 mod relationship_editor;
 mod text_size;
 use text_size::{TextSize, ui_length};
@@ -58,6 +59,7 @@ use equipment_picker::EquipmentFilters;
 use folders::Folder;
 use game_font::GameHeadingFont;
 use name_generator::Gender;
+use officer_library::CourtView;
 
 const INK: u32 = 0x101210;
 const RAIL: u32 = 0x151814;
@@ -271,7 +273,9 @@ struct Editor {
     founder_title: Entity<InputState>,
     attribute_inputs: [Entity<InputState>; 5],
     officer_editor: Option<founder_options::OfficerEditor>,
-    picking_officers: bool,
+    court_view: CourtView,
+    saved_officers: officer_library::SavedOfficers,
+    officer_notice: Option<(String, u32)>,
     relationship_editor: relationship_editor::RelationshipEditor,
     #[cfg(windows)]
     update_status: updater::Status,
@@ -528,7 +532,9 @@ impl Editor {
             founder_title,
             attribute_inputs,
             officer_editor: None,
-            picking_officers: false,
+            court_view: CourtView::Roster,
+            saved_officers: Default::default(),
+            officer_notice: None,
             relationship_editor: Default::default(),
             #[cfg(windows)]
             update_status: updater::Status::Current,
@@ -813,7 +819,8 @@ impl Editor {
             if self.officer_editor.take().is_some() {
                 self.restore_portrait_source(cx);
             }
-            self.picking_officers = false;
+            self.court_view = CourtView::Roster;
+            self.officer_notice = None;
             self.page = page;
             self.load_campaign_roster(cx);
             self.clear_search(window, cx);
@@ -829,8 +836,10 @@ impl Editor {
         let placeholder =
             if self.in_character_editor() && self.character_tab() == CharacterTab::Career {
                 "Search a name, stat or bonus, e.g. reduced faction-wide army upkeep"
-            } else if self.page == Page::Officers && self.picking_officers {
+            } else if self.page == Page::Officers && self.court_view == CourtView::Historical {
                 "Search historical officers by name, faction or class"
+            } else if self.page == Page::Officers && self.court_view == CourtView::Library {
+                "Search saved officers by name, class or title"
             } else {
                 "Search by name"
             };
@@ -838,6 +847,28 @@ impl Editor {
             input.set_placeholder(placeholder, window, cx);
             input.set_value("", window, cx);
         });
+    }
+
+    fn sync_founder_fields(&self, config: &Config, window: &mut Window, cx: &mut Context<Self>) {
+        for (input, name) in self.fields[1..3]
+            .iter()
+            .zip([&config.surname, &config.forename])
+        {
+            input.update(cx, |input, cx| input.set_value(name.clone(), window, cx));
+        }
+        self.founder_age.update(cx, |input, cx| {
+            input.set_value(config.founder_age.to_string(), window, cx);
+        });
+        self.founder_title.update(cx, |input, cx| {
+            input.set_value(config.founder_title.clone(), window, cx);
+        });
+        for (input, attribute) in self.attribute_inputs.iter().zip(Attribute::ALL) {
+            let value = config
+                .founder_attributes
+                .get(&attribute)
+                .map_or_else(String::new, u16::to_string);
+            input.update(cx, |input, cx| input.set_value(value, window, cx));
+        }
     }
 
     fn open_project(&mut self, window: &mut Window, cx: &mut Context<Self>) {
@@ -872,35 +903,21 @@ impl Editor {
                 .update_in(cx, |editor, window, cx| {
                     match result {
                         Ok(Some((config, path))) => {
-                            for (input, value) in editor.fields.iter().zip([
-                                &config.sect_name,
-                                &config.surname,
-                                &config.forename,
-                                &config.primary_colour,
-                                &config.secondary_colour,
-                            ]) {
+                            for (index, value) in [
+                                (0, &config.sect_name),
+                                (3, &config.primary_colour),
+                                (4, &config.secondary_colour),
+                            ] {
+                                let input = &editor.fields[index];
                                 input.update(cx, |input, cx| {
                                     input.set_value(value.to_owned(), window, cx)
                                 });
                             }
-                            editor.founder_age.update(cx, |input, cx| {
-                                input.set_value(config.founder_age.to_string(), window, cx);
-                            });
-                            editor.founder_title.update(cx, |input, cx| {
-                                input.set_value(config.founder_title.clone(), window, cx);
-                            });
-                            for (input, attribute) in
-                                editor.attribute_inputs.iter().zip(Attribute::ALL)
-                            {
-                                let value = config
-                                    .founder_attributes
-                                    .get(&attribute)
-                                    .map_or_else(String::new, u16::to_string);
-                                input.update(cx, |input, cx| input.set_value(value, window, cx));
-                            }
+                            editor.sync_founder_fields(&config, window, cx);
                             editor.officer_editor = None;
                             editor.founder_tab = CharacterTab::Identity;
-                            editor.picking_officers = false;
+                            editor.court_view = CourtView::Roster;
+                            editor.officer_notice = None;
                             editor.relationship_editor.clear_selection();
                             if let Some(warlord) = config.warlord() {
                                 editor.playstyle_family = warlord.family;
@@ -1875,7 +1892,8 @@ impl Editor {
         if self.officer_editor.take().is_some() {
             self.restore_portrait_source(cx);
         }
-        self.picking_officers = false;
+        self.court_view = CourtView::Roster;
+        self.officer_notice = None;
         self.clear_search(window, cx);
         self.motion += 1;
         cx.notify();
@@ -1893,7 +1911,7 @@ impl Editor {
 
     fn in_character_catalog(&self) -> bool {
         self.page == Page::Relationships
-            || (self.page == Page::Officers && self.picking_officers)
+            || (self.page == Page::Officers && self.court_view != CourtView::Roster)
             || (self.in_character_editor() && self.character_tab() != CharacterTab::Identity)
     }
 
@@ -2044,6 +2062,13 @@ impl Editor {
                     ),
             )
             .child(self.class_picker(cx))
+            .child(
+                row_ui().child(
+                    Button::new("save-founder-to-library")
+                        .label("Save to officer library")
+                        .on_click(cx.listener(|s, _, _, cx| s.save_to_officer_library(None, cx))),
+                ),
+            )
     }
 
     fn class_picker(&self, cx: &mut Context<Self>) -> Div {
@@ -3658,7 +3683,7 @@ impl Editor {
             .clone()
             .validated()
             .err()
-            .map(|error| error.to_string())
+            .map(|error| format!("{error:#}"))
             .or_else(|| {
                 self.config
                     .trom_compat
@@ -3702,6 +3727,14 @@ impl Editor {
                     )
                 }
             });
+        let (message, tone) = self
+            .officer_notice
+            .as_ref()
+            .filter(|_| matches!(self.page, Page::Officers | Page::Founder))
+            .map_or(
+                (message, if self.exported.is_some() { JADE } else { MUTED }),
+                |(message, tone)| (message.clone(), *tone),
+            );
         let can_export = validation.is_none()
             && self.library.is_some()
             && self.error.is_none()
@@ -3722,7 +3755,7 @@ impl Editor {
                     .flex_1()
                     .min_w_0()
                     .text_size(ui_length(12.))
-                    .text_color(rgb(if self.exported.is_some() { JADE } else { MUTED }))
+                    .text_color(rgb(tone))
                     .child(message),
             )
             .child(
@@ -3752,7 +3785,9 @@ impl Editor {
                 .child(match self.page {
                     Page::Identity => "Edit founder →",
                     Page::Officers if self.officer_editor.is_some() => "Done editing officer",
-                    Page::Officers if self.picking_officers => "Back to starting officers",
+                    Page::Officers if self.court_view != CourtView::Roster => {
+                        "Back to starting officers"
+                    }
                     Page::Officers => "Set relationships →",
                     Page::Founder | Page::Relationships => "Choose settlement →",
                     Page::Settlement => "Review pack →",
@@ -3763,7 +3798,8 @@ impl Editor {
                     move |this, _, window, cx| match this.page {
                         Page::Identity => this.change_page(Page::Founder, window, cx),
                         Page::Officers
-                            if this.officer_editor.is_some() || this.picking_officers =>
+                            if this.officer_editor.is_some()
+                                || this.court_view != CourtView::Roster =>
                         {
                             this.return_to_officers(window, cx)
                         }
