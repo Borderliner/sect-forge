@@ -1,20 +1,25 @@
 use std::collections::{BTreeMap, HashMap};
 
 use anyhow::{Context, Result, ensure};
+use rpfm_lib::files::{Container, pack::Pack};
 
 use crate::{
-    caab::{Edit, integer},
+    caab::{Document, Edit, integer},
     config::Config,
-    game::EquipmentCatalog,
+    game::{EquipmentCatalog, add, raw},
     trom,
 };
 
+const CEO_DATA: &str = "campaigns/ceo_data.ccd";
+
 /// Scripted awards respect world limits, including copies held by historical factions.
-/// Reserve loose copies for the new court only when ordinary awards would hit that limit.
+/// Preplace single-copy items in 190 Expanded, where opening scripts can claim
+/// them before the new court is configured.
 pub(super) fn prepare(
     bytes: Vec<u8>,
     config: &Config,
     items: &EquipmentCatalog,
+    capacity: &mut BTreeMap<String, u32>,
 ) -> Result<Vec<u8>> {
     let mut requested = BTreeMap::new();
     for character in
@@ -57,8 +62,14 @@ pub(super) fn prepare(
     for (key, count) in requested {
         let (world_count, available) = existing.get(key).copied().unwrap_or_default();
         let missing = count.saturating_sub(available);
-        if missing != 0 && world_count + missing > items[key].world_limit.unwrap() {
+        let limit = items[key].world_limit.unwrap();
+        if missing != 0 && (world_count + missing > limit || (config.expanded_compat && limit == 1))
+        {
             reserve.push((key, missing));
+            if config.expanded_compat {
+                let extra = capacity.entry(key.to_owned()).or_default();
+                *extra = (*extra).max(missing);
+            }
         }
     }
     if reserve.is_empty() {
@@ -142,4 +153,50 @@ pub(super) fn prepare(
     }
     edit.replace_int(counter, next);
     trom::finish_campaign(Edit::new(&frontend), edit)
+}
+
+/// Leave the original supply available to the campaign after adding the custom court's copies.
+pub(super) fn preserve_world_capacity<'a>(
+    pack: &mut Pack,
+    sources: impl Iterator<Item = &'a Pack>,
+    capacity: BTreeMap<String, u32>,
+) -> Result<()> {
+    if capacity.is_empty() {
+        return Ok(());
+    }
+    let source = sources
+        .filter(|p| p.file(CEO_DATA, false).is_some())
+        .last()
+        .context("Missing campaign equipment data")?;
+    let bytes = raw(source, CEO_DATA)?;
+    let doc = Document::read_catalog(&bytes)?;
+    let world = doc.group(
+        "CEO_TEMPLATE_MANAGER_TABLE_POPULATE",
+        0,
+        "3k_main_ceo_template_manager_world_generic",
+    )?;
+    let mut edit = Edit::new(&doc);
+    let mut changed = 0;
+    for limits in doc.find(&world[1], "CEO_LIMITS_BLOCK") {
+        for row in &limits.groups {
+            let [key, limit, ..] = row.as_slice() else {
+                continue;
+            };
+            if let Some(extra) = doc.text(key).and_then(|key| capacity.get(key)) {
+                let value = doc.number(limit).context("Invalid world equipment limit")?;
+                edit.replace_int(
+                    limit,
+                    value
+                        .checked_add(*extra)
+                        .context("Equipment limit overflow")?,
+                );
+                changed += 1;
+            }
+        }
+    }
+    ensure!(
+        changed == capacity.len(),
+        "Could not match the starting equipment limits"
+    );
+    add(pack, CEO_DATA, &edit.finish_with_original_strings(&bytes)?)
 }

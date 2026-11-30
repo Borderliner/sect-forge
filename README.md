@@ -129,6 +129,8 @@ Install both [190 Expanded’s Extra Regions](https://steamcommunity.com/sharedf
 
 Place the generated `!!!sects_<name>_190_expanded.pack` above **Extra Regions** and **Factions & Characters** in your 190 Expanded load order. Start a new 190 CE campaign. The game creates the founder's opening army so it can take on more retinues and merge with other armies. Regenerate older packs and start a new campaign to apply this fix. 190 Expanded and TROM are distinct campaign bases.
 
+Exports that reserve starting equipment for your court also include 190 Expanded’s equipment data with the world limits adjusted by the number of extra copies, so historical factions can still receive their scripted items. Mods that also replace `campaigns/ceo_data.ccd` may override this data or be overridden by it.
+
 ## Build from source
 
 Sect Forge is a native Windows app built with Rust and GPUI. Its embedded `rpfm_lib` writer works directly with your local Three Kingdoms installation and the bundled scenario and database definitions.
@@ -161,7 +163,7 @@ Use `--game` to specify the installation and `--output` to choose an export fold
 | `tromCompat` | `true` to build against TROM 5.2. |
 | `founderAge` | Starting age in years, from 18 to 80. Defaults to 18 when omitted. |
 | `founderTitle` | Optional title shown on campaign selection and loading screens, up to 64 characters. Leaving it blank uses the faction name. |
-| `legendaryFounder` | Marks the founder’s character template as unique and boosts the class’s default primary attribute by 80. Defaults to `false`. |
+| `legendaryFounder` | Marks the founder’s character template as unique and boosts the class’s default primary attribute by 80. Custom base values take precedence. The game’s Legendary badge requires a current attribute of at least 100. Defaults to `false`. |
 | `founderAttributes` | Optional values from 5 to 200 keyed by `authority`, `expertise`, `resolve`, `instinct`, and `cunning`. Omitted attributes use the class defaults. |
 | `startingCareer` | Optional career key, such as `3k_main_ceo_career_historical_zhao_yun`. |
 | `officers` | Up to 12 officer objects with `surname`, `forename`, `subtype`, `female`, and optional `age` (18–80). Character options include `artSet`, `portraitPack`, `legendary`, `attributes`, `startingCareer`, `startingTraits`, `startingAncillaries`. |

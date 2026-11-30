@@ -613,12 +613,27 @@ impl<'a> Edit<'a> {
         )?))
     }
 
-    pub fn finish(self) -> Result<Vec<u8>> {
-        let records = match self.render(&self.doc.root)? {
+    fn records(&self) -> Result<Vec<u8>> {
+        Ok(match self.render(&self.doc.root)? {
             Some(root) => [&self.doc.data[..16], &root].concat(),
             None => self.doc.data.clone(),
-        };
-        join(records, &self.doc.prefix, &self.strings)
+        })
+    }
+
+    pub fn finish(self) -> Result<Vec<u8>> {
+        join(self.records()?, &self.doc.prefix, &self.strings)
+    }
+
+    pub(crate) fn finish_with_original_strings(self, bytes: &[u8]) -> Result<Vec<u8>> {
+        ensure!(
+            bytes.starts_with(&self.doc.data) && self.strings == self.doc.strings,
+            "Original CAAB string table cannot be reused for this edit"
+        );
+        let mut records = self.records()?;
+        let offset = u32::try_from(records.len())?;
+        records[12..16].copy_from_slice(&offset.to_le_bytes());
+        records.extend_from_slice(&bytes[self.doc.data.len()..]);
+        Ok(records)
     }
 }
 

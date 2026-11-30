@@ -195,14 +195,13 @@ impl Officer {
     #[cfg(any(feature = "desktop", test))]
     pub(crate) fn with_founder_defaults(mut self) -> Self {
         if self.art_set.is_empty() {
-            self.art_set = self.default_founder_art().into();
+            self.art_set = self.default_portrait().into();
         }
         self.age.get_or_insert(DEFAULT_OFFICER_AGE);
         self
     }
 
-    #[cfg(any(feature = "desktop", test))]
-    fn default_founder_art(&self) -> &'static str {
+    pub(crate) fn default_portrait(&self) -> &'static str {
         match (self.female, self.element()) {
             (true, "wood") => "3k_main_art_set_historical_zheng_jiang_general",
             (true, "fire") => "3k_main_art_set_historical_lady_sun_general",

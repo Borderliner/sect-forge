@@ -235,6 +235,12 @@ local function configure_starting_character(owner, character, traits, career, el
     run_starting_step("equip " .. key, equip_starting_ancillaries, owner, character, ancillaries)
 end
 
+local function update_starting_legendary(character)
+    if traits and traits.update_character_legendary_traits then
+        traits:update_character_legendary_traits(character)
+    end
+end
+
 local function create_starting_officer(owner, officer)
     local template = officer[1]
     local existing = cm:query_model():character_for_template(template)
@@ -542,6 +548,20 @@ cm:add_first_tick_callback_new(function()
                 script_error("Sect Forge could not find starting officer " .. officer[1])
             end
         end
+        -- The native check can run before the new court receives its starting gear.
+        cm:callback(function()
+            local owner = faction()
+            if not owner or owner:is_null_interface() or owner:is_dead() then return end
+            if owner:has_faction_leader() then
+                run_starting_step("check founder legendary status", update_starting_legendary, owner:faction_leader())
+            end
+            for _, officer in ipairs(starting_officers) do
+                local character = cm:query_model():character_for_template(officer[1])
+                if character and not character:is_null_interface() then
+                    run_starting_step("check legendary status for " .. officer[1], update_starting_legendary, character)
+                end
+            end
+        end, 0.1)
     end, 0.2)
 end)
 

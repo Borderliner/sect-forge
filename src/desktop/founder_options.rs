@@ -660,7 +660,7 @@ impl Editor {
             .child(self.toggle(
                 "legendary-officer",
                 "Legendary officer",
-                "Boosts the default primary attribute and marks this officer as unique.",
+                "Marks this officer as unique and boosts their default primary attribute. The game grants the Legendary badge at a current attribute of 100 or more.",
                 o.legendary,
                 move |s, _| {
                     let o = &mut s.config.officers[index];

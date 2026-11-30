@@ -1,6 +1,8 @@
 use super::*;
 
 const COMMITTED: &str = "3k_ytr_ceo_trait_personality_land_aspiring";
+const BOOK_OF_HEAVEN: &str = "3k_ytr_ancillary_accessory_book_of_heaven";
+const BLUE_BLADE: &str = "3k_main_ancillary_weapon_the_blue_blade";
 
 fn check_character_catalog(
     game: &Game,
@@ -315,6 +317,12 @@ fn export_against_installed_campaigns() -> Result<()> {
             config
                 .starting_ancillaries
                 .insert("weapon".into(), SPEAR.into());
+            config
+                .starting_ancillaries
+                .insert("accessory".into(), BOOK_OF_HEAVEN.into());
+            config.officers[0]
+                .starting_ancillaries
+                .insert("weapon".into(), BLUE_BLADE.into());
         }
         const RED_HARE: &str = "3k_main_ancillary_mount_red_hare";
         config.character.art_set = "3k_main_art_set_historical_zhao_yun_general".into();
@@ -397,6 +405,28 @@ fn export_against_installed_campaigns() -> Result<()> {
             )?;
             let (_, world) = trom::campaign_documents(&bytes)?;
             let owned = world.one(&world.root, "ALL_OWNED_CEOS")?;
+            if expanded_compat {
+                let faction = world.record("FACTION", 1, &key)?;
+                let faction_id = world.id(&faction.fields()[0])?;
+                let managers = world.one(&world.root, "FACTIONS_CONNECTED_CEO_MANAGEMENT")?;
+                let manager = managers
+                    .groups
+                    .iter()
+                    .find(|r| world.number(&r[0]) == Some(faction_id))
+                    .context("Custom faction inventory")?;
+                let inventory_id =
+                    world.id(&world.one(&manager[1], "CONNECTED_CEO_MANAGEMENT")?.fields()[0])?;
+                for item in [BOOK_OF_HEAVEN, BLUE_BLADE] {
+                    assert!(
+                        owned.groups.iter().any(|r| {
+                            world.text(&r[0]) == Some(item)
+                                && world.number(&r[1].fields()[1]) == Some(inventory_id)
+                                && world.number(&r[1].fields()[5]) == Some(0)
+                        }),
+                        "Reserve a loose copy of {item} before the overhaul's opening awards"
+                    );
+                }
+            }
             let mounts: std::collections::BTreeSet<_> = owned
                 .groups
                 .iter()
@@ -427,6 +457,25 @@ fn export_against_installed_campaigns() -> Result<()> {
         );
         if expanded_compat {
             assert!(rules.contains(SPEAR));
+            let ccd_bytes = raw(&pack, "campaigns/ceo_data.ccd")?;
+            let ccd = crate::caab::Document::read_catalog(&ccd_bytes)?;
+            let world = ccd.group(
+                "CEO_TEMPLATE_MANAGER_TABLE_POPULATE",
+                0,
+                "3k_main_ceo_template_manager_world_generic",
+            )?;
+            for item in [BOOK_OF_HEAVEN, BLUE_BLADE] {
+                assert!(
+                    ccd.find(&world[1], "CEO_LIMITS_BLOCK")
+                        .iter()
+                        .any(|limits| {
+                            limits.groups.iter().any(|r| {
+                                ccd.text(&r[0]) == Some(item) && ccd.number(&r[1]) == Some(2)
+                            })
+                        }),
+                    "Keep the original copy of {item} available to the overhaul"
+                );
+            }
             let [_, characters] = expanded::packs(&game::workshop_packs())?;
             let native = String::from_utf8(raw(&game::open_pack(&characters)?, PROGRESSION)?)?;
             let generated = String::from_utf8(raw(&pack, PROGRESSION)?)?;

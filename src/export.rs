@@ -167,6 +167,7 @@ pub fn build(game: &Game, config: Config, output: &Path, report: impl Fn(&str)) 
     let art = artwork.remove(&key).context("Missing founder artwork")?;
 
     let mut donor_config = config.clone();
+    let mut equipment_capacity = BTreeMap::new();
     if config.expanded_compat {
         donor_config.start_region = HEPU.into();
     }
@@ -209,9 +210,15 @@ pub fn build(game: &Game, config: Config, output: &Path, report: impl Fn(&str)) 
             &config.historical_officers,
         )
         .with_context(|| format!("Set starting social relationships in {}", mode.key()))?;
-        let generated = starting_inventory::prepare(generated, &config, &equipment)?;
+        let generated =
+            starting_inventory::prepare(generated, &config, &equipment, &mut equipment_capacity)?;
         add(&mut pack, &path, &generated)?;
     }
+    starting_inventory::preserve_world_capacity(
+        &mut pack,
+        std::iter::once(game.pack.as_ref()).chain(campaign_packs.into_iter().flatten()),
+        equipment_capacity,
+    )?;
 
     report("Writing faction, doctrines, and victory rules");
     let unlocks = unlocks::Sources::new(&game.pack, trom_pack);
@@ -317,15 +324,30 @@ fn character_artwork(
     sources
         .entry(config.portrait_pack.as_deref())
         .or_default()
-        .push((faction.clone(), &config.character, None, 0));
+        .push((
+            faction.clone(),
+            &config.character,
+            config.art_set.as_str(),
+            None,
+            0,
+        ));
     for (i, officer) in config.officers.iter().enumerate() {
-        if !officer.art_set.is_empty() {
+        // Some selected armour sets don't supply portrait layers for a generated face.
+        // Give those officers a class-matched art set with an explicit outfit fallback.
+        let art_set =
+            if officer.art_set.is_empty() && officer.starting_ancillaries.contains_key("armour") {
+                officer.default_portrait()
+            } else {
+                &officer.art_set
+            };
+        if !art_set.is_empty() {
             sources
                 .entry(officer.portrait_pack.as_deref())
                 .or_default()
                 .push((
                     Officer::key(&faction, i),
                     &officer.character,
+                    art_set,
                     Some(officer),
                     i + 1,
                 ));
@@ -350,15 +372,12 @@ fn character_artwork(
             })
             .transpose()?;
         let catalog = portraits::campaign_catalog(&game.pack, campaign, source.as_ref())?;
-        for (key, character, officer, ordinal) in people {
+        for (key, character, art_set, officer, ordinal) in people {
             let portrait = catalog
                 .iter()
-                .find(|p| p.matches_key(&character.art_set))
+                .find(|p| p.matches_key(art_set))
                 .with_context(|| {
-                    format!(
-                        "{}: portrait {} is missing from the chosen source",
-                        key, character.art_set
-                    )
+                    format!("{key}: portrait {art_set} is missing from the chosen source")
                 })?;
             ensure!(
                 portrait.can_export,

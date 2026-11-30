@@ -46,6 +46,13 @@ impl Editor {
             Err(why) => return panel.child(body("Starting attributes")).child(caption(why)),
         };
         let details = self.attribute_breakdown;
+        let unique_build = self
+            .officer_editor
+            .as_ref()
+            .map_or(self.config.legendary_founder, |e| {
+                self.config.officers[e.index].legendary
+            });
+        let below_legendary = unique_build && preview.total.iter().all(|&value| value < 100.);
         let heading = if preview.rolled_traits {
             "Known starting attributes"
         } else {
@@ -80,9 +87,13 @@ impl Editor {
                     row_ui()
                         .gap_2()
                         .items_center()
+                        .flex_wrap()
                         .child(self.heading(heading, 18.))
                         .when(preview.rolled_traits, |r| {
                             r.child(caption("Campaign rolls the officer’s traits"))
+                        })
+                        .when(below_legendary, |r| {
+                            r.child(caption("Preview below Legendary threshold (100)"))
                         }),
                 )
                 .child(
