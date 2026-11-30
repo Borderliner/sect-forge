@@ -76,6 +76,7 @@ const APP_ICON_SIZE: f32 = 32.;
 #[derive(Clone, Default)]
 struct Artwork {
     packs: Arc<RwLock<HashMap<usize, Arc<Pack>>>>,
+    portraits: Arc<RwLock<HashMap<usize, Arc<portrait_picker::ComposedAssets>>>>,
     next: Arc<AtomicUsize>,
 }
 
@@ -88,6 +89,16 @@ impl Artwork {
 
     fn discard(&self, id: usize) {
         self.packs.write().unwrap().remove(&id);
+        self.portraits.write().unwrap().remove(&id);
+    }
+
+    fn register_portraits(&self, portraits: portrait_picker::ComposedAssets) -> usize {
+        let id = self.next.fetch_add(1, Ordering::Relaxed);
+        self.portraits
+            .write()
+            .unwrap()
+            .insert(id, Arc::new(portraits));
+        id
     }
 }
 
@@ -99,14 +110,18 @@ impl AssetSource for Artwork {
         else {
             return Ok(None);
         };
-        let Some(pack) = id
-            .parse::<usize>()
-            .ok()
-            .and_then(|id| self.packs.read().unwrap().get(&id).cloned())
-        else {
+        let Ok(id) = id.parse::<usize>() else {
             return Ok(None);
         };
-        Ok(Some(Cow::Owned(game::raw(&pack, path)?)))
+        let pack = self.packs.read().unwrap().get(&id).cloned();
+        if let Some(pack) = pack {
+            return Ok(Some(Cow::Owned(game::raw(&pack, path)?)));
+        }
+        let portraits = self.portraits.read().unwrap().get(&id).cloned();
+        match portraits {
+            Some(portraits) => Ok(portraits.load(path)?.map(Cow::Owned)),
+            None => Ok(None),
+        }
     }
 
     fn list(&self, _: &str) -> Result<Vec<SharedString>> {
@@ -621,9 +636,7 @@ impl Editor {
 
     fn clear_galleries(&mut self) {
         for gallery in self.galleries.drain().filter_map(|(_, g)| g.ok()) {
-            if let Some(id) = gallery.workshop_id {
-                self.artwork.discard(id);
-            }
+            gallery.discard(&self.artwork);
         }
         self.source_error = None;
         self.pending_galleries.clear();
@@ -683,8 +696,8 @@ impl Editor {
             if needed.contains(path) {
                 return true;
             }
-            if let Some(id) = gallery.as_ref().ok().and_then(|g| g.workshop_id) {
-                self.artwork.discard(id);
+            if let Ok(gallery) = gallery {
+                gallery.discard(&self.artwork);
             }
             false
         });
@@ -710,7 +723,7 @@ impl Editor {
                     providers.push((id, pack));
                     id
                 });
-                Ok::<_, anyhow::Error>(Gallery::new(rows, &providers, workshop_id))
+                Ok::<_, anyhow::Error>(Gallery::new(rows, &providers, workshop_id, &artwork))
             });
             cx.spawn(async move |entity, cx| {
                 let result = work.await.map_err(|e| format!("{e:#}"));
@@ -730,8 +743,8 @@ impl Editor {
                                 return;
                             }
                         }
-                        if let Some(id) = result.ok().and_then(|g| g.workshop_id) {
-                            editor.artwork.discard(id);
+                        if let Ok(gallery) = result {
+                            gallery.discard(&editor.artwork);
                         }
                     })
                     .ok();
@@ -1268,8 +1281,15 @@ impl Editor {
     }
 
     fn selected_art(&self) -> Option<String> {
-        let (portrait, gallery) = self.assigned_portrait(&self.config.character)?;
-        gallery.previews.get(&portrait.key).map(|p| p.uri.clone())
+        let founder = &self.config.character;
+        let (portrait, gallery) = self.assigned_portrait(founder)?;
+        gallery.image(
+            portrait,
+            founder
+                .starting_ancillaries
+                .get("armour")
+                .map(String::as_str),
+        )
     }
 
     fn founder_gender(&self) -> Option<Gender> {
@@ -2171,6 +2191,11 @@ impl Editor {
         );
         let page = self.catalog_page(Catalog::Portraits, matches.len());
         let visible = &matches[page.range()];
+        let armour = self
+            .character()
+            .starting_ancillaries
+            .get("armour")
+            .map(String::as_str);
         let preview = self
             .hovered_portrait
             .and_then(|index| visible.get(index).map(|v| v.0))
@@ -2213,7 +2238,7 @@ impl Editor {
                             .items_center()
                             .justify_center()
                             .child(picture(
-                                gallery.previews.get(&item.key).map(|p| p.uri.clone()),
+                                gallery.image(item, armour),
                                 "◇",
                                 ObjectFit::Contain,
                             )),
@@ -2383,7 +2408,7 @@ impl Editor {
                                 .when(matches.is_empty(), |element| {
                                     let message = if gallery.rows.is_empty() { "This pack contains no character portraits." }
                                     else if !self.show_incomplete && query.is_empty() && self.portrait_filter == "All" {
-                                        "No playable portraits here. Turn on Show incomplete artwork to inspect this source."
+                                        "No complete playable portraits here. Turn on Show incomplete artwork to see cards and layers."
                                     } else { "No portraits match this search." };
                                     element.child(notice(message, MUTED))
                                 }),
@@ -2411,6 +2436,11 @@ impl Editor {
                 .p_3()
                 .child(body("Hover over a portrait to preview it."));
         };
+        let armour = self
+            .character()
+            .starting_ancillaries
+            .get("armour")
+            .map(String::as_str);
         let status = if selected {
             "Selected"
         } else if item.can_export && gallery.previews.contains_key(&item.key) {
@@ -2428,7 +2458,7 @@ impl Editor {
                     .overflow_hidden()
                     .bg(rgb(INK))
                     .child(div().absolute().inset_0().size_full().flex().child(picture(
-                        gallery.previews.get(&item.key).map(|p| p.uri.clone()),
+                        gallery.image(item, armour),
                         "◇",
                         ObjectFit::Contain,
                     ))),
@@ -2442,6 +2472,10 @@ impl Editor {
                     .child(
                         caption(format!("{} · {status}", item.gender))
                             .text_color(rgb(if selected { GOLD } else { MUTED })),
+                    )
+                    .when(
+                        gallery.detail(item) != status && gallery.detail(item) != item.gender,
+                        |details| details.child(caption(gallery.detail(item))),
                     )
                     .when(self.variant_group.is_some(), |details| {
                         details

@@ -53,7 +53,7 @@ Sect Forge remembers the last folder where you opened or saved a project, separa
 
 In **Portrait**, choose **Workshop** to browse an art pack alongside the selected campaign. Enable **TROM compatibility** or **190 Expanded compatibility** under **Review & export → Pack settings** to match Workshop artwork to that campaign’s characters. The same picker works for the founder and starting officers.
 
-Hover over a tile for a larger preview, then click to equip it. The picker prefers full portraits and falls back to cards or headshots. Identical previews share a tile. Open **Variants** to choose a specific character record or source folder. **Show incomplete artwork** also lists unmatched cards, portraits and empty layers with the reason they are unavailable.
+Hover over a tile for a larger preview, then click to select it. The picker shows complete illustrations and assembles layered faces with their campaign outfits. Selected armour appears when it has a matching layer. Identical previews share a tile. Open **Variants** to choose a specific character record or source folder. **Show incomplete artwork** reveals cards, headshots and unmatched layers with details about what is missing.
 
 Workshop packs can be found by filename or ID, or opened directly from disk. Complete image-only portraits can use their original artwork and unit card with a vanilla female 3D model. Exports that use Workshop artwork list the source pack as a dependency.
 

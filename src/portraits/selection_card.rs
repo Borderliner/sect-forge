@@ -93,7 +93,7 @@ pub(super) fn write(
     Ok(true)
 }
 
-fn layer_face(face: &[u8], outfit: &[u8]) -> Result<Option<Vec<u8>>> {
+pub(crate) fn layer_face(face: &[u8], outfit: &[u8]) -> Result<Option<Vec<u8>>> {
     let mut face = image::load_from_memory_with_format(face, ImageFormat::Png)?.into_rgba8();
     let outfit = image::load_from_memory_with_format(outfit, ImageFormat::Png)?.into_rgba8();
     if face.dimensions() != outfit.dimensions() {

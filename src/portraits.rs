@@ -17,6 +17,8 @@ use crate::{
 const ART_SETS: &str = "campaign_character_art_sets";
 const ARTS: &str = "campaign_character_arts";
 mod selection_card;
+#[cfg(feature = "desktop")]
+pub(crate) use selection_card::layer_face;
 const FEMALE_MODEL: &str = "3k_main_art_set_generic_female_03_general_earth";
 // Exact artwork keys whose female general records are present in the MTU/TROM
 // roster. AW's image-only aliases omit the gender marker used by other cards.
@@ -117,6 +119,13 @@ impl Portrait {
     pub(crate) fn map_face(&self) -> Option<(&str, &str)> {
         let art = self.art.as_ref()?;
         Some((field(art, "portrait").trim_matches('/'), field(art, "card")))
+    }
+
+    pub(crate) fn preview_outfit(&self) -> Option<(&str, &str)> {
+        let art = self.art.as_ref()?;
+        let outfit = field(art, "fallback_composite_display");
+        (self.face_art != FaceArt::Standalone && !matches!(outfit, "" | "EMPTY"))
+            .then(|| (field(art, "portrait").trim_matches('/'), outfit))
     }
 }
 
