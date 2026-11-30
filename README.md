@@ -54,7 +54,7 @@ Sect Forge remembers the last folder where you opened or saved a project, separa
 
 In **Portrait**, choose **Workshop** to browse an art pack alongside the selected campaign. Enable **TROM compatibility** or **190 Expanded compatibility** under **Review & export → Pack settings** to match Workshop artwork to that campaign’s characters. The same picker works for the founder and starting officers.
 
-Hover over a tile for a larger preview, then click to select it. The picker shows complete illustrations and assembles layered faces with their campaign outfits. Selected armour appears when it has a matching layer. Identical previews share a tile. Open **Variants** to choose a specific character record or source folder. **Show incomplete artwork** reveals cards, headshots and unmatched layers with details about what is missing.
+Hover over a tile for a larger preview, then click to select it. The picker shows complete illustrations and assembles layered faces with their campaign outfits. The larger preview uses your selected armour when its artwork has a matching layer. Duplicate illustrations share a tile, and you can search by their alternate names. When a complete Workshop illustration lacks a character record and its model cannot be identified, click the tile and choose the in-game male or female model.
 
 Workshop packs can be found by filename or ID, or opened directly from disk. Complete image-only portraits can use their original artwork and unit card with a vanilla female 3D model. Exports that use Workshop artwork list the source pack as a dependency.
 
@@ -170,6 +170,7 @@ Use `--game` to specify the installation and `--output` to choose an export fold
 | `historicalOfficers` | Historical character template keys selected in **Recruit historical**. These share the 12 starting places with custom officers. |
 | `relationships` | An array of links. For example, `{"first":"founder","tie":"oathsworn","second":{"officer":0}}` makes the founder and the first officer Oathsworn. Use `{"historical":"<character template key>"}` for a campaign character. Valid ties are `spouse`, `parent`, `friend`, `oathsworn`, `rival`, and `nemesis`. |
 | `artSet`, `portraitPack` | Portrait key and optional source pack path. |
+| `portraitModel` | Optional `male` or `female` model for a Workshop illustration without a campaign character record. |
 | `subtype`, `startRegion` | Class and supported starting region keys, such as `3k_general_metal` and `3k_main_yizhou_island_capital`. |
 | `startingTraits` | Array of trait keys, such as `3k_main_ceo_trait_personality_brave`. |
 | `startingAncillaries` | Map of slot to item key. Save a project from the editor to get the keys for your selected equipment. |

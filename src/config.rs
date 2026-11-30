@@ -100,6 +100,8 @@ pub struct CharacterBuild {
     pub art_set: String,
     #[serde(default)]
     pub portrait_pack: Option<PathBuf>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub portrait_model: Option<PortraitModel>,
     #[serde(default = "default_subtype")]
     pub subtype: String,
     #[serde(default)]
@@ -115,10 +117,35 @@ impl Default for CharacterBuild {
         Self {
             art_set: String::new(),
             portrait_pack: None,
+            portrait_model: None,
             subtype: default_subtype(),
             starting_traits: Vec::new(),
             starting_career: None,
             starting_ancillaries: BTreeMap::new(),
+        }
+    }
+}
+
+#[derive(Clone, Copy, Debug, PartialEq, Eq, Deserialize, Serialize)]
+#[serde(rename_all = "lowercase")]
+pub enum PortraitModel {
+    Male,
+    Female,
+}
+
+impl PortraitModel {
+    pub fn from_label(label: &str) -> Option<Self> {
+        match label {
+            "Male" => Some(Self::Male),
+            "Female" => Some(Self::Female),
+            _ => None,
+        }
+    }
+
+    pub fn label(self) -> &'static str {
+        match self {
+            Self::Male => "Male",
+            Self::Female => "Female",
         }
     }
 }

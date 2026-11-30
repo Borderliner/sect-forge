@@ -1,7 +1,7 @@
 use std::{
     collections::{BTreeMap, BTreeSet},
     io::Cursor,
-    sync::LazyLock,
+    sync::{Arc, LazyLock},
 };
 
 use anyhow::{Context, Result};
@@ -10,15 +10,15 @@ use rpfm_lib::files::pack::Pack;
 use sha2::{Digest, Sha256};
 
 use crate::{
-    config::LEGACY_EQUIPMENT,
+    config::{BASE_ART, LEGACY_EQUIPMENT, PortraitModel},
     game::{self, Row, add, add_rows, field, raw, set},
 };
 
 const ART_SETS: &str = "campaign_character_art_sets";
 const ARTS: &str = "campaign_character_arts";
+pub(crate) mod artwork;
 mod selection_card;
-#[cfg(feature = "desktop")]
-pub(crate) use selection_card::layer_face;
+mod standalone;
 const FEMALE_MODEL: &str = "3k_main_art_set_generic_female_03_general_earth";
 // Exact artwork keys whose female general records are present in the MTU/TROM
 // roster. AW's image-only aliases omit the gender marker used by other cards.
@@ -69,7 +69,21 @@ type Images = BTreeMap<Identity, Vec<(usize, String)>>;
 enum FaceArt {
     Registered,
     Layered,
-    Standalone,
+}
+
+#[derive(Debug)]
+struct Models {
+    male: Option<(Row, Row)>,
+    female: Option<(Row, Row)>,
+}
+
+impl Models {
+    fn get(&self, model: PortraitModel) -> Option<&(Row, Row)> {
+        match model {
+            PortraitModel::Male => self.male.as_ref(),
+            PortraitModel::Female => self.female.as_ref(),
+        }
+    }
 }
 
 static COMPOSITE: LazyLock<Regex> = LazyLock::new(|| {
@@ -93,12 +107,28 @@ pub struct Portrait {
     art_set: Option<Row>,
     art: Option<Row>,
     face_art: FaceArt,
+    standalone: Option<(String, Arc<Models>)>,
 }
 
 impl Portrait {
     /// A Workshop face previously identified only by its asset path may now have a campaign record.
     pub fn matches_key(&self, key: &str) -> bool {
         self.key == key || self.asset_alias.as_deref() == Some(key)
+    }
+
+    pub fn needs_model(&self) -> bool {
+        self.standalone.is_some() && self.gender == "Unknown"
+    }
+
+    pub(crate) fn supports_model(&self, model: PortraitModel) -> bool {
+        self.standalone
+            .as_ref()
+            .is_some_and(|(_, models)| models.get(model).is_some())
+    }
+
+    #[cfg(feature = "desktop")]
+    pub(crate) fn standalone_path(&self) -> Option<&str> {
+        self.standalone.as_ref().map(|(path, _)| path.as_str())
     }
 }
 
@@ -124,7 +154,7 @@ impl Portrait {
     pub(crate) fn preview_outfit(&self) -> Option<(&str, &str)> {
         let art = self.art.as_ref()?;
         let outfit = field(art, "fallback_composite_display");
-        (self.face_art != FaceArt::Standalone && !matches!(outfit, "" | "EMPTY"))
+        (!matches!(outfit, "" | "EMPTY"))
             .then(|| (field(art, "portrait").trim_matches('/'), outfit))
     }
 }
@@ -402,9 +432,19 @@ pub fn campaign_catalog(
                 art_set: Some(art_set.clone()),
                 art: Some(art),
                 face_art: FaceArt::Registered,
+                standalone: None,
             },
         );
     }
+    let template = |key| {
+        portraits
+            .get(key)
+            .and_then(|row| Some((row.art_set.clone()?, row.art.clone()?)))
+    };
+    let models = Arc::new(Models {
+        male: template(BASE_ART),
+        female: template(FEMALE_MODEL),
+    });
     for ((folder, card), paths) in &images {
         if claimed.contains(&(folder.clone(), card.clone())) {
             continue;
@@ -432,7 +472,7 @@ pub fn campaign_catalog(
             .iter()
             .map(|(_, path)| path.clone())
             .collect::<Vec<_>>();
-        let donor = (gender == "Female")
+        let donor = (gender != "Unknown")
             .then(|| {
                 portraits.values().find(|portrait| {
                     portrait.face_art == FaceArt::Registered
@@ -476,41 +516,25 @@ pub fn campaign_catalog(
                 .iter()
                 .any(|path| path.contains("/stills/") && path.contains("/faces/"))
         });
-        let mut face_art = if donor.is_some() {
+        let face_art = if donor.is_some() {
             FaceArt::Layered
         } else {
             FaceArt::Registered
         };
-        let (mut art_set, mut art) = donor.map_or((None, None), |portrait| {
+        let (art_set, art) = donor.map_or((None, None), |portrait| {
             (portrait.art_set.clone(), portrait.art.clone())
         });
-        let root = format!("ui/characters/{folder}/");
-        if gender == "Female"
-            && !["child", "baby", "armour", "armours", "armor", "armors"]
-                .iter()
-                .any(|token| tokens.contains(token))
-            && let Some(model) = portraits.get(FEMALE_MODEL)
-        {
-            let standalone_face = has_complete_face_art(&root, &paths);
-            let still = art.is_none()
-                && paths.iter().any(|path| {
-                    let path = path.to_ascii_lowercase();
-                    path.contains("/stills/halfbody_large/") && !path.contains("/faces/")
-                });
-            if standalone_face || still {
-                // Keep the source artwork and supply the missing campaign model.
-                art_set = model.art_set.clone();
-                art = model.art.clone();
-                if let Some(art) = &mut art {
-                    set(art, "portrait", format!("{folder}/"));
-                    set(art, "card", name);
-                    set(art, "fallback_composite_display", "EMPTY");
-                }
-                if standalone_face {
-                    face_art = FaceArt::Standalone;
-                }
-            }
-        }
+        let standalone = (!["child", "baby", "armour", "armours", "armor", "armors"]
+            .iter()
+            .any(|token| tokens.contains(token)))
+        .then(|| source.and_then(|pack| artwork::best_standalone(pack, &paths)))
+        .flatten()
+        .map(|path| (path, models.clone()));
+        let can_export = if standalone.is_some() {
+            PortraitModel::from_label(gender).is_some_and(|gender| models.get(gender).is_some())
+        } else {
+            art.is_some()
+        };
         portraits.insert(
             key.clone(),
             Portrait {
@@ -519,13 +543,14 @@ pub fn campaign_catalog(
                 gender,
                 search,
                 from_mod: true,
-                can_export: art.is_some(),
+                can_export,
                 asset_alias: None,
                 game_paths: Vec::new(),
                 mod_paths: paths,
                 art_set,
                 art,
                 face_art,
+                standalone,
             },
         );
     }
@@ -545,24 +570,6 @@ fn face_number(card: &str) -> Option<(&str, u32)> {
 fn relative_art_path<'a>(path: &'a str, root: &str) -> Option<&'a str> {
     let (folder, relative) = path.split_at_checked(root.len())?;
     folder.eq_ignore_ascii_case(root).then_some(relative)
-}
-
-fn has_complete_face_art(root: &str, paths: &[String]) -> bool {
-    // Artwork packs can store full character images in face slots. Require
-    // both campaign panels and the corresponding full-size portrait and card.
-    let relative: Vec<_> = paths
-        .iter()
-        .filter_map(|path| relative_art_path(path, root).map(str::to_ascii_lowercase))
-        .collect();
-    ["halfbody_large", "unitcards"].into_iter().all(|size| {
-        let prefix = format!("stills/{size}/faces/");
-        relative.iter().any(|path| path.starts_with(&prefix))
-    }) && ["large_panel", "small_panel"].into_iter().all(|panel| {
-        let suffix = format!("/{panel}/norm/noanim.png");
-        relative
-            .iter()
-            .any(|path| path.starts_with("composites/faces/") && path.ends_with(&suffix))
-    })
 }
 
 pub fn export(
@@ -585,6 +592,7 @@ pub fn export(
         portrait,
         element,
         armour,
+        None,
     )
 }
 
@@ -598,7 +606,40 @@ pub(crate) fn export_campaign(
     portrait: &Portrait,
     element: &str,
     armour: Option<&str>,
+    model: Option<PortraitModel>,
 ) -> Result<FounderArt> {
+    if let Some((path, models)) = &portrait.standalone {
+        let model = PortraitModel::from_label(portrait.gender)
+            .or(model)
+            .context("Choose a campaign model for this Workshop portrait")?;
+        let (mut art_set, mut art) = models
+            .get(model)
+            .cloned()
+            .context("Missing campaign model")?;
+        let source = source.context("Missing Workshop portrait pack")?;
+        let key_art = format!("{key}_portrait");
+        let root = format!("ui/characters/{key_art}/");
+        let is_male = model == PortraitModel::Male;
+        blank_armour_layers(game, output, &root, element, is_male, armour)?;
+        standalone::write(output, source, &portrait.mod_paths, path, &root, &key_art)?;
+        set(&mut art_set, "is_custom", true);
+        for column in ["agent_subtype", "subculture", "faction"] {
+            set(&mut art_set, column, "");
+        }
+        set(&mut art_set, "culture", "3k_main_chinese");
+        if !is_male && let Some(uniform) = female_uniform(field(&art, "uniform"), element) {
+            set(&mut art, "uniform", uniform);
+        }
+        set(&mut art, "portrait", format!("{key_art}/"));
+        set(&mut art, "card", key_art.as_str());
+        set(&mut art, "fallback_composite_display", "EMPTY");
+        write_art(output, key, &key_art, art_id, art_set, art)?;
+        return Ok(FounderArt {
+            key: key_art,
+            is_male,
+        });
+    }
+
     let mut art_set = portrait
         .art_set
         .clone()
@@ -607,17 +648,8 @@ pub(crate) fn export_campaign(
         .as_bool()
         .context("Missing portrait gender")?;
     let mut art = portrait.art.clone().context("Missing portrait artwork")?;
-    let uniform = field(&art, "uniform");
-    let replacement_uniform = (!is_male && (uniform.is_empty() || uniform.contains("_hero_skin_")))
-        .then(|| match element {
-            // The generic Wood and Fire armour families have no female body meshes.
-            "wood" => Some("3k_main_zheng_jiang"),
-            "fire" => Some("3k_main_lady_sun"),
-            _ if !uniform.starts_with("3k_main_hero_skin_female_") => {
-                Some("3k_main_hero_skin_female_03")
-            }
-            _ => None,
-        })
+    let replacement_uniform = (!is_male)
+        .then(|| female_uniform(field(&art, "uniform"), element))
         .flatten();
     if let Some(uniform) = replacement_uniform {
         set(&mut art, "uniform", uniform);
@@ -638,13 +670,12 @@ pub(crate) fn export_campaign(
     let root = format!("ui/characters/{art_key}/");
     if let Some(source) = source {
         // Some packs put complete portraits in the face layer and blank out the armour.
-        let full_portrait = portrait.face_art == FaceArt::Standalone
-            || (!is_male
-                && portrait
-                    .mod_paths
-                    .iter()
-                    .any(|path| path.contains("/stills/") && path.contains("/faces/"))
-                && has_transparent_armour(source, &donor, &art));
+        let full_portrait = !is_male
+            && portrait
+                .mod_paths
+                .iter()
+                .any(|path| path.contains("/stills/") && path.contains("/faces/"))
+            && has_transparent_armour(source, &donor, &art);
         if portrait.face_art == FaceArt::Layered || full_portrait {
             if full_portrait {
                 blank_armour_layers(game, output, &root, element, is_male, armour)?;
@@ -754,6 +785,21 @@ pub(crate) fn export_campaign(
         key: art_key,
         is_male,
     })
+}
+
+fn female_uniform(uniform: &str, element: &str) -> Option<&'static str> {
+    if !uniform.is_empty() && !uniform.contains("_hero_skin_") {
+        return None;
+    }
+    // The generic Wood and Fire armour families have no female body meshes.
+    match element {
+        "wood" => Some("3k_main_zheng_jiang"),
+        "fire" => Some("3k_main_lady_sun"),
+        _ if !uniform.starts_with("3k_main_hero_skin_female_") => {
+            Some("3k_main_hero_skin_female_03")
+        }
+        _ => None,
+    }
 }
 
 fn has_transparent_armour(source: &Pack, donor: &str, art: &Row) -> bool {
@@ -1038,7 +1084,7 @@ mod tests {
             b"vanilla armour artwork",
         )?;
         let mut composite = Vec::new();
-        let mut encoder = png::Encoder::new(&mut composite, 1, 1);
+        let mut encoder = png::Encoder::new(&mut composite, 80, 120);
         encoder.set_color(png::ColorType::Rgba);
         encoder.add_text_chunk(
             "Comment".into(),
@@ -1046,7 +1092,7 @@ mod tests {
         )?;
         encoder
             .write_header()?
-            .write_image_data(&[80, 40, 15, 255])?;
+            .write_image_data(&[80, 40, 15, 255].repeat(80 * 120))?;
         let mut source = game::new_pack("addon.pack");
         let card = include_bytes!("data/blank.png");
         for size in ["halfbody_large", "unitcards"] {
@@ -1100,13 +1146,11 @@ mod tests {
         assert_eq!(field(&rows[0], "fallback_composite_display"), "EMPTY");
         let root = "ui/characters/founder_portrait";
         for folder in ["", "large/", "faces/", "faces/large/"] {
-            assert_eq!(
-                raw(
-                    &output,
-                    &format!("{root}/stills/unitcards/{folder}founder_portrait.png")
-                )?,
-                card
-            );
+            let image = raw(
+                &output,
+                &format!("{root}/stills/unitcards/{folder}founder_portrait.png"),
+            )?;
+            assert!(artwork::has_outfit(&artwork::decode(&image).unwrap()));
         }
         assert_eq!(
             raw(&output, &format!("{root}/{armour}"))?,
@@ -1121,6 +1165,29 @@ mod tests {
             reader.info().uncompressed_latin1_text[0].text,
             "[type:happy;x:12;y:34;z-order:0;pivot_x:0.5000;pivot_y:0.5000;]"
         );
+        add(
+            &mut source,
+            "ui/characters/Wen_Pin/composites/large_panel/norm/norm.png",
+            &composite,
+        )?;
+        let rows = catalog(&game, Some(&source))?;
+        let unregistered = rows.iter().find(|row| row.label == "Wen Pin").unwrap();
+        assert!(unregistered.needs_model());
+        assert!(!unregistered.can_export);
+        let chosen = export_campaign(
+            &game,
+            &[],
+            Some(&source),
+            &mut output,
+            "officer",
+            1_900_001_401,
+            unregistered,
+            "fire",
+            None,
+            Some(PortraitModel::Female),
+        )?;
+        assert!(!chosen.is_male);
+        assert_eq!(chosen.key, "officer_portrait");
         Ok(())
     }
 

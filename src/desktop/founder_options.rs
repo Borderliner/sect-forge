@@ -650,6 +650,7 @@ impl Editor {
                                     o.female = female;
                                     o.art_set.clear();
                                     o.portrait_pack = None;
+                                    o.portrait_model = None;
                                     s.restore_portrait_source(cx);
                                     s.edited(cx);
                                 }

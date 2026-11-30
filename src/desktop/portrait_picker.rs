@@ -1,12 +1,16 @@
-use std::{collections::HashMap, sync::Arc};
+use std::{collections::HashMap, io::Cursor, sync::Arc};
 
 use anyhow::Result;
-use image::ImageFormat;
+use image::{ImageFormat, RgbaImage, imageops};
 use rpfm_lib::files::{Container, pack::Pack};
 use sha2::{Digest, Sha256};
 
 use super::{Artwork, Portrait, asset, game};
-use crate::{portraits, unlocks::Sources};
+use crate::{portraits::artwork as raster, unlocks::Sources};
+use raster::quality;
+
+#[cfg(test)]
+mod audit;
 
 pub(super) struct Gallery {
     pub rows: Vec<Portrait>,
@@ -16,7 +20,7 @@ pub(super) struct Gallery {
     composed_id: Option<usize>,
 }
 
-#[derive(Clone, Copy, PartialEq, Eq)]
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
 enum PreviewKind {
     Portrait,
     FaceLayer,
@@ -26,12 +30,63 @@ enum PreviewKind {
 
 #[derive(Clone)]
 pub(super) struct Preview {
-    uri: String,
+    source: Layer,
     kind: PreviewKind,
     digest: [u8; 32],
     size: (u32, u32),
-    substantial: bool,
+    sample: Arc<RgbaImage>,
     layers: Option<PortraitLayers>,
+}
+
+struct Visual {
+    pixels: Vec<u8>,
+    edges: u64,
+}
+
+impl Visual {
+    fn new(sample: &RgbaImage) -> Option<Self> {
+        let cropped = raster::crop(sample)?;
+        let thumbnail = image::DynamicImage::ImageRgba8(cropped).thumbnail_exact(24, 32);
+        let mut pixels = thumbnail.into_rgba8();
+        for pixel in pixels.pixels_mut() {
+            for channel in 0..3 {
+                pixel[channel] = (u16::from(pixel[channel]) * u16::from(pixel[3]) / 255) as u8;
+            }
+        }
+        let luma = |x, y| {
+            let p = pixels.get_pixel(x, y);
+            u16::from(p[0]) + 2 * u16::from(p[1]) + u16::from(p[2])
+        };
+        let mut edges = 0u64;
+        for row in 0..8 {
+            for column in 0..8 {
+                edges = (edges << 1)
+                    | u64::from(
+                        luma(column * 2 + 3, row * 4 + 2) > luma(column * 2 + 5, row * 4 + 2),
+                    );
+            }
+        }
+        Some(Self {
+            pixels: pixels.into_raw(),
+            edges,
+        })
+    }
+
+    fn resembles(&self, other: &Self) -> bool {
+        if (self.edges ^ other.edges).count_ones() > 5 {
+            return false;
+        }
+        // Compare the face separately. Generic portraits often share the whole outfit.
+        let half = self.pixels.len() / 2;
+        self.pixels
+            .chunks_exact(half)
+            .zip(other.pixels.chunks_exact(half))
+            .enumerate()
+            .all(|(index, (a, b))| {
+                let differences = a.iter().zip(b).map(|(&a, &b)| u32::from(a.abs_diff(b)));
+                differences.sum::<u32>() * 4 <= half as u32 * if index == 0 { 2 } else { 4 }
+            })
+    }
 }
 
 #[derive(Clone)]
@@ -79,7 +134,6 @@ impl OutfitSlot {
 
 #[derive(Clone)]
 struct PortraitLayers {
-    face: Layer,
     outfit: Layer,
     outfit_slot: OutfitSlot,
     gender: &'static str,
@@ -87,7 +141,7 @@ struct PortraitLayers {
 
 pub(super) struct ComposedAssets {
     packs: Vec<(usize, Arc<Pack>)>,
-    portraits: HashMap<String, PortraitLayers>,
+    portraits: HashMap<String, (Layer, Option<PortraitLayers>)>,
 }
 
 impl ComposedAssets {
@@ -95,7 +149,7 @@ impl ComposedAssets {
         let Some((key, armour)) = path.split_once('/') else {
             return Ok(None);
         };
-        let Some(layers) = self.portraits.get(key) else {
+        let Some((source, layers)) = self.portraits.get(key) else {
             return Ok(None);
         };
         let bytes = |layer: &Layer| {
@@ -106,118 +160,71 @@ impl ComposedAssets {
                 .expect("A portrait layer belongs to one of the gallery's packs");
             game::raw(pack, &layer.path)
         };
-        let face = bytes(&layers.face)?;
-        if let Some(armour) = armour.strip_suffix(".png").filter(|a| {
-            *a != "default"
-                && a.bytes()
-                    .all(|b| b.is_ascii_alphanumeric() || matches!(b, b'_' | b'-'))
-        }) {
-            for key in [
-                format!("{armour}_{}", layers.gender),
-                format!("{armour}_shared_{}", layers.gender),
-                armour.to_owned(),
-            ] {
-                let path = layers.outfit_slot.path(&key);
-                if let Some((_, pack)) = provider(&self.packs, None, &path)
-                    && let Ok(outfit) = game::raw(pack, &path)
-                    && let Some(pixels) = decode(&outfit)
-                    && pixels.pixels().any(|p| p[3] > 32)
-                    && let Ok(Some(image)) = portraits::layer_face(&face, &outfit)
-                {
-                    return Ok(Some(image));
+        let Some(mut image) = raster::decode(&bytes(source)?) else {
+            return Ok(None);
+        };
+        if let Some(layers) = layers {
+            let mut selected = None;
+            if let Some(armour) = armour.strip_suffix(".png").filter(|a| {
+                *a != "default"
+                    && a.bytes()
+                        .all(|b| b.is_ascii_alphanumeric() || matches!(b, b'_' | b'-'))
+            }) {
+                for key in [
+                    format!("{armour}_{}", layers.gender),
+                    format!("{armour}_shared_{}", layers.gender),
+                    armour.to_owned(),
+                ] {
+                    let path = layers.outfit_slot.path(&key);
+                    if let Some((_, pack)) = provider(&self.packs, None, &path)
+                        && let Ok(outfit) = game::raw(pack, &path)
+                        && let Some(pixels) = raster::decode(&outfit)
+                        && pixels.dimensions() == image.dimensions()
+                        && raster::has_outfit(&raster::sample(pixels.clone()))
+                    {
+                        selected = Some(pixels);
+                        break;
+                    }
                 }
             }
+            let Some(outfit) = selected.or_else(|| raster::decode(&bytes(&layers.outfit).ok()?))
+            else {
+                return Ok(None);
+            };
+            imageops::overlay(&mut image, &outfit, 0, 0);
         }
-        portraits::layer_face(&face, &bytes(&layers.outfit)?)
+        let Some(image) = raster::crop(&image) else {
+            return Ok(None);
+        };
+        let mut output = Cursor::new(Vec::new());
+        image.write_to(&mut output, ImageFormat::Png)?;
+        Ok(Some(output.into_inner()))
     }
-}
-
-// Within each image role prefer neutral expressions and higher-resolution files.
-fn quality(path: &str) -> (u8, bool, bool, bool, usize, &str) {
-    let face_layer = path.ends_with("/face.png");
-    let role = if face_layer {
-        8
-    } else if path.contains("/large_panel/") || path.contains("/fullbody_large/") {
-        0
-    } else if path.contains("/stills/large/") {
-        1
-    } else if path.contains("/halfbody_large/") {
-        2
-    } else if path.contains("/small_panel/") {
-        3
-    } else if path.contains("/halfbody_small/") {
-        4
-    } else if path.contains("/unitcards/") {
-        5
-    } else if path.contains("/mini/") {
-        7
-    } else {
-        6
-    };
-    (
-        role,
-        path.contains("/angry/") || path.contains("/happy/"),
-        path.contains("/faces/") && !path.ends_with("/noanim.png"),
-        !path.contains("/large/") && !path.ends_with("/noanim.png"),
-        path.len(),
-        path,
-    )
-}
-
-fn decode(bytes: &[u8]) -> Option<image::RgbaImage> {
-    Some(
-        image::load_from_memory_with_format(bytes, ImageFormat::Png)
-            .ok()?
-            .into_rgba8(),
-    )
 }
 
 fn read_preview(pack: &Pack, id: usize, path: &str) -> Option<Preview> {
-    let mut pixels = decode(&game::raw(pack, path).ok()?)?;
-    let (width, height) = pixels.dimensions();
-    if width.max(height) <= 1 {
+    let pixels = raster::decode(&game::raw(pack, path).ok()?)?;
+    let size = pixels.dimensions();
+    if size.0.max(size.1) <= 1 {
         return None;
     }
-    let mut visible = false;
-    let (mut left, mut top, mut right, mut bottom) = (width, height, 0, 0);
-    for (x, y, pixel) in pixels.enumerate_pixels_mut() {
-        if pixel[3] == 0 {
-            pixel.0 = [0; 4];
-        } else {
-            visible = true;
-            if pixel[3] > 32 {
-                left = left.min(x);
-                top = top.min(y);
-                right = right.max(x + 1);
-                bottom = bottom.max(y + 1);
-            }
-        }
-    }
-    if !visible {
-        return None;
-    }
-    let mut hash = Sha256::new();
-    hash.update(width.to_le_bytes());
-    hash.update(height.to_le_bytes());
-    hash.update(pixels.as_raw());
-    // Workshop packs sometimes use the game's face slots for an entire illustration.
-    // Keep it as-is if the visible figure already fills the portrait canvas.
-    let substantial = right.saturating_sub(left) as f32 >= width as f32 * 0.28
-        && bottom.saturating_sub(top) as f32 >= height as f32 * 0.55
-        && bottom as f32 >= height as f32 * 0.70;
+    let sample = raster::sample(pixels);
+    let visual = Visual::new(&sample)?;
     let kind = match quality(path).0 {
         5 => PreviewKind::UnitCard,
         6 | 7 => PreviewKind::Headshot,
-        8 => PreviewKind::FaceLayer,
-        _ if substantial || !path.contains("/faces/") => PreviewKind::Portrait,
+        _ if raster::can_show_standalone(path, &sample) => PreviewKind::Portrait,
         _ => PreviewKind::FaceLayer,
     };
     Some(Preview {
-        uri: asset(id, path),
+        source: Layer {
+            id,
+            path: path.to_owned(),
+        },
         kind,
-        digest: hash.finalize().into(),
-        size: (width, height),
-        substantial,
+        digest: Sha256::digest(visual.pixels).into(),
+        size,
+        sample: Arc::new(sample),
         layers: None,
     })
 }
@@ -262,25 +269,31 @@ fn dressed(
     preview: &Preview,
     sets: &HashMap<String, Vec<String>>,
 ) -> Option<Preview> {
-    let (folder, set) = row.preview_outfit()?;
-    let root = format!("ui/characters/{}/", folder.to_ascii_lowercase());
+    let (_, set) = row.preview_outfit()?;
+    let (folder, _) = face
+        .path
+        .split_once("/stills/")
+        .or_else(|| face.path.split_once("/composites/"))?;
+    let root = format!("{folder}/");
     let slot = OutfitSlot::for_face(&face.path, &root)?;
     let members = sets.get(set).into_iter().flatten().map(String::as_str);
     for member in members.chain(std::iter::once(set)) {
         let Some((outfit, body)) = candidate(packs, cache, None, &slot.path(member)) else {
             continue;
         };
-        if body.size != preview.size || !body.substantial {
+        if body.size != preview.size || !raster::has_outfit(&body.sample) {
+            continue;
+        }
+        let mut sample = (*preview.sample).clone();
+        imageops::overlay(&mut sample, body.sample.as_ref(), 0, 0);
+        if !raster::has_outfit(&sample) {
             continue;
         }
         let mut composite = preview.clone();
-        let mut hash = Sha256::new();
-        hash.update(preview.digest);
-        hash.update(body.digest);
-        composite.digest = hash.finalize().into();
+        composite.digest = Sha256::digest(Visual::new(&sample)?.pixels).into();
+        composite.sample = Arc::new(sample);
         composite.kind = PreviewKind::Portrait;
         composite.layers = Some(PortraitLayers {
-            face,
             outfit,
             outfit_slot: slot,
             gender: if row.gender == "Female" {
@@ -305,6 +318,7 @@ impl Gallery {
         let mut previews = HashMap::new();
         let mut groups = Vec::<Vec<usize>>::new();
         let mut by_art = HashMap::new();
+        let mut visuals = Vec::<(usize, Visual)>::new();
         let sets = |exclude: Option<usize>| {
             Sources::new(
                 &packs[0].1,
@@ -332,47 +346,70 @@ impl Gallery {
                 .push(game::field(&row, "image").to_owned());
         }
         for (index, row) in rows.iter().enumerate() {
-            let mut preview = None;
+            let mut preview = row.standalone_path().and_then(|path| {
+                candidate(packs, &mut cache, workshop_id, path).map(|(_, artwork)| artwork)
+            });
+            let mut incomplete = None;
             // An explicit Workshop replacement can depict a different person than the base art.
             for (paths, only) in [(&row.mod_paths, workshop_id), (&row.game_paths, None)] {
+                if preview.is_some() {
+                    break;
+                }
                 let mut paths: Vec<_> = paths.iter().map(|p| p.to_ascii_lowercase()).collect();
                 paths.sort_by(|a, b| quality(a).cmp(&quality(b)));
                 paths.dedup();
-                let mut fallback: Option<Preview> = None;
-                for path in paths {
-                    let Some((layer, pic)) = candidate(packs, &mut cache, only, &path) else {
+                for path in &paths {
+                    let Some((layer, pic)) = candidate(packs, &mut cache, only, path) else {
                         continue;
                     };
                     let longest_side = pic.size.0.max(pic.size.1);
                     if longest_side >= 72 {
-                        if pic.kind == PreviewKind::Portrait {
+                        if pic.kind == PreviewKind::Portrait
+                            && (only.is_some() || !path.contains("/faces/"))
+                        {
                             preview = Some(pic);
                             break;
                         }
-                        if pic.kind == PreviewKind::FaceLayer
+                        if path.contains("/faces/")
                             && let Some(composed) =
                                 dressed(packs, &mut cache, row, layer, &pic, &outfits)
                         {
                             preview = Some(composed);
                             break;
                         }
+                        if pic.kind == PreviewKind::Portrait {
+                            preview = Some(pic);
+                            break;
+                        }
                     }
-                    if fallback.as_ref().is_none_or(|best| {
+                    if incomplete.as_ref().is_none_or(|best: &Preview| {
                         let size = best.size.0.max(best.size.1);
                         size < 72 && longest_side > size
                     }) {
-                        fallback = Some(pic);
+                        incomplete = Some(pic);
                     }
                 }
-                preview = preview.or(fallback);
-                if preview.is_some() {
+                if preview.is_some() || (only.is_some() && !paths.is_empty()) {
                     break;
                 }
             }
-            if let Some(pic) = preview {
+            if let Some(pic) = preview.or(incomplete) {
                 let group = *by_art.entry(pic.digest).or_insert_with(|| {
+                    let signature = (pic.kind == PreviewKind::Portrait)
+                        .then(|| Visual::new(&pic.sample))
+                        .flatten();
+                    if let Some(signature) = &signature
+                        && let Some((group, _)) =
+                            visuals.iter().find(|(_, other)| signature.resembles(other))
+                    {
+                        return *group;
+                    }
+                    let group = groups.len();
                     groups.push(Vec::new());
-                    groups.len() - 1
+                    if let Some(signature) = signature {
+                        visuals.push((group, signature));
+                    }
+                    group
                 });
                 groups[group].push(index);
                 previews.insert(row.key.clone(), pic);
@@ -382,7 +419,8 @@ impl Gallery {
         }
         let portraits = previews
             .iter()
-            .filter_map(|(key, pic)| Some((key.clone(), pic.layers.clone()?)))
+            .filter(|(_, pic)| pic.kind == PreviewKind::Portrait)
+            .map(|(key, pic)| (key.clone(), (pic.source.clone(), pic.layers.clone())))
             .collect::<HashMap<_, _>>();
         let composed_id = (!portraits.is_empty()).then(|| {
             artwork.register_portraits(ComposedAssets {
@@ -401,13 +439,13 @@ impl Gallery {
 
     pub fn image(&self, item: &Portrait, armour: Option<&str>) -> Option<String> {
         let preview = self.previews.get(&item.key)?;
-        if preview.layers.is_some()
+        if preview.kind == PreviewKind::Portrait
             && let Some(id) = self.composed_id
         {
             let armour = armour.unwrap_or("default");
             return Some(asset(id, &format!("{}/{armour}.png", item.key)));
         }
-        Some(preview.uri.clone())
+        None
     }
 
     pub fn discard(&self, artwork: &Artwork) {
@@ -423,33 +461,20 @@ impl Gallery {
         self.rows.iter().find(|p| p.matches_key(key))
     }
 
-    fn complete(&self, item: &Portrait) -> bool {
+    pub fn complete(&self, item: &Portrait) -> bool {
         self.previews
             .get(&item.key)
             .is_some_and(|p| p.kind == PreviewKind::Portrait)
     }
 
-    pub fn tiles(
-        &self,
-        variant_group: Option<usize>,
-        gender: &str,
-        query: &str,
-        show_incomplete: bool,
-        selected: Option<&str>,
-    ) -> Vec<(&Portrait, usize, usize)> {
+    pub fn tiles(&self, gender: &str, query: &str, selected: Option<&str>) -> Vec<&Portrait> {
         let mut matches = Vec::new();
-        for (group_index, members) in self.groups.iter().enumerate() {
-            if variant_group.is_some_and(|g| g != group_index) {
-                continue;
-            }
+        for members in &self.groups {
             let mut preferred: Option<&Portrait> = None;
             for &index in members {
                 let item = &self.rows[index];
-                let complete = item.can_export && self.complete(item);
-                if (!show_incomplete
-                    && !complete
-                    && variant_group.is_none()
-                    && Some(item.key.as_str()) != selected)
+                if !self.complete(item)
+                    || !(item.can_export || item.needs_model())
                     || (gender != "All" && gender != item.gender)
                     || !super::matches_text(
                         query,
@@ -458,24 +483,15 @@ impl Gallery {
                 {
                     continue;
                 }
-                if variant_group.is_some() {
-                    matches.push((item, group_index, 1));
-                } else if preferred.is_none_or(|previous| {
-                    (
-                        Some(item.key.as_str()) == selected,
-                        complete,
-                        item.can_export,
-                    ) > (
-                        Some(previous.key.as_str()) == selected,
-                        previous.can_export && self.complete(previous),
-                        previous.can_export,
-                    )
+                if preferred.is_none_or(|previous| {
+                    (Some(item.key.as_str()) == selected, item.can_export)
+                        > (Some(previous.key.as_str()) == selected, previous.can_export)
                 }) {
                     preferred = Some(item);
                 }
             }
             if let Some(item) = preferred {
-                matches.push((item, group_index, members.len()));
+                matches.push(item);
             }
         }
         matches
@@ -487,7 +503,8 @@ impl Gallery {
             Some(PreviewKind::UnitCard) => "Unit card only",
             Some(PreviewKind::Headshot) => "Headshot only",
             Some(PreviewKind::FaceLayer) => "Missing outfit art",
-            _ if !item.can_export => "No campaign character",
+            _ if item.needs_model() => "Choose model",
+            _ if !item.can_export => "No campaign model",
             _ => item.gender,
         }
     }
@@ -577,22 +594,26 @@ mod tests {
             let item = gallery.find(key).context("character")?;
             let uri = gallery.image(item, armour).context("preview URI")?;
             let bytes = artwork.load(&uri)?.context("preview art")?;
-            decode(&bytes).context("preview PNG")
+            raster::decode(&bytes).context("preview PNG")
         };
         let assembled = image("layered", None)?;
-        assert_eq!(assembled[(40, 26)], Rgba([240, 170, 140, 255]));
-        assert_eq!(assembled[(40, 74)], Rgba([30, 100, 150, 255]));
+        assert_eq!(assembled[(20, 10)], Rgba([240, 170, 140, 255]));
+        assert_eq!(assembled[(20, 52)], Rgba([30, 100, 150, 255]));
         assert_eq!(
-            image("layered", Some("green_coat"))?[(40, 74)],
+            image("layered", Some("green_coat"))?[(20, 52)],
             Rgba([50, 140, 70, 255])
         );
         assert_eq!(image("layered", Some("bad_coat"))?, assembled);
         assert_eq!(
             image("complete", Some("green_coat"))?,
-            decode(&dress).unwrap()
+            raster::crop(&raster::decode(&dress).unwrap()).unwrap()
         );
-        assert_eq!(gallery.tiles(None, "All", "", false, None).len(), 2);
-        assert_eq!(gallery.tiles(None, "All", "", true, None).len(), 3);
+        assert_eq!(gallery.tiles("All", "", None).len(), 2);
+        assert!(
+            gallery
+                .image(gallery.find("missing").unwrap(), None)
+                .is_none()
+        );
         assert_eq!(
             gallery.detail(gallery.find("missing").unwrap()),
             "Missing outfit art"
@@ -619,8 +640,8 @@ mod tests {
         let uri = gallery.image(yun_wei, None).context("Yun Wei's preview")?;
         assert!(!uri.starts_with(&format!("forge-art/{base_id}/")));
         let bytes = artwork.load(&uri)?.context("Yun Wei's assembled preview")?;
-        let image = decode(&bytes).context("assembled portrait")?;
-        assert!(image.height() >= 250 && image.width() >= 312);
+        let image = raster::decode(&bytes).context("assembled portrait")?;
+        assert!(image.height() >= 250 && image.width() >= 150);
         assert!(
             image
                 .enumerate_pixels()
@@ -630,7 +651,7 @@ mod tests {
     }
 
     #[test]
-    fn groups_visible_art_preserves_variants_and_searches_aliases() -> Result<()> {
+    fn groups_duplicate_art_and_searches_aliases() -> Result<()> {
         use crate::export::row;
         let mut base = game::new_pack("base.pack");
         let mut records = game::new_pack("campaign.pack");
@@ -650,20 +671,25 @@ mod tests {
         }
         let art = |comment: &str| -> Result<Vec<u8>> {
             let mut bytes = Vec::new();
-            let mut png = png::Encoder::new(&mut bytes, 80, 2);
+            let mut png = png::Encoder::new(&mut bytes, 80, 100);
             png.set_color(png::ColorType::Rgba);
             png.add_text_chunk("Comment".into(), comment.into())?;
             png.write_header()?
-                .write_image_data(&[55, 88, 22, 255].repeat(160))?;
+                .write_image_data(&[55, 88, 22, 255].repeat(8000))?;
             Ok(bytes)
         };
-        for name in ["first", "second", "unmatched"] {
+        for name in ["first", "second"] {
             game::add(
                 &mut workshop,
-                &format!("ui/characters/{name}/stills/unitcards/large/{name}.png"),
+                &format!("ui/characters/{name}/stills/halfbody_large/large/{name}.png"),
                 &art(name)?,
             )?;
         }
+        game::add(
+            &mut workshop,
+            "ui/characters/unmatched/stills/unitcards/large/unmatched.png",
+            &art("unmatched")?,
+        )?;
         game::add(
             &mut workshop,
             "ui/characters/first/composites/large_panel/norm/noanim.png",
@@ -685,21 +711,24 @@ mod tests {
             Some(2),
             &Artwork::default(),
         );
-        let tiles = gallery.tiles(None, "All", "second", true, Some("second"));
+        let tiles = gallery.tiles("All", "second", Some("second"));
         assert_eq!(tiles.len(), 1);
-        let (chosen, group, count) = tiles[0];
-        assert_eq!((chosen.key.as_str(), count), ("second", 3));
-        assert!(gallery.previews["first"].uri.contains("/unitcards/large/"));
-        assert_eq!(
-            gallery.tiles(None, "All", "first", true, None)[0].0.key,
-            "first"
+        assert_eq!(tiles[0].key, "second");
+        assert!(
+            gallery.previews["first"]
+                .source
+                .path
+                .contains("/halfbody_large/large/")
         );
-        assert_eq!(gallery.tiles(Some(group), "All", "", true, None).len(), 3);
-        assert!(gallery.tiles(None, "All", "", false, None).is_empty());
-        assert_eq!(gallery.tiles(None, "All", "", true, None).len(), 2);
-        let unmatched = gallery.tiles(None, "All", "unmatched", true, None)[0].0;
+        assert_eq!(gallery.tiles("All", "first", None)[0].key, "first");
+        assert_eq!(gallery.tiles("All", "", None).len(), 1);
+        let unmatched = gallery
+            .rows
+            .iter()
+            .find(|p| p.label == "Unmatched")
+            .unwrap();
         assert_eq!(gallery.detail(unmatched), "Unit card only");
-        assert!(gallery.tiles(None, "Female", "", false, None).is_empty());
+        assert!(gallery.tiles("Female", "", None).is_empty());
         Ok(())
     }
 
@@ -781,7 +810,8 @@ mod tests {
                 assert!(!fan.can_export);
                 assert!(
                     gallery.previews[&fan.key]
-                        .uri
+                        .source
+                        .path
                         .contains("/unitcards/faces/large/")
                 );
             }
@@ -815,10 +845,10 @@ mod tests {
                 let preview = &gallery.previews[&row.key];
                 assert!(gallery.complete(row), "{campaign}: {}", row.label);
                 assert!(
-                    preview.uri.contains("/large_panel/"),
+                    preview.source.path.contains("/large_panel/"),
                     "{campaign} {} {}",
                     row.label,
-                    preview.uri
+                    preview.source.path
                 );
                 let old = vanilla
                     .iter()

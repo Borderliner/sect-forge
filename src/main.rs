@@ -74,6 +74,8 @@ fn run() -> Result<()> {
                     item.key,
                     if item.can_export {
                         "Playable"
+                    } else if item.needs_model() {
+                        "Choose model"
                     } else {
                         "Preview"
                     }

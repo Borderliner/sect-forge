@@ -380,8 +380,12 @@ fn character_artwork(
                     format!("{key}: portrait {art_set} is missing from the chosen source")
                 })?;
             ensure!(
-                portrait.can_export,
-                "{key}: this portrait is preview-only. Choose one with compatible campaign artwork."
+                portrait.can_export
+                    || (portrait.needs_model()
+                        && character
+                            .portrait_model
+                            .is_some_and(|model| portrait.supports_model(model))),
+                "{key}: choose a campaign model for this artwork or select a complete portrait."
             );
             let art = portraits::export_campaign(
                 &game.pack,
@@ -396,6 +400,7 @@ fn character_artwork(
                     .starting_ancillaries
                     .get("armour")
                     .map(String::as_str),
+                character.portrait_model,
             )?;
             if let Some(o) = officer {
                 ensure!(

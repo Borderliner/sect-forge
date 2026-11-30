@@ -2,6 +2,7 @@ use std::{borrow::Cow, sync::LazyLock};
 
 use regex::Regex;
 
+pub use crate::config::PortraitModel as Gender;
 use crate::config::Variant;
 
 const MALE: &str = include_str!("../data/names/male_given.txt");
@@ -10,21 +11,7 @@ const FAMILY: &str = include_str!("../data/names/family.txt");
 const SECT: &str = include_str!("../data/names/sects.txt");
 const CULT: &str = include_str!("../data/names/cults.txt");
 
-#[derive(Clone, Copy, PartialEq, Eq)]
-pub enum Gender {
-    Male,
-    Female,
-}
-
 impl Gender {
-    pub fn from_label(label: &str) -> Option<Self> {
-        match label {
-            "Male" => Some(Self::Male),
-            "Female" => Some(Self::Female),
-            _ => None,
-        }
-    }
-
     fn title(self, (male, female): (&'static str, &'static str)) -> &'static str {
         match self {
             Self::Male => male,

@@ -228,8 +228,6 @@ struct Editor {
     galleries: HashMap<Option<PathBuf>, Result<Gallery, String>>,
     pending_galleries: std::collections::HashSet<Option<PathBuf>>,
     gallery_epoch: u64,
-    variant_group: Option<usize>,
-    show_incomplete: bool,
     workshop: Vec<PathBuf>,
     show_workshop: bool,
     source_request: u64,
@@ -487,8 +485,6 @@ impl Editor {
             galleries: HashMap::new(),
             pending_galleries: Default::default(),
             gallery_epoch: 0,
-            variant_group: None,
-            show_incomplete: false,
             workshop: Vec::new(),
             show_workshop: false,
             source_request: 0,
@@ -647,7 +643,6 @@ impl Editor {
         self.source_error = None;
         self.pending_galleries.clear();
         self.gallery_epoch += 1;
-        self.variant_group = None;
         self.inspecting = None;
         self.hovered_portrait = None;
     }
@@ -659,7 +654,6 @@ impl Editor {
         self.source_error = None;
         self.inspecting = None;
         self.hovered_portrait = None;
-        self.variant_group = None;
         self.set_results_page(0);
         self.refresh_galleries(cx);
         cx.notify();
@@ -1310,6 +1304,9 @@ impl Editor {
     }
 
     fn founder_gender(&self) -> Option<Gender> {
+        if let Some(model) = self.config.portrait_model {
+            return Some(model);
+        }
         let (portrait, _) = self.assigned_portrait(&self.config.character)?;
         Gender::from_label(portrait.gender)
     }
@@ -1322,11 +1319,17 @@ impl Editor {
         window: &mut Window,
         cx: &mut Context<Self>,
     ) {
+        let model = self
+            .gallery(&pack)
+            .and_then(|gallery| gallery.find(key))
+            .filter(|item| item.needs_model())
+            .and(gender);
         if let Some(e) = &self.officer_editor {
             let o = &mut self.config.officers[e.index];
-            if o.art_set != key || o.portrait_pack != pack {
+            if o.art_set != key || o.portrait_pack != pack || o.portrait_model != model {
                 o.art_set = key.into();
                 o.portrait_pack = pack;
+                o.portrait_model = model;
                 if let Some(gender) = gender {
                     let female = gender == Gender::Female;
                     if o.female != female {
@@ -1339,13 +1342,17 @@ impl Editor {
             }
             return;
         }
-        if self.config.art_set == key && self.config.portrait_pack == pack {
+        if self.config.art_set == key
+            && self.config.portrait_pack == pack
+            && self.config.portrait_model == model
+        {
             cx.notify();
             return;
         }
         let previous_gender = self.founder_gender();
         self.config.art_set = key.into();
         self.config.portrait_pack = pack;
+        self.config.portrait_model = model;
         if let Some(gender) = gender {
             if gender == Gender::Female || previous_gender == Some(Gender::Female) {
                 let name = name_generator::given_name(gender, &self.config.forename);
@@ -2207,23 +2214,12 @@ impl Editor {
             .then(|| gallery.find(&self.character().art_set))
             .flatten()
             .map(|p| p.key.as_str());
-        let matches = gallery.tiles(
-            self.variant_group,
-            self.portrait_filter,
-            &query,
-            self.show_incomplete,
-            selected,
-        );
+        let matches = gallery.tiles(self.portrait_filter, &query, selected);
         let page = self.catalog_page(Catalog::Portraits, matches.len());
         let visible = &matches[page.range()];
-        let armour = self
-            .character()
-            .starting_ancillaries
-            .get("armour")
-            .map(String::as_str);
         let preview = self
             .hovered_portrait
-            .and_then(|index| visible.get(index).map(|v| v.0))
+            .and_then(|index| visible.get(index).copied())
             .or_else(|| self.inspecting.as_ref().and_then(|key| gallery.find(key)))
             .map(|item| (item, gallery, Some(item.key.as_str()) == selected))
             .or_else(|| {
@@ -2232,23 +2228,16 @@ impl Editor {
             });
         let portraits = visible
             .iter()
-            .map(|&(item, group_index, count)| {
+            .map(|&item| {
                 let key = item.key.clone();
                 let label = item.label.clone();
-                let variant_source = self.variant_group.and_then(|_| {
-                    item.search
-                        .rsplit_once('/')
-                        .map(|(folder, _)| folder.to_owned())
-                });
                 let current = Some(item.key.as_str()) == selected;
                 let from = self.source.clone();
-                let playable = item.can_export && gallery.previews.contains_key(&item.key);
+                let playable = item.can_export && gallery.complete(item);
                 let gender = Gender::from_label(item.gender);
                 let tile = control(format!("portrait-{key}"), current)
                     .w_full()
-                    .h(px(110.
-                        + (if variant_source.is_some() { 68. } else { 50. })
-                            * self.text_size.factor()))
+                    .h(px(110. + 50. * self.text_size.factor()))
                     .p_0()
                     .flex_col()
                     .justify_start()
@@ -2262,11 +2251,7 @@ impl Editor {
                             .flex()
                             .items_center()
                             .justify_center()
-                            .child(picture(
-                                gallery.image(item, armour),
-                                "◇",
-                                ObjectFit::Contain,
-                            )),
+                            .child(picture(gallery.image(item, None), "◇", ObjectFit::Contain)),
                     )
                     .child(
                         col()
@@ -2282,16 +2267,6 @@ impl Editor {
                                     .text_size(ui_length(12.))
                                     .child(label),
                             )
-                            .when_some(variant_source, |column, folder| {
-                                column.child(
-                                    div()
-                                        .w_full()
-                                        .truncate()
-                                        .text_size(ui_length(10.))
-                                        .text_color(rgb(MUTED))
-                                        .child(folder),
-                                )
-                            })
                             .child(
                                 div()
                                     .text_size(ui_length(10.))
@@ -2312,23 +2287,7 @@ impl Editor {
                             cx.notify();
                         }
                     }));
-                col()
-                    .w(ui_length(138.))
-                    .gap_1()
-                    .child(tile)
-                    .when(count > 1, |tile| {
-                        tile.child(
-                            control(format!("portrait-variants-{group_index}"), false)
-                                .child(format!("{count} variants ›"))
-                                .on_click(cx.listener(move |this, _, window, cx| {
-                                    this.variant_group = Some(group_index);
-                                    this.portrait_filter = "All";
-                                    this.clear_search(window, cx);
-                                    this.set_results_page(0);
-                                    cx.notify();
-                                })),
-                        )
-                    })
+                col().w(ui_length(138.)).child(tile)
             })
             .collect::<Vec<_>>();
         let previous_hover = self.hovered_portrait;
@@ -2376,30 +2335,6 @@ impl Editor {
                         }))
                     })),
             )
-            .child(
-                row_ui()
-                    .gap_2()
-                    .child(
-                        control("incomplete-portraits", self.show_incomplete)
-                            .child("Show incomplete artwork")
-                            .on_click(cx.listener(|this, _, _, cx| {
-                                this.show_incomplete = !this.show_incomplete;
-                                this.set_results_page(0);
-                                cx.notify();
-                            })),
-                    )
-                    .when(self.variant_group.is_some(), |row| {
-                        row.child(
-                            control("all-portrait-groups", false)
-                                .child("‹ All portraits")
-                                .on_click(cx.listener(|this, _, _, cx| {
-                                    this.variant_group = None;
-                                    this.set_results_page(0);
-                                    cx.notify();
-                                })),
-                        )
-                    }),
-            )
             .when(self.officer_editor.is_some(), |view| {
                 view.child(
                     row_ui().child(
@@ -2412,6 +2347,7 @@ impl Editor {
                             let character = this.character_mut();
                             character.art_set.clear();
                             character.portrait_pack = None;
+                            character.portrait_model = None;
                             this.restore_portrait_source(cx);
                             this.edited(cx);
                         })),
@@ -2431,20 +2367,26 @@ impl Editor {
                                 .gap_3()
                                 .child(grid)
                                 .when(matches.is_empty(), |element| {
-                                    let message = if gallery.rows.is_empty() { "This pack contains no character portraits." }
-                                    else if !self.show_incomplete && query.is_empty() && self.portrait_filter == "All" {
-                                        "No complete playable portraits here. Turn on Show incomplete artwork to see cards and layers."
-                                    } else { "No portraits match this search." };
+                                    let message =
+                                        if query.is_empty() && self.portrait_filter == "All" {
+                                            "This source has no complete character portraits."
+                                        } else {
+                                            "No portraits match this search."
+                                        };
                                     element.child(notice(message, MUTED))
                                 }),
                         ),
                     )
-                    .child(self.portrait_preview(preview)),
+                    .child(self.portrait_preview(preview, cx)),
             )
             .into_any_element()
     }
 
-    fn portrait_preview(&self, preview: Option<(&Portrait, &Gallery, bool)>) -> Div {
+    fn portrait_preview(
+        &self,
+        preview: Option<(&Portrait, &Gallery, bool)>,
+        cx: &mut Context<Self>,
+    ) -> Div {
         let frame = panel()
             .w(relative(0.30))
             .min_w(px(185.))
@@ -2468,11 +2410,20 @@ impl Editor {
             .map(String::as_str);
         let status = if selected {
             "Selected"
-        } else if item.can_export && gallery.previews.contains_key(&item.key) {
+        } else if item.can_export && gallery.complete(item) {
             "Click to select"
         } else {
             gallery.detail(item)
         };
+        let gender = if selected {
+            self.character()
+                .portrait_model
+                .map_or(item.gender, Gender::label)
+        } else {
+            item.gender
+        };
+        let choose_model =
+            item.needs_model() && self.inspecting.as_deref() == Some(item.key.as_str());
         frame
             .child(
                 div()
@@ -2495,22 +2446,52 @@ impl Editor {
                     .gap_1()
                     .child(self.heading(item.label.clone(), 23.))
                     .child(
-                        caption(format!("{} · {status}", item.gender))
-                            .text_color(rgb(if selected { GOLD } else { MUTED })),
+                        caption(format!("{gender} · {status}")).text_color(rgb(if selected {
+                            GOLD
+                        } else {
+                            MUTED
+                        })),
                     )
                     .when(
-                        gallery.detail(item) != status && gallery.detail(item) != item.gender,
+                        gallery.detail(item) != status
+                            && gallery.detail(item) != item.gender
+                            && !(selected && gallery.complete(item)),
                         |details| details.child(caption(gallery.detail(item))),
                     )
-                    .when(self.variant_group.is_some(), |details| {
+                    .when(choose_model, |details| {
                         details
-                            .child(body(item.search.clone()))
-                            .child(body(item.key.clone()))
-                    })
-                    .when(!item.can_export, |details| {
-                        details.child(body(
-                            "This artwork has no compatible campaign portrait set.",
-                        ))
+                            .child(body("Choose the in-game body and voice for this artwork."))
+                            .child(
+                                row_ui().flex_wrap().gap_1().children(
+                                    [Gender::Male, Gender::Female]
+                                        .into_iter()
+                                        .filter(|&model| item.supports_model(model))
+                                        .map(|model| {
+                                            let key = item.key.clone();
+                                            let source = self.source.clone();
+                                            control(
+                                                format!("portrait-model-{}", model.label()),
+                                                false,
+                                            )
+                                            .child(format!(
+                                                "Use {} model",
+                                                model.label().to_lowercase()
+                                            ))
+                                            .on_click(
+                                                cx.listener(move |this, _, window, cx| {
+                                                    this.inspecting = None;
+                                                    this.choose_founder(
+                                                        &key,
+                                                        source.clone(),
+                                                        Some(model),
+                                                        window,
+                                                        cx,
+                                                    );
+                                                }),
+                                            )
+                                        }),
+                                ),
+                            )
                     }),
             )
     }
