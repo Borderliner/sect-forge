@@ -7,6 +7,8 @@ local doctrines = { __DOCTRINE_GAINS__ }
 local thresholds = { __INFLUENCE_TIERS__ }
 local influence_cap = __INFLUENCE_CAP__
 local starting_traits = { __STARTING_TRAITS__ }
+local campaign_traits = { __CAMPAIGN_TRAITS__ }
+local founder_element = "__FOUNDER_ELEMENT__"
 local starting_career = "__STARTING_CAREER__"
 local starting_officers = { __STARTING_OFFICERS__ }
 local historical_officers = { __HISTORICAL_OFFICERS__ }
@@ -202,74 +204,44 @@ local function equip_starting_ancillaries(owner, leader, starting_ancillaries)
     end
 end
 
-local function set_starting_traits(leader, starting_traits)
-    if #starting_traits == 0 then return end
-    local query = leader:ceo_management()
-    local modify = cm:modify_character(leader):ceo_management()
-    local wanted, present, remove = {}, {}, {}
-    for _, key in ipairs(starting_traits) do wanted[key] = true end
-    for _, kind in ipairs({"personality", "physical"}) do
-        local traits = query:all_ceos_for_category("3k_main_ceo_category_traits_" .. kind)
-        for i = 0, traits:num_items() - 1 do
-            local key = traits:item_at(i):ceo_data_key()
-            if wanted[key] then
-                present[key] = true
-            elseif string.find(key, "_trait_", 1, true) then
-                -- Learning progress and faction milestones can share these categories.
-                remove[#remove + 1] = key
-            end
-        end
-    end
-    -- Removing a CEO invalidates iterators over the character's CEO lists.
-    for _, key in ipairs(remove) do modify:remove_ceos(key) end
-    for _, key in ipairs(starting_traits) do
-        if not present[key] then modify:add_ceo(key) end
-    end
-    local applied = {}
-    local all = query:all_ceos()
-    for i = 0, all:num_items() - 1 do
-        local ceo = all:item_at(i)
-        if wanted[ceo:ceo_data_key()] and ceo:current_node_key() ~= "" then
-            applied[#applied + 1] = ceo:ceo_data_key()
-        end
-    end
-    if #applied ~= #starting_traits then
-        script_error("Sect Forge could not activate all starting traits for " .. faction_key)
-    end
-    output("[SectForge] " .. faction_key .. " starting traits=" .. table.concat(applied, ", "))
+local function set_starting_traits(character, traits)
+    if #traits == 0 then return end
+    local modify = cm:modify_character(character):ceo_management()
+    -- The game's CEO list queries can invalidate later script calls in 190 Expanded.
+    -- The export includes trait keys from the selected campaign's character catalog.
+    for _, key in ipairs(campaign_traits) do modify:remove_ceos(key) end
+    for _, key in ipairs(traits) do modify:add_ceo(key) end
 end
 
-local function set_starting_career(leader, starting_career)
-    if starting_career == "" then return end
-    local category = "3k_main_ceo_category_career"
-    local query = leader:ceo_management()
-    local modify = cm:modify_character(leader):ceo_management()
-    local defaults, careers = {}, query:all_ceos_for_category(category)
-    for i = 0, careers:num_items() - 1 do
-        local key = careers:item_at(i):ceo_data_key()
-        if key == starting_career then return end
-        defaults[#defaults + 1] = key
-    end
-    for _, key in ipairs(defaults) do modify:remove_ceos(key) end
-    modify:add_ceo(starting_career)
-    careers = query:all_ceos_for_category(category)
-    for i = 0, careers:num_items() - 1 do
-        if careers:item_at(i):ceo_data_key() == starting_career then return end
-    end
-    for _, key in ipairs(defaults) do modify:add_ceo(key) end
-    script_error("Sect Forge could not assign starting career " .. starting_career)
+local function set_starting_career(character, career, default_career)
+    if career == "" or career == default_career then return end
+    local modify = cm:modify_character(character):ceo_management()
+    modify:remove_ceos(default_career)
+    modify:add_ceo(career)
 end
 
-local function create_starting_officers(owner)
-    local modify = cm:modify_faction(owner)
-    for _, officer in ipairs(starting_officers) do
-        local template = officer[1]
-        local existing = cm:query_model():character_for_template(template)
-        if not existing or existing:is_null_interface() then
-            local created = modify:create_character_from_template("general", officer[2], template, true)
-            if not created or created:is_null_interface() then
-                script_error("Sect Forge could not create starting officer " .. template)
-            end
+local function run_starting_step(label, step, ...)
+    local ok, error_message = pcall(step, ...)
+    if not ok then
+        script_error("Sect Forge (" .. faction_key .. ") could not " .. label .. ": " .. tostring(error_message))
+    end
+end
+
+local function configure_starting_character(owner, character, traits, career, element, ancillaries)
+    local key = character:generation_template_key()
+    run_starting_step("set traits for " .. key, set_starting_traits, character, traits)
+    local default_career = "3k_main_ceo_career_generated_minister_" .. element
+    run_starting_step("set the career for " .. key, set_starting_career, character, career, default_career)
+    run_starting_step("equip " .. key, equip_starting_ancillaries, owner, character, ancillaries)
+end
+
+local function create_starting_officer(owner, officer)
+    local template = officer[1]
+    local existing = cm:query_model():character_for_template(template)
+    if not existing or existing:is_null_interface() then
+        local created = cm:modify_faction(owner):create_character_from_template("general", officer[2], template, true)
+        if not created or created:is_null_interface() then
+            script_error("Sect Forge could not create starting officer " .. template)
         end
     end
 end
@@ -531,47 +503,46 @@ end)
 
 cm:add_first_tick_callback_new(function()
     local owner = faction()
-    if owner and not owner:is_null_interface() and not owner:is_dead() then
-        if start_preplaced then vacate_starting_city(owner) end
-        if owner:has_faction_leader() then
-            local leader = owner:faction_leader()
-            set_starting_traits(leader, starting_traits)
-            set_starting_career(leader, starting_career)
-            equip_starting_ancillaries(owner, leader, starting_ancillaries)
-        end
-        if #starting_officers > 0 then create_starting_officers(owner) end
-        for _, officer in ipairs(historical_officers) do recruit_historical_officer(owner, officer) end
-        if #starting_relationships > 0 or #starting_officers > 0 or #historical_officers > 0 then
-            cm:callback(function()
-                for _, officer in ipairs(historical_officers) do
-                    local character = living_character(officer[1])
-                    if character and belongs_to_founder_faction(character) and character:is_character_in_faction_recruited_characters() then
-                        output("[SectForge] Recruited " .. officer[1] .. " to " .. faction_key .. " CQI=" .. tostring(character:command_queue_index()))
-                    else
-                        script_error("Sect Forge could not recruit " .. officer[1] .. " to " .. faction_key)
-                    end
-                end
-                for _, officer in ipairs(starting_officers) do
-                    local character = cm:query_model():character_for_template(officer[1])
-                    if character and not character:is_null_interface() then
-                        set_starting_traits(character, officer[3])
-                        set_starting_career(character, officer[4])
-                        equip_starting_ancillaries(owner, character, officer[5])
-                    else
-                        script_error("Sect Forge could not find starting officer " .. officer[1])
-                    end
-                end
-                for _, link in ipairs(starting_relationships) do
-                    if not apply_starting_relationship(link) then
-                        script_error("Sect Forge could not set " .. link[1] .. " " .. link[2] .. " " .. link[3])
-                    end
-                end
-            end, 0.2)
-        end
-        if expanded_start then deploy_expanded_army(owner) end
-        if not is_warlord then cm:modify_faction(faction_key):set_tech_research_cooldown(0) end
-        if not start_preplaced and starting_region ~= hepu then place_starting_city(owner) end
+    if not owner or owner:is_null_interface() or owner:is_dead() then return end
+    if start_preplaced then run_starting_step("clear the starting settlement", vacate_starting_city, owner) end
+    if expanded_start then run_starting_step("deploy the starting army", deploy_expanded_army, owner) end
+    if not is_warlord then cm:modify_faction(faction_key):set_tech_research_cooldown(0) end
+    if not start_preplaced and starting_region ~= hepu then place_starting_city(owner) end
+    for _, officer in ipairs(starting_officers) do
+        run_starting_step("create " .. officer[1], create_starting_officer, owner, officer)
     end
+    for _, officer in ipairs(historical_officers) do
+        run_starting_step("recruit " .. officer[1], recruit_historical_officer, owner, officer)
+    end
+    cm:callback(function()
+        local owner = faction()
+        if not owner or owner:is_null_interface() or owner:is_dead() then return end
+        for _, officer in ipairs(historical_officers) do
+            local character = living_character(officer[1])
+            if character and belongs_to_founder_faction(character) and character:is_character_in_faction_recruited_characters() then
+                output("[SectForge] Recruited " .. officer[1] .. " to " .. faction_key .. " CQI=" .. tostring(character:command_queue_index()))
+            else
+                script_error("Sect Forge could not recruit " .. officer[1] .. " to " .. faction_key)
+            end
+        end
+        for _, link in ipairs(starting_relationships) do
+            if not apply_starting_relationship(link) then
+                script_error("Sect Forge could not set " .. link[1] .. " " .. link[2] .. " " .. link[3])
+            end
+        end
+        if owner:has_faction_leader() then
+            configure_starting_character(owner, owner:faction_leader(), starting_traits, starting_career, founder_element, starting_ancillaries)
+        end
+        for _, officer in ipairs(starting_officers) do
+            local character = cm:query_model():character_for_template(officer[1])
+            if character and not character:is_null_interface() then
+                local element = string.sub(officer[2], #"3k_general_" + 1)
+                configure_starting_character(owner, character, officer[3], officer[4], element, officer[5])
+            else
+                script_error("Sect Forge could not find starting officer " .. officer[1])
+            end
+        end
+    end, 0.2)
 end)
 
 core:add_listener(faction_key .. "_single_base", "RegionOwnershipChanged",

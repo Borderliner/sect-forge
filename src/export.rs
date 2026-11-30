@@ -155,7 +155,7 @@ pub fn build(game: &Game, config: Config, output: &Path, report: impl Fn(&str)) 
     let playstyle = warlord
         .map(|entry| warlord_sources.playstyle(entry))
         .transpose()?;
-    let equipment = starting_loadout(game, &config, campaign_packs)?;
+    let (equipment, trait_keys) = starting_loadout(game, &config, campaign_packs)?;
     report("Preparing character artwork");
     let mut artwork = character_artwork(
         game,
@@ -265,7 +265,15 @@ pub fn build(game: &Game, config: Config, output: &Path, report: impl Fn(&str)) 
         }
     }
     crate::relationships::write_bond_triggers(&mut pack, &key, &config.relationships)?;
-    scripts(&mut pack, &config, site, &key, &equipment, &recruits)?;
+    scripts(
+        &mut pack,
+        &config,
+        site,
+        &key,
+        &equipment,
+        &recruits,
+        &trait_keys,
+    )?;
     add_loc(&mut pack, &format!("text/db/{key}.loc"), loc)?;
     pack.set_dependencies(dependencies.into_iter().map(|name| (true, name)).collect());
 
@@ -1072,7 +1080,7 @@ fn starting_loadout(
     game: &Game,
     config: &Config,
     campaign_packs: Option<[&Pack; 2]>,
-) -> Result<game::EquipmentCatalog> {
+) -> Result<(game::EquipmentCatalog, Vec<String>)> {
     let characters = std::iter::once((&config.forename, &config.character))
         .chain(config.officers.iter().map(|o| (&o.forename, &o.character)));
     let has_traits = characters
@@ -1082,7 +1090,7 @@ fn starting_loadout(
         .clone()
         .any(|(_, c)| !c.starting_ancillaries.is_empty());
     if !has_traits && !has_items {
-        return Ok(BTreeMap::new());
+        return Ok((BTreeMap::new(), Vec::new()));
     }
     let catalog = game.campaign_ceos(campaign_packs)?;
     let traits = if has_traits {
@@ -1118,7 +1126,7 @@ fn starting_loadout(
             );
         }
     }
-    Ok(items)
+    Ok((items, traits.into_iter().map(|trait_| trait_.key).collect()))
 }
 
 fn scripts(
@@ -1128,6 +1136,7 @@ fn scripts(
     key: &str,
     selected: &game::EquipmentCatalog,
     recruits: &RecruitCatalog,
+    trait_keys: &[String],
 ) -> Result<()> {
     add(
         pack,
@@ -1159,6 +1168,11 @@ fn scripts(
         .join(", ")
     };
     let traits = traits_for(&config.character);
+    let campaign_traits = trait_keys
+        .iter()
+        .map(|key| format!("\"{key}\""))
+        .collect::<Vec<_>>()
+        .join(", ");
     let equipment = equipment_for(&config.character);
     let mut rules = include_str!("script/sect_rules.lua").to_owned();
     let relationships = config
@@ -1208,6 +1222,8 @@ fn scripts(
     for (marker, value) in [
         ("__FACTION_KEY__", key),
         ("__STARTING_TRAITS__", traits.as_str()),
+        ("__CAMPAIGN_TRAITS__", campaign_traits.as_str()),
+        ("__FOUNDER_ELEMENT__", config.character.element()),
         (
             "__STARTING_CAREER__",
             config.starting_career.as_deref().unwrap_or(""),
