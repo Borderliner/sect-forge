@@ -861,7 +861,15 @@ impl Editor {
                     .iter()
                     .find(|c| c.0 == o.subtype)
                     .unwrap_or(&CLASSES[0]);
-                panel().child(
+                // Clicking anywhere on the card edits the officer; its buttons stop the click.
+                panel()
+                    .id(SharedString::from(format!("officer-card-{index}")))
+                    .cursor_pointer()
+                    .hover(|card| card.border_color(rgb(0x806742)))
+                    .on_click(cx.listener(move |s, _, window, cx| {
+                        s.edit_officer(index, window, cx)
+                    }))
+                    .child(
                     row_ui()
                         .gap_4()
                         .items_start()
@@ -898,6 +906,7 @@ impl Editor {
                             control(format!("edit-officer-{index}"), false)
                                 .child("Edit character")
                                 .on_click(cx.listener(move |s, _, window, cx| {
+                                    cx.stop_propagation();
                                     s.edit_officer(index, window, cx)
                                 })),
                         )
@@ -905,6 +914,7 @@ impl Editor {
                             control(format!("save-officer-{index}"), false)
                                 .child("Save to library")
                                 .on_click(cx.listener(move |s, _, _, cx| {
+                                    cx.stop_propagation();
                                     s.save_to_officer_library(Some(index), cx);
                                 })),
                         )
@@ -912,6 +922,7 @@ impl Editor {
                             control(format!("promote-officer-{index}"), false)
                                 .child("Make founder")
                                 .on_click(cx.listener(move |s, _, window, cx| {
+                                    cx.stop_propagation();
                                     if let Some(officer) = s.config.officers.get(index).cloned() {
                                         s.promote_officer(officer, Some(index), window, cx);
                                     }
@@ -921,6 +932,7 @@ impl Editor {
                             control(format!("remove-officer-{index}"), false)
                                 .child("Remove")
                                 .on_click(cx.listener(move |s, _, _, cx| {
+                                    cx.stop_propagation();
                                     s.config.officers.remove(index);
                                     crate::relationships::remove_officer(
                                         &mut s.config.relationships,
@@ -977,6 +989,7 @@ impl Editor {
                     })),
             })
             .on_click(cx.listener(move |s, _, window, cx| {
+                cx.stop_propagation();
                 s.edit_officer(index, window, cx);
                 if let Some(editor) = s.officer_editor.as_mut() {
                     editor.tab = CharacterTab::Portrait;
