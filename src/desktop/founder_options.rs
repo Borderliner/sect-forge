@@ -859,7 +859,27 @@ impl Editor {
                                     o.starting_ancillaries.len()
                                 ))),
                         )
-                        .child(self.officer_stats(o))
+                        // The same attributes and traits as the character sheet, read-only.
+                        .child({
+                            let factor = self.text_size.factor();
+                            let scope = format!("officer-{index}");
+                            row_ui()
+                                .flex_1()
+                                .gap(px(super::attribute_preview::STATS_GAP * factor))
+                                .items_start()
+                                .child(
+                                    gpui::div()
+                                        .w(px(super::attribute_preview::STATS_WIDTH * factor))
+                                        .flex_shrink_0()
+                                        .child(self.attribute_block(
+                                            self.officer_attributes(o),
+                                            false,
+                                            &scope,
+                                            cx,
+                                        )),
+                                )
+                                .child(self.trait_list(&o.starting_traits, false, &scope, cx))
+                        })
                         .child(
                             col()
                                 .gap_2()
@@ -956,46 +976,6 @@ impl Editor {
                 s.open_popup(super::Popup::Portrait, window, cx);
                 cx.notify();
             }))
-    }
-
-    /// The officer's starting attributes and their total.
-    fn officer_stats(&self, officer: &Officer) -> Div {
-        let stats = col().flex_1().min_w(ui_length(220.)).gap_1();
-        let preview = match self.officer_attributes(officer) {
-            Ok(preview) => preview,
-            Err(why) => return stats.child(caption("Starting attributes")).child(caption(why)),
-        };
-        let total: f64 = preview.total.iter().sum();
-        stats
-            .child(caption("Starting attributes"))
-            .children(Attribute::ALL.into_iter().enumerate().map(|(i, attribute)| {
-                row_ui()
-                    .justify_between()
-                    .gap_3()
-                    .child(
-                        caption(words(attribute.db_key("romance")))
-                            .text_color(rgb(super::attribute_preview::ATTRIBUTE_COLOURS[i])),
-                    )
-                    .child(
-                        body(format!("{}", preview.total[i]))
-                            .text_color(rgb(PAPER))
-                            .font_weight(gpui::FontWeight::BOLD),
-                    )
-            }))
-            .child(
-                row_ui()
-                    .justify_between()
-                    .gap_3()
-                    .pt_1()
-                    .border_t_1()
-                    .border_color(rgb(super::LINE))
-                    .child(caption("Total"))
-                    .child(
-                        body(format!("{total}"))
-                            .text_color(rgb(GOLD))
-                            .font_weight(gpui::FontWeight::BOLD),
-                    ),
-            )
     }
 
     fn remove_historical_officer(&mut self, key: &str) {

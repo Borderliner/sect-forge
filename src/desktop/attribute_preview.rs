@@ -70,19 +70,11 @@ const OVER_100_RING: u32 = 0xd8b24a;
 
 /// Fixed widths of the attributes and traits beside each other; the skill tree spans
 /// exactly both, so the traits end at the tree's right edge. At the default text size.
-const STATS_WIDTH: f32 = 330.;
-const TRAITS_WIDTH: f32 = 220.;
-const STATS_GAP: f32 = 20.;
+pub(super) const STATS_WIDTH: f32 = 330.;
+pub(super) const TRAITS_WIDTH: f32 = 220.;
+pub(super) const STATS_GAP: f32 = 20.;
 pub(super) const SHEET_DETAILS_WIDTH: f32 = STATS_WIDTH + STATS_GAP + TRAITS_WIDTH;
 
-/// Attribute colours in `Attribute::ALL` order, matching each attribute's class.
-pub(super) const ATTRIBUTE_COLOURS: [u32; 5] = [
-    CLASSES[2].3,
-    CLASSES[3].3,
-    CLASSES[0].3,
-    CLASSES[1].3,
-    CLASSES[4].3,
-];
 
 impl Editor {
     fn current_attributes(&self) -> Result<StartingAttributes, String> {
@@ -437,6 +429,19 @@ impl Editor {
     /// Attribute rows in the game's order, each with its element badge, bar and value.
     /// Hovering a row lists where its points come from.
     fn attribute_bars(&self, cx: &mut Context<Self>) -> Div {
+        self.attribute_block(self.current_attributes(), true, "sheet", cx)
+    }
+
+    /// Attribute rows as the character sheet draws them. With `editable`, the Romance and
+    /// Records switch shows and clicking a value edits it; otherwise it only displays.
+    /// `scope` keeps element ids apart when several blocks are on screen.
+    pub(super) fn attribute_block(
+        &self,
+        preview: Result<StartingAttributes, String>,
+        editable: bool,
+        scope: &str,
+        cx: &mut Context<Self>,
+    ) -> Div {
         // The game lists Expertise, Resolve, Cunning, Instinct, then Authority.
         const ORDER: [usize; 5] = [1, 2, 4, 3, 0];
         const GLYPHS: [&str; 5] = ["土", "金", "木", "火", "水"];
@@ -454,7 +459,7 @@ impl Editor {
             }),
         );
         let block = col().pt_1().gap_1();
-        let preview = match self.current_attributes() {
+        let preview = match preview {
             Ok(preview) => preview,
             Err(why) => {
                 return block
@@ -464,7 +469,7 @@ impl Editor {
                             .justify_between()
                             .items_center()
                             .child(caption("ATTRIBUTES").text_size(ui_length(12.)).text_color(rgb(PAPER)))
-                            .child(modes),
+                            .when(editable, |row| row.child(modes)),
                     )
                     .child(caption(why));
             }
@@ -500,7 +505,7 @@ impl Editor {
             let bar = BAR_COLOURS[i];
             // As in the game: the element badge spans the label and the bar beside it.
             row_ui()
-                .id(SharedString::from(format!("attribute-bar-{i}")))
+                .id(SharedString::from(format!("{scope}-attribute-bar-{i}")))
                 .items_center()
                 .gap_2()
                 .child(
@@ -566,7 +571,20 @@ impl Editor {
                                             )
                                         }),
                                 )
-                                .child(self.attribute_value(i, value, cx)),
+                                .child(if editable {
+                                    self.attribute_value(i, value, cx)
+                                } else {
+                                    div()
+                                        .w(ui_length(36.))
+                                        .flex_shrink_0()
+                                        .px_1()
+                                        .text_size(ui_length(12.))
+                                        .line_height(ui_length(14.))
+                                        .text_color(rgb(if value > 100. { GOLD } else { PAPER }))
+                                        .font_weight(FontWeight::BOLD)
+                                        .child(format!("{value}"))
+                                        .into_any_element()
+                                }),
                         ),
                 )
                 .tooltip(card.builder())
@@ -595,7 +613,7 @@ impl Editor {
                                 line.child(caption("· campaign rolls traits"))
                             }),
                     )
-                    .child(modes),
+                    .when(editable, |row| row.child(modes)),
             )
             .children(rows)
     }
@@ -641,7 +659,18 @@ impl Editor {
 
     /// The character's starting traits. Hovering one shows its details.
     fn trait_column(&self, cx: &mut Context<Self>) -> Div {
-        let picks = &self.character().starting_traits;
+        self.trait_list(&self.character().starting_traits, true, "sheet", cx)
+    }
+
+    /// Traits as the character sheet lists them; hovering one shows its card. With
+    /// `editable`, an Edit button opens the trait browser.
+    pub(super) fn trait_list(
+        &self,
+        picks: &[String],
+        editable: bool,
+        scope: &str,
+        cx: &mut Context<Self>,
+    ) -> Div {
         let traits = self
             .character_catalog()
             .ok()
@@ -659,7 +688,7 @@ impl Editor {
                     .items_center()
                     .gap_2()
                     .child(caption("TRAITS:").text_size(ui_length(12.)).text_color(rgb(PAPER)))
-                    .child(
+                    .when(editable, |title| title.child(
                         control("edit-traits", false)
                             .h(ui_length(22.))
                             .px_2()
@@ -668,7 +697,7 @@ impl Editor {
                             .on_click(cx.listener(|this, _, window, cx| {
                                 this.open_popup(super::Popup::Traits, window, cx)
                             })),
-                    ),
+                    )),
             )
             .when(picks.is_empty(), |column| {
                 column.child(caption("Campaign defaults"))
@@ -680,7 +709,7 @@ impl Editor {
                 });
                 let title = item.map_or_else(|| key.clone(), |item| item.title.clone());
                 row_ui()
-                    .id(SharedString::from(format!("sheet-trait-{key}")))
+                    .id(SharedString::from(format!("{scope}-trait-{key}")))
                     .gap_3()
                     .items_center()
                     .child(div().size(ui_length(30.)).flex_shrink_0().child(picture(
