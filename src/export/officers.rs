@@ -1,11 +1,85 @@
-use anyhow::{Context, Result};
+use anyhow::{Context, Result, ensure};
 use rpfm_lib::files::pack::Pack;
 
 use super::CLASS_TABLE;
 use crate::{
+    caab::Edit,
     config::{Config, Officer},
-    game::{Localization, add_rows, field, rows, set},
+    game::{
+        Localization, add_rows, field,
+        historical_officers::{CAMPAIGN_ADULT_AGE, EARLY_RECRUIT_AGE},
+        rows, set,
+    },
+    startpos::Mode,
+    trom,
 };
+
+pub(super) fn bring_historical_recruits_of_age(
+    bytes: Vec<u8>,
+    config: &Config,
+    faction: &str,
+) -> Result<Vec<u8>> {
+    if !config.adult_historical_recruits || config.historical_officers.is_empty() {
+        return Ok(bytes);
+    }
+
+    let (frontend, world) = trom::campaign_documents(&bytes)?;
+    let founder = world.record("PERSISTENT_CHARACTER", 10, &format!("{faction}_leader"))?;
+    // The founder's birthday uses the opening campaign season and day.
+    let opening = founder.fields()[7].fields();
+    let season = world.id(&opening[1])?;
+    let day = world.id(&opening[2])?;
+    let family_members = world.find(&world.root, "FAMILY_MEMBER");
+    let mut edit = Edit::new(&world);
+    let mut changed = false;
+    for character in world.find(&world.root, "PERSISTENT_CHARACTER") {
+        let fields = character.fields();
+        if !fields
+            .get(10)
+            .and_then(|n| world.text(n))
+            .is_some_and(|key| config.historical_officers.contains(key))
+            || !fields.iter().any(|n| world.name(n) == "ACTIVE_CHARACTER")
+        {
+            continue;
+        }
+        let birth = fields[7].fields();
+        let date = (
+            world.id(&birth[0])?,
+            world.id(&birth[1])?,
+            world.id(&birth[2])?,
+        );
+        if date > (190 - CAMPAIGN_ADULT_AGE, season, day) {
+            edit.replace_int(&birth[0], 190 - EARLY_RECRUIT_AGE);
+            edit.replace_int(&birth[1], season);
+            edit.replace_int(&birth[2], day);
+            let id = world.id(&fields[0])?;
+            if let Some(member) = family_members
+                .iter()
+                .find(|member| world.number(&member.fields()[1]) == Some(id))
+            {
+                let fields = member.fields();
+                // The family record stores adulthood separately from the character's birth date.
+                // Its child list is variable-length, so anchor the flag to the last DATE.
+                let date = fields
+                    .iter()
+                    .rposition(|node| world.name(node) == "DATE")
+                    .context("Missing historical recruit's family dates")?;
+                let adult = fields.get(date + 2).context("Missing adulthood flag")?;
+                ensure!(
+                    matches!(world.raw(adult), [0x12] | [0x13]),
+                    "Invalid historical recruit adulthood flag"
+                );
+                edit.replace(adult, vec![0x12]);
+            }
+            changed = true;
+        }
+    }
+    if changed {
+        trom::finish_campaign(Edit::new(&frontend), edit)
+    } else {
+        Ok(bytes)
+    }
+}
 
 pub(super) fn write(
     retail: &Pack,
@@ -98,18 +172,19 @@ pub(super) fn write(
             set(&mut row, "voiceover_actor", voice);
         }
         new_templates.push(row);
-        for mode in ["historical", "romance"] {
+        for mode in Mode::ALL {
             let mut row = modes
                 .iter()
                 .find(|row| {
                     field(row, "character_generation_template") == field(donor, "key")
-                        && field(row, "game_mode") == mode
+                        && field(row, "game_mode") == mode.key()
                 })
-                .with_context(|| format!("Missing {mode} officer template for {element}"))?
+                .with_context(|| format!("Missing {} officer template for {element}", mode.key()))?
                 .clone();
             set(&mut row, "character_generation_template", key.as_str());
             set(&mut row, "min_rank", 0);
             set(&mut row, "max_rank", 0);
+            super::skill_trees::assign(&mut row, &key, &officer.character, mode);
             if officer.legendary || !officer.attributes.is_empty() {
                 super::set_character_attributes(
                     retail,

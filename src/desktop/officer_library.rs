@@ -1,9 +1,9 @@
-use std::{fs, io::ErrorKind, path::Path};
+use std::{collections::BTreeMap, fs, io::ErrorKind, path::Path, time::UNIX_EPOCH};
 
 use anyhow::{Context as _, Result, ensure};
 use gpui::{AnyElement, Context, Div, SharedString, Window, prelude::*};
 use gpui_component::{Disableable, button::Button};
-use sha2::{Digest, Sha256};
+use uuid::Uuid;
 
 use super::{
     CINNABAR, CLASSES, Catalog, CharacterTab, Editor, Gender, JADE, Page, body, caption, col,
@@ -24,7 +24,7 @@ mod tests {
     use crate::config::{Attribute, Config};
 
     #[test]
-    fn saving_again_replaces_the_earlier_version() -> Result<()> {
+    fn replaces_a_linked_build_after_project_reopens() -> Result<()> {
         let temp = tempfile::tempdir()?;
         let directory = temp.path().join("officers");
         let mut officer = Config::default().founder_as_officer(false);
@@ -39,79 +39,101 @@ mod tests {
             .starting_ancillaries
             .insert("weapon".into(), "sword".into());
         assert!(SavedOfficers::read(&directory)?.entries.is_empty());
-        assert_eq!(SavedOfficers::save(&directory, officer.clone())?, Saved::New);
+        let (id, changed) = SavedOfficers::save(&directory, officer.clone())?;
+        assert!(changed);
+        officer.library_id = Some(id);
         assert_eq!(
             SavedOfficers::save(&directory, officer.clone())?,
-            Saved::Unchanged
+            (id, false)
         );
 
-        let mut edited = officer.clone();
-        edited.age = Some(69);
+        let mut project = Config::default();
+        project.officers.push(officer);
+        let project_path = temp.path().join("project.json");
+        folders::write_project(&project_path, project)?;
+        let mut reopened_project = folders::read_project(&project_path)?;
+        let officer = &mut reopened_project.officers[0];
+        officer.forename = "Yanyu".into();
+        officer.age = Some(69);
+        officer
+            .starting_ancillaries
+            .insert("weapon".into(), "spear".into());
         assert_eq!(
-            SavedOfficers::save(&directory, edited.clone())?,
-            Saved::Replaced
+            SavedOfficers::save(&directory, officer.clone())?,
+            (id, true)
         );
         let reopened = SavedOfficers::read(&directory)?;
         assert_eq!(reopened.entries.len(), 1);
-        assert_eq!(reopened.entries[0].1, edited);
-        assert_eq!(fs::read_dir(&directory)?.count(), 1);
-        assert_eq!(
-            reopened.get(&hex::encode(Sha256::digest(serde_json::to_vec(&edited)?))),
-            Some(&edited)
-        );
-
-        let mut other = officer.clone();
-        other.forename = "Different".into();
-        assert_eq!(SavedOfficers::save(&directory, other)?, Saved::New);
-        assert_eq!(SavedOfficers::read(&directory)?.entries.len(), 2);
+        assert_eq!(reopened.get(id), Some(&*officer));
         Ok(())
     }
 
     #[test]
-    fn library_hides_older_copies_left_by_earlier_builds() -> Result<()> {
+    fn legacy_snapshots_keep_the_newest_build_and_archive_the_originals() -> Result<()> {
+        use std::{fs::OpenOptions, time::Duration};
+
         let temp = tempfile::tempdir()?;
-        let directory = temp.path().to_owned();
-        let officer = Config::default().founder_as_officer(false);
-        let mut newer = officer.clone();
-        newer.age = Some(70);
-        for (copy, age_secs) in [(&officer, 100), (&newer, 10)] {
-            let id = hex::encode(Sha256::digest(serde_json::to_vec(copy)?));
-            let path = directory.join(format!("{id}.json"));
-            folders::write_json(&path, copy)?;
-            let time = std::time::SystemTime::now() - std::time::Duration::from_secs(age_secs);
-            fs::File::options().write(true).open(&path)?.set_modified(time)?;
+        let directory = temp.path();
+        let mut original = Config::default().founder_as_officer(false);
+        original.age = Some(25);
+        let mut latest = original.clone();
+        latest.age = Some(32);
+        let old_name = format!("{}.json", "a".repeat(64));
+        let latest_name = format!("{}.json", "b".repeat(64));
+        for (name, officer, modified) in [
+            (&old_name, &original, 1_000),
+            (&latest_name, &latest, 2_000),
+        ] {
+            let path = directory.join(name);
+            folders::write_json(&path, officer)?;
+            OpenOptions::new()
+                .write(true)
+                .open(path)?
+                .set_modified(UNIX_EPOCH + Duration::from_secs(modified))?;
         }
-        let library = SavedOfficers::read(&directory)?;
-        assert_eq!(library.entries.len(), 1);
-        assert_eq!(library.entries[0].1, newer);
+
+        let migrated = SavedOfficers::read(directory)?;
+        let id = legacy_id(&latest);
+        latest.library_id = Some(id);
+        assert_eq!(migrated.entries.len(), 1);
+        assert_eq!(migrated.get(id), Some(&latest));
+        for name in [&old_name, &latest_name] {
+            assert!(!directory.join(name).exists());
+            assert!(directory.join("archive").join(name).is_file());
+        }
+        assert!(matches_saved_officer(&original, id));
+
+        original.age = Some(35);
+        assert_eq!(
+            SavedOfficers::save(directory, original.clone())?,
+            (id, true)
+        );
+        original.library_id = Some(id);
+        let reopened = SavedOfficers::read(directory)?;
+        assert_eq!(reopened.entries.len(), 1);
+        assert_eq!(reopened.get(id), Some(&original));
+        Ok(())
+    }
+
+    #[test]
+    fn independent_new_officers_can_share_a_name() -> Result<()> {
+        let temp = tempfile::tempdir()?;
+        let mut officer = Config::default().founder_as_officer(false);
+        let (first, _) = SavedOfficers::save(temp.path(), officer.clone())?;
+        officer.age = Some(40);
+        let (second, _) = SavedOfficers::save(temp.path(), officer.clone())?;
+        officer.library_id = Some(second);
+        let reopened = SavedOfficers::read(temp.path())?;
+        assert_eq!(reopened.entries.len(), 2);
+        assert_ne!(first, second);
+        assert_eq!(reopened.get(second), Some(&officer));
         Ok(())
     }
 }
 
-#[derive(Debug, PartialEq, Eq)]
-enum Saved {
-    New,
-    Replaced,
-    Unchanged,
-}
-
-/// Saved officers are identified by name, so saving again replaces the earlier version.
-fn identity(officer: &Officer) -> (String, String) {
-    (
-        officer.surname.trim().to_lowercase(),
-        officer.forename.trim().to_lowercase(),
-    )
-}
-
-fn entry_modified(path: &Path) -> std::time::SystemTime {
-    fs::metadata(path)
-        .and_then(|metadata| metadata.modified())
-        .unwrap_or(std::time::UNIX_EPOCH)
-}
-
 #[derive(Default)]
 pub(super) struct SavedOfficers {
-    entries: Vec<(String, Officer)>,
+    entries: Vec<(Uuid, Officer)>,
 }
 
 impl SavedOfficers {
@@ -122,34 +144,60 @@ impl SavedOfficers {
             Err(error) => return Err(error.into()),
         };
         let mut entries = Vec::new();
+        let mut legacy = BTreeMap::<_, Vec<_>>::new();
         for entry in paths {
-            let path = entry?.path();
-            let Some(id) = path.file_stem().and_then(|name| name.to_str()) else {
+            let entry = entry?;
+            let path = entry.path();
+            let Some(stem) = path.file_stem().and_then(|name| name.to_str()) else {
                 continue;
             };
-            if path.extension().and_then(|ext| ext.to_str()) != Some("json")
-                || id.len() != 64
-                || !id.bytes().all(|b| b.is_ascii_hexdigit())
-            {
+            if path.extension().and_then(|ext| ext.to_str()) != Some("json") {
+                continue;
+            }
+            let id = Uuid::try_parse(stem)
+                .ok()
+                .filter(|id| id.to_string() == stem);
+            if id.is_none() && !(stem.len() == 64 && stem.bytes().all(|b| b.is_ascii_hexdigit())) {
                 continue;
             }
             let mut officer: Officer = serde_json::from_slice(&fs::read(&path)?)
                 .with_context(|| format!("Read {}", path.display()))?;
+            // Saves from the Windows build store C:\ paths; point them at this machine.
             officer.character.resolve_pack_paths();
             officer
                 .validate()
                 .with_context(|| format!("Read {}", path.display()))?;
-            let modified = entry_modified(&path);
-            entries.push((id.to_owned(), officer, modified));
+            if let Some(id) = id {
+                officer.library_id = Some(id);
+                entries.push((id, officer));
+            } else {
+                let modified = entry.metadata()?.modified().unwrap_or(UNIX_EPOCH);
+                legacy.entry(legacy_id(&officer)).or_default().push((
+                    modified,
+                    entry.file_name(),
+                    officer,
+                ));
+            }
         }
-        // Older builds kept a file per edit. Show only the newest version of each officer.
-        entries.sort_by(|a, b| b.2.cmp(&a.2));
-        let mut seen = std::collections::HashSet::new();
-        entries.retain(|(_, officer, _)| seen.insert(identity(officer)));
-        let mut entries: Vec<_> = entries
-            .into_iter()
-            .map(|(id, officer, _)| (id, officer))
-            .collect();
+        for (id, snapshots) in legacy {
+            if !entries.iter().any(|(key, _)| *key == id)
+                && let Some((_, _, latest)) = snapshots
+                    .iter()
+                    .max_by_key(|(modified, name, _)| (*modified, name))
+            {
+                let mut officer = latest.clone();
+                officer.library_id = Some(id);
+                folders::write_json(&directory.join(format!("{id}.json")), &officer)?;
+                entries.push((id, officer));
+            }
+            // Archive only after the current build has been saved. A retry keeps that build.
+            let archive = directory.join("archive");
+            fs::create_dir_all(&archive)?;
+            for (_, name, _) in snapshots {
+                fs::rename(directory.join(&name), archive.join(&name))
+                    .with_context(|| format!("Archive {}", name.to_string_lossy()))?;
+            }
+        }
         entries.sort_by(|(a_id, a), (b_id, b)| {
             a.surname
                 .cmp(&b.surname)
@@ -159,50 +207,43 @@ impl SavedOfficers {
         Ok(Self { entries })
     }
 
-    /// Saves the officer, replacing any earlier saved version with the same name.
-    fn save(directory: &Path, mut officer: Officer) -> Result<Saved> {
+    fn save(directory: &Path, mut officer: Officer) -> Result<(Uuid, bool)> {
         officer.validate()?;
-        let id = hex::encode(Sha256::digest(serde_json::to_vec(&officer)?));
-        let path = directory.join(format!("{id}.json"));
-        let unchanged = path.try_exists()?;
-        if !unchanged {
-            fs::create_dir_all(directory)?;
-            folders::write_json(&path, &officer)?;
+        let saved = Self::read(directory)?;
+        let id = officer.library_id.unwrap_or_else(|| {
+            let legacy_id = legacy_id(&officer);
+            saved
+                .get(legacy_id)
+                .map_or_else(Uuid::new_v4, |_| legacy_id)
+        });
+        officer.library_id = Some(id);
+        if saved.get(id) == Some(&officer) {
+            return Ok((id, false));
         }
-        let mut replaced = false;
-        for entry in fs::read_dir(directory)? {
-            let other = entry?.path();
-            if other == path
-                || other.extension().and_then(|ext| ext.to_str()) != Some("json")
-                || !other
-                    .file_stem()
-                    .and_then(|stem| stem.to_str())
-                    .is_some_and(|stem| stem.len() == 64 && stem.bytes().all(|b| b.is_ascii_hexdigit()))
-            {
-                continue;
-            }
-            let same = fs::read(&other)
-                .ok()
-                .and_then(|data| serde_json::from_slice::<Officer>(&data).ok())
-                .is_some_and(|saved| identity(&saved) == identity(&officer));
-            if same {
-                fs::remove_file(&other)
-                    .with_context(|| format!("Remove the older copy {}", other.display()))?;
-                replaced = true;
-            }
-        }
-        Ok(match (unchanged, replaced) {
-            (true, false) => Saved::Unchanged,
-            (_, true) => Saved::Replaced,
-            (false, false) => Saved::New,
-        })
+        fs::create_dir_all(directory)?;
+        folders::write_json(&directory.join(format!("{id}.json")), &officer)?;
+        Ok((id, true))
     }
 
-    fn get(&self, id: &str) -> Option<&Officer> {
+    fn get(&self, id: Uuid) -> Option<&Officer> {
         self.entries
             .iter()
-            .find_map(|(key, o)| (key == id).then_some(o))
+            .find_map(|(key, officer)| (*key == id).then_some(officer))
     }
+}
+
+fn legacy_id(officer: &Officer) -> Uuid {
+    let key = format!(
+        "sect-forge-officer\0{}\0{}\0{}",
+        officer.surname.trim().to_lowercase(),
+        officer.forename.trim().to_lowercase(),
+        officer.female,
+    );
+    Uuid::new_v5(&Uuid::NAMESPACE_OID, key.as_bytes())
+}
+
+fn matches_saved_officer(officer: &Officer, id: Uuid) -> bool {
+    officer.library_id.unwrap_or_else(|| legacy_id(officer)) == id
 }
 
 impl Editor {
@@ -228,18 +269,19 @@ impl Editor {
                 None => self.founder_snapshot()?,
             };
             let name = officer.name();
-            let directory = app_dir().join("officers");
-            let message = match SavedOfficers::save(&directory, officer)? {
-                Saved::New => format!("{name} was saved to the officer library."),
-                Saved::Replaced => format!("{name} was updated in the officer library."),
-                Saved::Unchanged => {
-                    format!("This version of {name} is already in the officer library.")
-                }
+            let (id, changed) = SavedOfficers::save(&app_dir().join("officers"), officer)?;
+            let character = match index {
+                Some(i) => &mut self.config.officers[i].character,
+                None => &mut self.config.character,
             };
-            if self.court_view == CourtView::Library {
-                self.saved_officers = SavedOfficers::read(&directory)?;
+            character.library_id = Some(id);
+            if changed {
+                Ok(format!("{name} was saved to the officer library."))
+            } else {
+                Ok(format!(
+                    "{name} is already up to date in the officer library."
+                ))
             }
-            Ok(message)
         })();
         self.report_officer_action(result, cx);
     }
@@ -303,7 +345,22 @@ impl Editor {
         cx.notify();
     }
 
-    fn add_saved_officer(&mut self, id: &str, cx: &mut Context<Self>) {
+    fn saved_officer_position(&self, id: Uuid) -> Option<usize> {
+        self.config
+            .officers
+            .iter()
+            .position(|officer| matches_saved_officer(officer, id))
+    }
+
+    fn founder_library_id(&self) -> Option<Uuid> {
+        self.config.library_id.or_else(|| {
+            self.founder_snapshot()
+                .ok()
+                .map(|founder| legacy_id(&founder))
+        })
+    }
+
+    fn add_saved_officer(&mut self, id: Uuid, cx: &mut Context<Self>) {
         let result = (|| {
             let officer = self
                 .saved_officers
@@ -314,9 +371,7 @@ impl Editor {
                 "Choose up to {MAX_OFFICERS} starting officers."
             );
             ensure!(
-                !self.config.officers.contains(officer)
-                    && self.founder_snapshot().ok()
-                        != Some(officer.clone().with_founder_defaults()),
+                self.saved_officer_position(id).is_none() && self.founder_library_id() != Some(id),
                 "This officer is already in the project."
             );
             let name = officer.name();
@@ -327,13 +382,13 @@ impl Editor {
         self.report_officer_action(result, cx);
     }
 
-    fn delete_saved_officer(&mut self, id: &str, cx: &mut Context<Self>) {
+    fn delete_saved_officer(&mut self, id: Uuid, cx: &mut Context<Self>) {
         let result = (|| {
             let index = self
                 .saved_officers
                 .entries
                 .iter()
-                .position(|(key, _)| key == id)
+                .position(|(key, _)| *key == id)
                 .context("The saved officer is missing.")?;
             let path = app_dir().join("officers").join(format!("{id}.json"));
             if let Err(error) = fs::remove_file(path)
@@ -349,7 +404,7 @@ impl Editor {
 
     pub(super) fn officer_library(&self, cx: &mut Context<Self>) -> AnyElement {
         let query = self.query(cx);
-        let founder = self.founder_snapshot().ok();
+        let founder_id = self.founder_library_id();
         let entries = self
             .saved_officers
             .entries
@@ -395,9 +450,8 @@ impl Editor {
                         }))
                     })
                     .children(entries[page.range()].iter().map(|&(id, officer, class)| {
-                        let is_founder = founder.as_ref()
-                            .is_some_and(|founder| *founder == officer.clone().with_founder_defaults());
-                        self.saved_officer_row(id, officer, class.1, class.3, is_founder, cx)
+                        let is_founder = founder_id == Some(*id);
+                        self.saved_officer_row(*id, officer, class.1, class.3, is_founder, cx)
                     })),
             ))
             .into_any_element()
@@ -405,14 +459,14 @@ impl Editor {
 
     fn saved_officer_row(
         &self,
-        id: &str,
+        id: Uuid,
         officer: &Officer,
         class: &str,
         tone: u32,
         is_founder: bool,
         cx: &mut Context<Self>,
     ) -> Div {
-        let in_court = self.config.officers.contains(officer);
+        let in_court = self.saved_officer_position(id).is_some();
         let full = self.config.officer_count() >= MAX_OFFICERS;
         let full_for_promotion = full && !in_court;
         let add_label = if is_founder {
@@ -425,7 +479,6 @@ impl Editor {
         let age = officer
             .age
             .map_or_else(|| "Random age".into(), |age| format!("Age {age}"));
-        let [add_id, promote_id, delete_id] = std::array::from_fn(|_| id.to_owned());
         panel().child(
             row_ui()
                 .gap_2()
@@ -450,7 +503,7 @@ impl Editor {
                     Button::new(SharedString::from(format!("add-saved-{id}")))
                         .label(add_label)
                         .disabled(full || is_founder || in_court)
-                        .on_click(cx.listener(move |s, _, _, cx| s.add_saved_officer(&add_id, cx))),
+                        .on_click(cx.listener(move |s, _, _, cx| s.add_saved_officer(id, cx))),
                 )
                 .child(
                     Button::new(SharedString::from(format!("promote-saved-{id}")))
@@ -462,8 +515,11 @@ impl Editor {
                         })
                         .disabled(is_founder || full_for_promotion)
                         .on_click(cx.listener(move |s, _, window, cx| {
-                            if let Some(officer) = s.saved_officers.get(&promote_id).cloned() {
-                                let index = s.config.officers.iter().position(|o| o == &officer);
+                            if let Some(saved) = s.saved_officers.get(id) {
+                                let index = s.saved_officer_position(id);
+                                let mut officer =
+                                    index.map_or(saved, |i| &s.config.officers[i]).clone();
+                                officer.library_id = Some(id);
                                 s.promote_officer(officer, index, window, cx);
                             }
                         })),
@@ -471,9 +527,7 @@ impl Editor {
                 .child(
                     Button::new(SharedString::from(format!("delete-saved-{id}")))
                         .label("Delete saved copy")
-                        .on_click(
-                            cx.listener(move |s, _, _, cx| s.delete_saved_officer(&delete_id, cx)),
-                        ),
+                        .on_click(cx.listener(move |s, _, _, cx| s.delete_saved_officer(id, cx))),
                 ),
         )
     }

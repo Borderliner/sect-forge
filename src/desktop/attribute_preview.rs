@@ -72,6 +72,7 @@ impl Editor {
                 overrides,
                 self.attribute_mode,
                 items,
+                catalog.skills.as_ref().ok(),
             )
             .map_err(|e| format!("{e:#}"))
     }
@@ -231,6 +232,18 @@ impl Editor {
                                     .child(self.attribute_bars(cx)),
                             )
                             .child(self.trait_column(cx)),
+                    )
+                    // Where the game shows its Skills tab, below the attributes.
+                    .child(
+                        row_ui().pt_2().child(
+                            control("open-skill-tree", false)
+                                .h(ui_length(26.))
+                                .px_3()
+                                .child("Skill tree")
+                                .on_click(cx.listener(|this, _, window, cx| {
+                                    this.open_popup(super::Popup::Skills, window, cx)
+                                })),
+                        ),
                     ),
             )
     }

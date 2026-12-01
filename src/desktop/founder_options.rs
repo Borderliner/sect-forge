@@ -149,14 +149,11 @@ impl Editor {
                     .into_any_element();
             }
         };
-        let (current, tone) = match selected {
-            None => ("Class default", PAPER),
-            Some(key) => careers
-                .iter()
-                .find(|career| career.key == key)
-                .map_or(("Unavailable in this campaign", CINNABAR), |career| {
-                    (career.title.as_str(), GOLD)
-                }),
+        let chosen = selected.and_then(|key| careers.iter().find(|career| career.key == key));
+        let (current, tone) = match (chosen, selected) {
+            (Some(career), _) => (career.title.as_str(), GOLD),
+            (_, Some(_)) => ("Unavailable in this campaign", CINNABAR),
+            (_, None) => ("Class default", PAPER),
         };
         let query = self.query(cx);
         let editor = cx.weak_entity();
@@ -631,7 +628,15 @@ impl Editor {
                         })))
                     .child(self.heading("Recruit historical officers", 28.).flex_1())
                     .child(caption(format!("{} / {MAX_OFFICERS} places filled", self.config.officer_count()))))
-                .child(body("Serving officers transfer to your court. Absent and deceased characters are summoned as adults. Living children keep their age."));
+                .child(body("Serving officers transfer to your court. Absent and deceased characters are summoned as adults."))
+                .child(self.toggle(
+                    "adult-historical-recruits",
+                    "Start underage recruits as adults",
+                    "Selected historical children start at age 18 and can serve on turn one.",
+                    self.config.adult_historical_recruits,
+                    |s, _| s.config.adult_historical_recruits = !s.config.adult_historical_recruits,
+                    cx,
+                ));
             if self.library.is_none() {
                 return picker.child(self.game_notice(cx)).into_any_element();
             }
@@ -660,7 +665,7 @@ impl Editor {
                         .find(|c| c.0 == candidate.subtype)
                         .map(|c| c.1)
                         .unwrap_or(candidate.subtype.trim_start_matches("3k_general_"));
-                    let status = roster.recruit_status(key);
+                    let status = roster.recruit_status(key, self.config.adult_historical_recruits);
                     super::matches_text(&query, &[&candidate.name, key, &status, class])
                         .then_some((key, &candidate.name, class, status))
                 })
@@ -774,7 +779,10 @@ impl Editor {
                                     age: Some(DEFAULT_OFFICER_AGE),
                                     attributes: Default::default(),
                                     legendary: false,
-                                    character: Default::default(),
+                                    character: crate::config::CharacterBuild {
+                                        library_id: Some(uuid::Uuid::new_v4()),
+                                        ..Default::default()
+                                    },
                                 });
                                 s.edit_officer(i, window, cx);
                                 s.edited(cx);
@@ -788,7 +796,9 @@ impl Editor {
                     .map(|r| r.name.clone())
                     .unwrap_or_else(|| crate::relationships::display_key(key));
                 let status = match (roster, person) {
-                    (Some(r), Some(_)) => r.recruit_status(key),
+                    (Some(r), Some(_)) => {
+                        r.recruit_status(key, self.config.adult_historical_recruits)
+                    }
                     (Some(_), None) => "Unavailable in the selected campaign".into(),
                     _ => "Historical officer".into(),
                 };
@@ -1007,3 +1017,4 @@ impl Editor {
         }
     }
 }
+

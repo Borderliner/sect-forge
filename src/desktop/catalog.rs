@@ -80,6 +80,7 @@ pub(super) enum Catalog {
     Portraits,
     Traits,
     Careers,
+    Skills,
     Equipment,
     Workshop,
     Characters,
@@ -91,6 +92,7 @@ impl Catalog {
             Self::Portraits => "portraits",
             Self::Traits => "traits",
             Self::Careers => "careers",
+            Self::Skills => "skills",
             Self::Equipment => "items",
             Self::Workshop => "packs",
             Self::Characters => "characters",
@@ -100,7 +102,9 @@ impl Catalog {
     /// Results per page. Portraits, traits, careers and equipment scroll as one list.
     pub fn page_size(self, _view: CatalogView) -> usize {
         match self {
-            Self::Portraits | Self::Traits | Self::Careers | Self::Equipment => usize::MAX,
+            Self::Portraits | Self::Traits | Self::Careers | Self::Skills | Self::Equipment => {
+                usize::MAX
+            }
             Self::Workshop | Self::Characters => 40,
         }
     }

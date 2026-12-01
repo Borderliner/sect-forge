@@ -12,9 +12,9 @@ use crate::{
 
 const CEO_DATA: &str = "campaigns/ceo_data.ccd";
 
-/// Scripted awards respect world limits, including copies held by historical factions.
-/// Preplace single-copy items in 190 Expanded, where opening scripts can claim
-/// them before the new court is configured.
+/// Scripted awards respect world limits, including copies held by historical characters.
+/// Character-owned items must be created by their wearer's CEO manager on turn one.
+/// Faction-owned copies can be reserved in the faction inventory before opening scripts run.
 pub(super) fn prepare(
     bytes: Vec<u8>,
     config: &Config,
@@ -32,6 +32,15 @@ pub(super) fn prepare(
             }
         }
     }
+    requested.retain(|key, count| {
+        if !items[*key].character_owned {
+            return true;
+        }
+        // A faction-owned record for a personal item can't be equipped. It would
+        // also consume the world capacity needed for the character's own award.
+        keep_extra_capacity(capacity, key, *count);
+        false
+    });
     if requested.is_empty() {
         return Ok(bytes);
     }
@@ -67,8 +76,7 @@ pub(super) fn prepare(
         {
             reserve.push((key, missing));
             if config.expanded_compat {
-                let extra = capacity.entry(key.to_owned()).or_default();
-                *extra = (*extra).max(missing);
+                keep_extra_capacity(capacity, key, missing);
             }
         }
     }
@@ -153,6 +161,11 @@ pub(super) fn prepare(
     }
     edit.replace_int(counter, next);
     trom::finish_campaign(Edit::new(&frontend), edit)
+}
+
+fn keep_extra_capacity(capacity: &mut BTreeMap<String, u32>, key: &str, count: u32) {
+    let extra = capacity.entry(key.to_owned()).or_default();
+    *extra = (*extra).max(count);
 }
 
 /// Leave the original supply available to the campaign after adding the custom court's copies.

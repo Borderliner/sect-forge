@@ -11,6 +11,7 @@ use serde_json::Value;
 #[cfg(test)]
 mod campaign_tests;
 mod officers;
+mod skill_trees;
 mod starting_inventory;
 use crate::game::historical_officers::{self, RecruitCatalog};
 
@@ -125,6 +126,20 @@ pub fn build(game: &Game, config: Config, output: &Path, report: impl Fn(&str)) 
         .as_ref()
         .or(trom_packs.as_ref())
         .map(|[a, b]| [a, b]);
+    let skill_catalog = characters
+        .clone()
+        .any(|character| !character.skill_trees.is_empty())
+        .then(|| game.skill_trees(campaign_packs.as_slice().as_flattened()))
+        .transpose()?;
+    let founder_key = format!("{key}_leader");
+    if let Some(catalog) = &skill_catalog {
+        let mut trees = skill_trees::SkillTrees::default();
+        trees.copy(catalog, &config.character, &founder_key)?;
+        for (index, officer) in config.officers.iter().enumerate() {
+            trees.copy(catalog, &officer.character, &Officer::key(&key, index))?;
+        }
+        trees.write(&game.pack, &mut pack, &key)?;
+    }
     let recruits = if config.historical_officers.is_empty() {
         RecruitCatalog::new()
     } else {
@@ -204,6 +219,20 @@ pub fn build(game: &Game, config: Config, output: &Path, report: impl Fn(&str)) 
                 format!("Apply {}’s {} campaign playstyle", warlord.name, mode.key())
             })?;
         }
+        if let Some(project) = config.skill_trees.get(&mode)
+            && let Some(catalog) = &skill_catalog
+        {
+            generated = skill_trees::patch_founder(
+                &generated,
+                &founder_key,
+                mode,
+                catalog.resolve(project, mode)?,
+                project,
+            )
+            .with_context(|| format!("Set the founder’s {} skill tree", mode.label()))?;
+        }
+        let generated = officers::bring_historical_recruits_of_age(generated, &config, &key)
+            .with_context(|| format!("Set historical recruits' ages in {}", mode.key()))?;
         let generated = crate::relationships::prepare_startpos(
             generated,
             &config.relationships,
@@ -738,6 +767,12 @@ fn faction_rows(
                     if let Some(class) = class.and_then(|class| class.get(field(row, "game_mode")))
                     {
                         row.extend(class.0.clone());
+                    }
+                    if let Some(mode) = Mode::ALL
+                        .into_iter()
+                        .find(|mode| field(row, "game_mode") == mode.key())
+                    {
+                        skill_trees::assign(row, &format!("{key}_leader"), &config.character, mode);
                     }
                     if config.legendary_founder || !config.founder_attributes.is_empty() {
                         set_character_attributes(

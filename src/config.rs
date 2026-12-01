@@ -9,6 +9,7 @@ use regex::Regex;
 use serde::{Deserialize, Serialize};
 use sha2::{Digest, Sha256};
 use unicode_normalization::UnicodeNormalization;
+use uuid::Uuid;
 
 pub const BASE_KEY: &str = "sects_white_lotus";
 pub const BASE_ART: &str = "3k_main_art_set_generic_male_48_general_wood";
@@ -96,6 +97,8 @@ impl Attribute {
 #[derive(Clone, Debug, PartialEq, Eq, Deserialize, Serialize)]
 #[serde(rename_all = "camelCase")]
 pub struct CharacterBuild {
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub library_id: Option<Uuid>,
     #[serde(default)]
     pub art_set: String,
     #[serde(default)]
@@ -110,6 +113,16 @@ pub struct CharacterBuild {
     pub starting_ancillaries: BTreeMap<String, String>,
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub starting_career: Option<String>,
+    #[serde(default, skip_serializing_if = "BTreeMap::is_empty")]
+    pub skill_trees: BTreeMap<crate::startpos::Mode, SkillTree>,
+}
+
+#[derive(Clone, Debug, PartialEq, Eq, Deserialize, Serialize)]
+#[serde(rename_all = "camelCase")]
+pub struct SkillTree {
+    pub preset: String,
+    #[serde(default, skip_serializing_if = "BTreeMap::is_empty")]
+    pub replacements: BTreeMap<String, String>,
 }
 
 impl CharacterBuild {
@@ -123,6 +136,7 @@ impl CharacterBuild {
 impl Default for CharacterBuild {
     fn default() -> Self {
         Self {
+            library_id: None,
             art_set: String::new(),
             portrait_pack: None,
             portrait_model: None,
@@ -130,6 +144,7 @@ impl Default for CharacterBuild {
             starting_traits: Vec::new(),
             starting_career: None,
             starting_ancillaries: BTreeMap::new(),
+            skill_trees: BTreeMap::new(),
         }
     }
 }
@@ -299,6 +314,8 @@ pub struct Config {
     pub officers: Vec<Officer>,
     #[serde(default, skip_serializing_if = "BTreeSet::is_empty")]
     pub historical_officers: BTreeSet<String>,
+    #[serde(default, skip_serializing_if = "std::ops::Not::not")]
+    pub adult_historical_recruits: bool,
     #[serde(default, skip_serializing_if = "Vec::is_empty")]
     pub relationships: Vec<crate::relationships::Relationship>,
     pub primary_colour: String,
@@ -362,6 +379,7 @@ impl Default for Config {
             },
             officers: Vec::new(),
             historical_officers: BTreeSet::new(),
+            adult_historical_recruits: false,
             relationships: Vec::new(),
             primary_colour: "A34434".into(),
             secondary_colour: "D3AD6C".into(),
@@ -403,6 +421,16 @@ impl CharacterBuild {
                 .as_deref()
                 .is_none_or(|key| ART_SET.is_match(key)),
             "Invalid starting career key."
+        );
+        ensure!(
+            self.skill_trees.values().all(|tree| {
+                TRAIT.is_match(&tree.preset)
+                    && tree
+                        .replacements
+                        .iter()
+                        .all(|(node, skill)| TRAIT.is_match(node) && TRAIT.is_match(skill))
+            }),
+            "Invalid skill tree, node, or skill key."
         );
         ensure!(
             self.starting_traits.len() <= 3,

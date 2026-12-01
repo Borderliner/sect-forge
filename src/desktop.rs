@@ -51,6 +51,7 @@ use portrait_picker::{Gallery, PortraitFilters};
 mod name_generator;
 mod officer_library;
 mod relationship_editor;
+mod skill_editor;
 mod text_size;
 use text_size::{TextSize, ui_length};
 #[cfg(windows)]
@@ -161,6 +162,7 @@ struct CharacterCatalog {
     attributes: Result<game::attributes::AttributeCatalog, String>,
     traits: Result<Vec<Trait>, String>,
     equipment: Result<EquipmentCatalog, String>,
+    skills: Result<game::skills::SkillCatalog, String>,
 }
 
 impl CharacterCatalog {
@@ -170,6 +172,9 @@ impl CharacterCatalog {
             attributes: data.attributes().map_err(|e| format!("{e:#}")),
             traits: data.traits().map_err(|e| format!("{e:#}")),
             equipment: data.equipment().map_err(|e| format!("{e:#}")),
+            skills: game
+                .skill_trees(packs.as_slice().as_flattened())
+                .map_err(|e| format!("{e:#}")),
         })
     }
 }
@@ -205,6 +210,8 @@ enum Popup {
     Equipment(&'static str),
     /// Personal details: name, age and the other identity fields.
     Details,
+    /// The skill tree editor.
+    Skills,
 }
 
 #[derive(Clone, Copy, PartialEq, Eq)]
@@ -262,6 +269,8 @@ struct Editor {
     attribute_mode: crate::startpos::Mode,
     /// The header attribute whose base value is being edited.
     editing_attribute: Option<usize>,
+    /// The skill tree node being inspected.
+    skill_node: Option<String>,
     trait_category: Option<TraitCategory>,
     trait_view: CatalogView,
     career_view: CatalogView,
@@ -367,6 +376,7 @@ impl Editor {
                 &defaults.sect_name,
             ),
             character: crate::config::CharacterBuild {
+                library_id: Some(uuid::Uuid::new_v4()),
                 art_set: "3k_main_art_set_historical_zhao_yun_general".into(),
                 ..Default::default()
             },
@@ -534,6 +544,7 @@ impl Editor {
             equipment_filters: EquipmentFilters::default(),
             attribute_mode: crate::startpos::Mode::Romance,
             editing_attribute: None,
+            skill_node: None,
             trait_category: None,
             trait_view: CatalogView::Grid,
             career_view: CatalogView::Grid,
@@ -2059,7 +2070,7 @@ impl Editor {
         }
         // Personal details, career, portrait, traits and equipment all open in popups from
         // the character sheet, so nothing shows below it.
-        view        .into_any_element()
+        view.into_any_element()
     }
 
     fn founder_identity(&self, cx: &mut Context<Self>) -> Div {
@@ -3213,6 +3224,7 @@ impl Editor {
             None => self.character_tab(),
         };
         self.popup = Some((kind, back));
+        self.skill_node = None;
         self.set_character_tab(CharacterTab::Identity);
         self.set_results_page(0);
         self.clear_search(window, cx);
@@ -3257,6 +3269,7 @@ impl Editor {
             Popup::Career => ("Career", self.career_picker(window, cx)),
             Popup::Portrait => ("Portrait", self.portraits(cx)),
             Popup::Traits => ("Traits", self.traits(window, cx)),
+            Popup::Skills => ("Skill tree", self.skill_editor(window, cx)),
             Popup::Details => (
                 "Personal details",
                 div()

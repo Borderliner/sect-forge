@@ -15,6 +15,9 @@ pub(crate) struct Recruit {
 
 pub(crate) type RecruitCatalog = BTreeMap<String, Recruit>;
 
+pub(crate) const CAMPAIGN_ADULT_AGE: u32 = 16;
+pub(crate) const EARLY_RECRUIT_AGE: u32 = 18;
+
 pub(crate) fn catalog(sources: &Sources, loc: &Localization) -> Result<RecruitCatalog> {
     let mut modes = BTreeMap::<String, BTreeSet<String>>::new();
     for row in sources.effective(

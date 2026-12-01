@@ -121,6 +121,19 @@ fn equipment(
         .collect::<Vec<_>>();
     let items = world.one(&world.root, "ALL_OWNED_CEOS")?;
     let first = reserve(edit, counters, &[CEO_CQI], original_items.len())?;
+    // The slot stores its own CQI. The equipped CEO stores the link back to it.
+    let slots = donor.find(original, "CEO_EQUIPMENT_SLOT");
+    let first_slot = reserve(edit, counters, &[CEO_EQUIPMENT_SLOT_CQI], slots.len())?;
+    let slot_ids = slots
+        .iter()
+        .enumerate()
+        .map(|(index, slot)| {
+            Ok((
+                donor.id(&slot.fields()[0])?,
+                first_slot + u32::try_from(index)?,
+            ))
+        })
+        .collect::<Result<HashMap<_, _>>>()?;
     let mut ids = HashMap::new();
     for (index, group) in original_items.iter().enumerate() {
         let item = &group[1].fields()[0];
@@ -128,10 +141,18 @@ fn equipment(
     }
     for group in original_items {
         let fields = group[1].fields();
-        let changes = HashMap::from([
+        let mut changes = HashMap::from([
             (fields[0].start, integer(ids[&donor.id(&fields[0])?])),
             (fields[1].start, integer(new_manager_id)),
         ]);
+        let equipped_slot = fields.get(5).context("Missing owned CEO slot reference")?;
+        let old_slot = donor.id(equipped_slot)?;
+        if old_slot != 0 {
+            let new_slot = slot_ids
+                .get(&old_slot)
+                .context("Founder CEO refers to a slot outside its manager")?;
+            changes.insert(equipped_slot.start, integer(*new_slot));
+        }
         let mut bytes = Vec::new();
         for node in group {
             bytes.extend(edit.import(donor, node, &changes)?);
@@ -140,15 +161,9 @@ fn equipment(
     }
     let mut changes = remap_references(donor, original, &ids, &[("CEOS_BLOCK", &[0])])?;
     changes.insert(manager_field.start, integer(new_manager_id));
-    // Equipment slots have their own CQI space. Donor slot IDs already belong
-    // to other TROM characters, even when the associated CEO IDs are unique.
-    let slots = donor.find(original, "CEO_EQUIPMENT_SLOT");
-    let first_slot = reserve(edit, counters, &[CEO_EQUIPMENT_SLOT_CQI], slots.len())?;
-    for (index, slot) in slots.iter().enumerate() {
-        changes.insert(
-            slot.fields()[0].start,
-            integer(first_slot + u32::try_from(index)?),
-        );
+    for slot in slots {
+        let field = &slot.fields()[0];
+        changes.insert(field.start, integer(slot_ids[&donor.id(field)?]));
     }
     let mut bytes = integer(new_char);
     bytes.extend(edit.import(donor, original, &changes)?);

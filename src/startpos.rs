@@ -52,14 +52,25 @@ pub(crate) fn place_frontend_marker(
     edit.finish()
 }
 
-#[derive(Clone, Copy, PartialEq, Eq, Debug)]
+#[derive(
+    Clone, Copy, PartialEq, Eq, PartialOrd, Ord, Debug, serde::Serialize, serde::Deserialize,
+)]
+#[serde(rename_all = "lowercase")]
 pub enum Mode {
+    #[serde(rename = "records")]
     Historical,
     Romance,
 }
 
 impl Mode {
     pub const ALL: [Self; 2] = [Self::Historical, Self::Romance];
+
+    pub fn label(self) -> &'static str {
+        match self {
+            Self::Historical => "Records",
+            Self::Romance => "Romance",
+        }
+    }
 
     pub fn key(self) -> &'static str {
         match self {
