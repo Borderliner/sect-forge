@@ -300,6 +300,9 @@ struct Editor {
     app_icon: Option<Arc<RenderImage>>,
     zoom: f32,
     map_scroll: ScrollHandle,
+    /// A middle-button drag panning the settlement map: where it started, and the map's
+    /// scroll offset then.
+    map_drag: Option<(Point<Pixels>, Point<Pixels>)>,
     warlords: bool,
     playstyle_family: WarlordFamily,
     inspecting: Option<String>,
@@ -585,6 +588,7 @@ impl Editor {
             app_icon: None,
             zoom: 1.,
             map_scroll: ScrollHandle::new(),
+            map_drag: None,
             warlords: true,
             playstyle_family: WarlordFamily::Han,
             inspecting: None,
@@ -3706,6 +3710,25 @@ impl Editor {
         cx.notify();
     }
 
+    /// Pans the map while the middle button is held, as in the game.
+    fn drag_map(&mut self, event: &gpui::MouseMoveEvent, _: &mut Window, cx: &mut Context<Self>) {
+        let Some((start, offset)) = self.map_drag else {
+            return;
+        };
+        if event.pressed_button != Some(gpui::MouseButton::Middle) {
+            self.map_drag = None;
+            cx.notify();
+            return;
+        }
+        let max = self.map_scroll.max_offset();
+        let moved = offset + (event.position - start);
+        self.map_scroll.set_offset(point(
+            moved.x.clamp(-max.width, px(0.)),
+            moved.y.clamp(-max.height, px(0.)),
+        ));
+        cx.notify();
+    }
+
     fn wheel_map(&mut self, event: &ScrollWheelEvent, _: &mut Window, cx: &mut Context<Self>) {
         let delta = event.delta.pixel_delta(px(24.)).y;
         if delta != px(0.) && !event.modifiers.shift {
@@ -3952,6 +3975,24 @@ impl Editor {
                                             .size_full()
                                             .overflow_scroll()
                                             .track_scroll(&self.map_scroll)
+                                            .when(self.map_drag.is_some(), |viewport| {
+                                                viewport.cursor(gpui::CursorStyle::ClosedHand)
+                                            })
+                                            .on_mouse_move(cx.listener(Self::drag_map))
+                                            .on_mouse_up(
+                                                gpui::MouseButton::Middle,
+                                                cx.listener(|this, _, _, cx| {
+                                                    this.map_drag = None;
+                                                    cx.notify();
+                                                }),
+                                            )
+                                            .on_mouse_up_out(
+                                                gpui::MouseButton::Middle,
+                                                cx.listener(|this, _, _, cx| {
+                                                    this.map_drag = None;
+                                                    cx.notify();
+                                                }),
+                                            )
                                             .child(
                                                 // Make the hitbox cover the map and any empty viewport space.
                                                 div()
@@ -3960,6 +4001,18 @@ impl Editor {
                                                     .min_w(relative(1.))
                                                     .min_h(relative(1.))
                                                     .on_scroll_wheel(cx.listener(Self::wheel_map))
+                                                    // Hold the middle button and drag to pan.
+                                                    .on_mouse_down(
+                                                        gpui::MouseButton::Middle,
+                                                        cx.listener(|this, event: &gpui::MouseDownEvent, _, cx| {
+                                                            this.map_drag = Some((
+                                                                event.position,
+                                                                this.map_scroll.offset(),
+                                                            ));
+                                                            cx.stop_propagation();
+                                                            cx.notify();
+                                                        }),
+                                                    )
                                                     .child(map),
                                             ),
                                     )
@@ -3997,7 +4050,7 @@ impl Editor {
                                         row.child(legend(CINNABAR, "Guangxin · Han capital"))
                                     })
                                     .child(legend(PAPER, "Selected"))
-                                    .child(body("Scroll to zoom · Use scrollbars to pan")),
+                                    .child(body("Scroll to zoom · Hold the middle button and drag to pan")),
                             ),
                     )
                     .child(
