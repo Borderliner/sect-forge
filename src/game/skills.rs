@@ -31,6 +31,26 @@ pub(crate) struct SkillEffect {
     pub label: String,
     /// Pack index and path of the effect's icon.
     pub icon: Option<(usize, String)>,
+    /// The battle ability this effect grants, if any.
+    pub ability: Option<String>,
+    priority: i64,
+}
+
+/// A battle ability as the game's ability card describes it.
+pub(crate) struct Ability {
+    pub title: String,
+    /// The ability type, such as "Melee Attack".
+    pub kind: String,
+    pub icon: Option<(usize, String)>,
+    /// When the ability can be used, such as "In melee".
+    pub conditions: Vec<String>,
+    /// Stat changes while active: the value as shown, and the stat's name.
+    pub stats: Vec<(String, String)>,
+    pub duration: Option<f64>,
+    /// The base cooldown, before the character's own bonuses.
+    pub cooldown: Option<f64>,
+    /// Uses per battle, when limited.
+    pub uses: Option<i64>,
 }
 
 pub(crate) struct Node {
@@ -102,6 +122,8 @@ pub(crate) struct SkillCatalog {
     pub skills: BTreeMap<String, Skill>,
     /// Effects of each skill at each level.
     pub effects: BTreeMap<(String, i64), Vec<SkillEffect>>,
+    /// Battle abilities granted through skill effects.
+    pub abilities: BTreeMap<String, Ability>,
     pub links: Vec<Row>,
     available_skills: [BTreeSet<String>; 2],
     defaults: BTreeMap<(String, &'static str), String>,
@@ -276,11 +298,13 @@ impl Game {
             }
         }
         let links = source.effective(LINKS, &["parent_key", "child_key"])?;
-        let effects = self.skill_effects(&source, overlays)?;
+        let abilities = self.abilities(&source, overlays)?;
+        let effects = self.skill_effects(&source, overlays, &abilities)?;
         Ok(SkillCatalog {
             presets,
             skills,
             effects,
+            abilities,
             links,
             available_skills,
             defaults,
@@ -294,7 +318,19 @@ impl Game {
         &self,
         source: &Sources,
         overlays: &[&Pack],
+        abilities: &BTreeMap<String, Ability>,
     ) -> Result<BTreeMap<(String, i64), Vec<SkillEffect>>> {
+        // Effects that enable a battle ability, so the line can show that ability's card.
+        let enables: BTreeMap<String, String> = source
+            .effective(
+                "effect_bonus_value_unit_ability_junctions",
+                &["effect", "bonus_value_id", "unit_ability"],
+            )?
+            .into_iter()
+            .filter(|row| field(row, "bonus_value_id") == "enable")
+            .filter(|row| abilities.contains_key(field(row, "unit_ability")))
+            .map(|row| (field(&row, "effect").to_owned(), field(&row, "unit_ability").to_owned()))
+            .collect();
         let mut labels = self.effect_labels();
         for pack in overlays {
             let mut files: Vec<_> = pack
@@ -314,18 +350,14 @@ impl Game {
         let packs: Vec<&Pack> = std::iter::once(self.pack.as_ref())
             .chain(overlays.iter().copied())
             .collect();
-        let icons: BTreeMap<String, Option<(usize, String)>> = source
+        let icons: BTreeMap<String, (Option<(usize, String)>, i64)> = source
             .effective("effects", &["effect"])?
             .into_iter()
             .map(|row| {
                 let path = format!("ui/campaign ui/effect_bundles/{}", field(&row, "icon"));
-                let icon = packs
-                    .iter()
-                    .enumerate()
-                    .filter(|(_, pack)| pack.file(&path, false).is_some())
-                    .last()
-                    .map(|(index, _)| (index, path));
-                (field(&row, "effect").to_owned(), icon)
+                let icon = locate(&packs, path);
+                let priority = row["priority"].as_i64().unwrap_or_default();
+                (field(&row, "effect").to_owned(), (icon, priority))
             })
             .collect();
         let mut effects = BTreeMap::<(String, i64), Vec<SkillEffect>>::new();
@@ -347,14 +379,177 @@ impl Game {
                 .entry((field(&row, "character_skill_key").to_owned(), level))
                 .or_default();
             if !lines.iter().any(|line| line.label == label) {
+                let (icon, priority) = icons.get(effect).cloned().unwrap_or((None, 0));
+                let ability = enables.get(effect).cloned();
+                // As in the game, an ability line shows the ability's own icon.
+                let icon = ability
+                    .as_ref()
+                    .and_then(|key| abilities.get(key))
+                    .and_then(|ability| ability.icon.clone())
+                    .or(icon);
                 lines.push(SkillEffect {
                     label,
-                    icon: icons.get(effect).cloned().flatten(),
+                    icon,
+                    ability,
+                    priority,
                 });
             }
         }
+        // The game lists a skill's effects by their priority.
+        for lines in effects.values_mut() {
+            lines.sort_by_key(|line| line.priority);
+        }
         Ok(effects)
     }
+
+    /// Battle abilities with the details the game's ability card shows.
+    fn abilities(&self, source: &Sources, overlays: &[&Pack]) -> Result<BTreeMap<String, Ability>> {
+        let mut labels = Localization::new();
+        for table in [
+            "unit_abilities",
+            "unit_ability_types",
+            "special_ability_invalid_usage_flags",
+            "unit_stat_localisations",
+        ] {
+            let path = format!("text/db/{table}__.loc");
+            labels.extend(
+                localization(&self.pack, &path)
+                    .or_else(|_| localization(&open_pack(&self.local_en)?, &path))
+                    .unwrap_or_default(),
+            );
+        }
+        for pack in overlays {
+            let mut files: Vec<_> = pack
+                .files()
+                .keys()
+                .filter(|p| p.ends_with(".loc"))
+                .collect();
+            files.sort_unstable();
+            for path in files {
+                labels.extend(localization(pack, path)?.into_iter().filter(|(key, _)| {
+                    key.starts_with("unit_abilit")
+                        || key.starts_with("special_ability_invalid_usage_flags_")
+                        || key.starts_with("unit_stat_localisations_")
+                }));
+            }
+        }
+        let text = |key: String| labels.get(&key).filter(|v| !v.trim().is_empty()).cloned();
+        let packs: Vec<&Pack> = std::iter::once(self.pack.as_ref())
+            .chain(overlays.iter().copied())
+            .collect();
+        let types: BTreeMap<String, Row> = source
+            .effective("unit_ability_types", &["key"])?
+            .into_iter()
+            .map(|row| (field(&row, "key").to_owned(), row))
+            .collect();
+        let specials: BTreeMap<String, Row> = source
+            .effective("unit_special_abilities", &["key"])?
+            .into_iter()
+            .map(|row| (field(&row, "key").to_owned(), row))
+            .collect();
+        let mut phases = BTreeMap::<String, Vec<(i64, String)>>::new();
+        for row in source.effective(
+            "special_ability_to_special_ability_phase_junctions",
+            &["special_ability", "phase"],
+        )? {
+            phases
+                .entry(field(&row, "special_ability").to_owned())
+                .or_default()
+                .push((row["order"].as_i64().unwrap_or_default(), field(&row, "phase").to_owned()));
+        }
+        let phase_rows: BTreeMap<String, Row> = source
+            .effective("special_ability_phases", &["id"])?
+            .into_iter()
+            .map(|row| (field(&row, "id").to_owned(), row))
+            .collect();
+        let mut stats = BTreeMap::<String, Vec<Row>>::new();
+        for row in source.effective("special_ability_phase_stat_effects", &["phase", "stat"])? {
+            stats.entry(field(&row, "phase").to_owned()).or_default().push(row);
+        }
+        let mut flags = BTreeMap::<String, Vec<String>>::new();
+        for row in source.effective(
+            "special_ability_to_invalid_usage_flags",
+            &["special_ability", "invalid_usage_flag"],
+        )? {
+            let flag = field(&row, "invalid_usage_flag");
+            if let Some(label) = text(format!(
+                "special_ability_invalid_usage_flags_alt_description_{flag}"
+            )) {
+                flags
+                    .entry(field(&row, "special_ability").to_owned())
+                    .or_default()
+                    .push(label);
+            }
+        }
+        let mut abilities = BTreeMap::new();
+        for row in source.effective("unit_abilities", &["key"])? {
+            let key = field(&row, "key");
+            let kind_key = field(&row, "type");
+            let kind = types.get(kind_key);
+            let icon = kind
+                .map(|kind| field(kind, "icon_path").to_owned())
+                .filter(|path| !path.is_empty())
+                .and_then(|path| locate(&packs, path));
+            let special = specials.get(key);
+            let mut order = phases.remove(key).unwrap_or_default();
+            order.sort();
+            let mut lines = Vec::new();
+            for (_, phase) in &order {
+                for stat in stats.get(phase).into_iter().flatten() {
+                    let name = field(stat, "stat");
+                    let value = stat["value"].as_f64().unwrap_or_default();
+                    let shown = if field(stat, "how") == "mult" {
+                        format!("{:+}%", ((value - 1.) * 100.).round())
+                    } else {
+                        format!("{value:+}")
+                    };
+                    let label = text(format!("unit_stat_localisations_onscreen_name_{name}"))
+                        .unwrap_or_else(|| words(name.trim_start_matches("scalar_").trim_start_matches("stat_")));
+                    lines.push((shown, label));
+                }
+            }
+            let duration = special
+                .and_then(|s| s["active_time"].as_f64())
+                .filter(|t| *t > 0.)
+                .or_else(|| {
+                    order
+                        .first()
+                        .and_then(|(_, phase)| phase_rows.get(phase))
+                        .and_then(|p| p["duration"].as_f64())
+                        .filter(|t| *t > 0.)
+                });
+            abilities.insert(
+                key.to_owned(),
+                Ability {
+                    title: text(format!("unit_abilities_onscreen_name_{key}"))
+                        .unwrap_or_else(|| words(key)),
+                    kind: text(format!("unit_ability_types_onscreen_name_{kind_key}"))
+                        .unwrap_or_default(),
+                    icon,
+                    conditions: flags.remove(key).unwrap_or_default(),
+                    stats: lines,
+                    duration,
+                    cooldown: special
+                        .and_then(|s| s["recharge_time"].as_f64())
+                        .filter(|t| *t > 0.),
+                    uses: special
+                        .and_then(|s| s["num_uses"].as_i64())
+                        .filter(|uses| *uses > 0),
+                },
+            );
+        }
+        Ok(abilities)
+    }
+}
+
+/// The last pack (overlays win) that holds `path`, with its index.
+fn locate(packs: &[&Pack], path: String) -> Option<(usize, String)> {
+    packs
+        .iter()
+        .enumerate()
+        .filter(|(_, pack)| pack.file(&path, false).is_some())
+        .last()
+        .map(|(index, _)| (index, path))
 }
 
 fn usable(tree: &Preset, mode: Mode) -> bool {

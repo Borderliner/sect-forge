@@ -256,24 +256,31 @@ impl SkillCard {
 
 impl Render for SkillCard {
     fn render(&mut self, _: &mut Window, cx: &mut Context<Self>) -> impl IntoElement {
+        // As in the game: the skill's card, then a card for each battle ability it grants.
+        let cards = col().gap_2();
         let card = super::hover_card::frame().w(ui_length(380.)).gap_3();
         let Some(editor) = self.editor.upgrade() else {
-            return card;
+            return cards;
         };
         let editor = editor.read(cx);
         let Some((catalog, preset, saved)) = editor.current_skill_tree() else {
-            return card;
+            return cards;
         };
         let Some(node) = preset
             .nodes(editor.attribute_mode)
             .find(|node| node.key() == self.node)
         else {
-            return card;
+            return cards;
         };
         let current = node.chosen(saved);
         let Some(skill) = catalog.skills.get(current) else {
-            return card;
+            return cards;
         };
+        let effects = catalog.effects_at(current, node.points());
+        let abilities: Vec<_> = effects
+            .iter()
+            .filter_map(|effect| catalog.abilities.get(effect.ability.as_ref()?))
+            .collect();
         let icon = skill
             .icon
             .as_ref()
@@ -284,7 +291,7 @@ impl Render for SkillCard {
             (false, true) => Some("Swapped in"),
             (false, false) => None,
         };
-        card.child(
+        let card = card.child(
             row_ui()
                 .gap_3()
                 .items_center()
@@ -312,8 +319,7 @@ impl Render for SkillCard {
                 ),
         )
         .children(
-            catalog
-                .effects_at(current, node.points())
+            effects
                 .iter()
                 .map(|effect| {
                     row_ui()
@@ -349,6 +355,103 @@ impl Render for SkillCard {
                             .text_color(rgb(DESCRIPTION)),
                     ),
             )
-        })
+        });
+        cards
+            .child(card)
+            .children(abilities.into_iter().map(|ability| ability_card(&editor, ability)))
     }
+}
+
+/// The game's ability card: icon, name and type, when it can be used, its stat changes,
+/// and its duration and cooldown.
+fn ability_card(editor: &Editor, ability: &crate::game::skills::Ability) -> Div {
+    let icon = ability
+        .icon
+        .as_ref()
+        .and_then(|(index, path)| editor.catalog_art(*index, path));
+    let divider = || div().h(px(1.)).bg(rgb(LINE));
+    let figure = |value: String, label: String, tone: u32| {
+        row_ui()
+            .gap_3()
+            .child(
+                super::body(value)
+                    .w(ui_length(64.))
+                    .flex_shrink_0()
+                    .text_color(rgb(tone))
+                    .font_weight(gpui::FontWeight::BOLD),
+            )
+            .child(super::body(label).text_color(rgb(PAPER)))
+    };
+    let mut timing = Vec::new();
+    if let Some(duration) = ability.duration {
+        timing.push((format!("{duration}s"), "Duration".to_owned()));
+    }
+    if let Some(cooldown) = ability.cooldown {
+        timing.push((format!("{cooldown}s"), "Base cooldown".to_owned()));
+    }
+    if let Some(uses) = ability.uses {
+        timing.push((uses.to_string(), "Uses per battle".to_owned()));
+    }
+    super::hover_card::frame()
+        .w(ui_length(380.))
+        .gap_3()
+        .child(
+            row_ui()
+                .gap_3()
+                .items_center()
+                .child(
+                    div()
+                        .size(ui_length(52.))
+                        .flex_shrink_0()
+                        .rounded_full()
+                        .overflow_hidden()
+                        .child(picture(icon, "◇", ObjectFit::Contain)),
+                )
+                .child(
+                    col()
+                        .gap_1()
+                        .child(
+                            super::body(ability.title.to_uppercase())
+                                .font_weight(gpui::FontWeight::BOLD)
+                                .text_color(rgb(PAPER)),
+                        )
+                        .when(!ability.kind.is_empty(), |title| {
+                            title.child(super::body(ability.kind.clone()).text_color(rgb(PAPER)))
+                        }),
+                ),
+        )
+        .when(!ability.conditions.is_empty(), |card| {
+            card.child(
+                col()
+                    .gap_1()
+                    .child(
+                        super::body("Can use if:")
+                            .font_weight(gpui::FontWeight::BOLD)
+                            .text_color(rgb(PAPER)),
+                    )
+                    .children(
+                        ability
+                            .conditions
+                            .iter()
+                            .map(|condition| super::body(condition.clone()).text_color(rgb(PAPER))),
+                    ),
+            )
+        })
+        .when(!ability.stats.is_empty(), |card| {
+            card.child(divider()).child(col().gap_1().children(ability.stats.iter().map(
+                |(value, label)| {
+                    let tone = if value.starts_with('-') { 0xd05a4e } else { PAPER };
+                    figure(value.clone(), label.clone(), tone)
+                },
+            )))
+        })
+        .when(!timing.is_empty(), |card| {
+            card.child(divider()).child(
+                col()
+                    .gap_1()
+                    .children(timing.into_iter().map(|(value, label)| {
+                        figure(value, label, super::MUTED)
+                    })),
+            )
+        })
 }
