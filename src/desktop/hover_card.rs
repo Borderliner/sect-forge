@@ -7,10 +7,11 @@ use super::{
     ui_length,
 };
 
-/// The frame shared by every hover card.
+/// The frame shared by every hover card. Tooltips are laid out at their minimum content
+/// size, so the card needs a definite width for long text to wrap to a consistent height.
 pub(super) fn frame() -> Div {
     col()
-        .max_w(ui_length(380.))
+        .w(ui_length(360.))
         .p_3()
         .gap_2()
         .bg(rgb(CARD))
@@ -18,6 +19,10 @@ pub(super) fn frame() -> Div {
         .border_color(rgb(LINE))
         .rounded(px(6.))
         .shadow_lg()
+}
+
+pub(super) fn description(text: &str) -> Div {
+    body(text.to_owned()).w_full().flex_shrink_0()
 }
 
 fn effect_lines<'a>(effects: impl Iterator<Item = &'a str>) -> Div {
@@ -39,6 +44,8 @@ fn effect_lines<'a>(effects: impl Iterator<Item = &'a str>) -> Div {
         })
         .collect();
     col()
+        .w_full()
+        .flex_shrink_0()
         .gap_1()
         .children(lines)
         .when(!any, |details| {
@@ -96,7 +103,7 @@ impl Render for HoverCard {
                         ),
                 )
                 .when(!career.description.is_empty(), |card| {
-                    card.child(body(career.description.clone()))
+                    card.child(description(&career.description))
                 })
                 .child(effect_lines(
                     career.effects.iter().map(|effect| effect.label.as_str()),
@@ -152,7 +159,7 @@ impl Render for HoverCard {
                         ),
                 )
                 .when(!item.description.is_empty(), |card| {
-                    card.child(body(item.description.clone()))
+                    card.child(description(&item.description))
                 })
                 .child(effect_lines(item.effects.iter().map(String::as_str)))
             }

@@ -478,7 +478,7 @@ impl Render for EquipmentTooltip {
                         ),
                 ),
         )
-        .child(super::equipment_stat_lines(item, None))
+        .child(super::equipment_stat_lines(item, None).w_full().flex_shrink_0())
         .when_some(item.armour_model_note(None), |card, note| {
             card.child(body(note).text_color(rgb(JADE)))
         })
@@ -488,7 +488,7 @@ impl Render for EquipmentTooltip {
                 .map(|set| super::equipment_set_lines(set, &self.worn)),
         )
         .when(!item.description.is_empty(), |card| {
-            card.child(body(item.description.clone()))
+            card.child(super::hover_card::description(&item.description))
         })
     }
 }
