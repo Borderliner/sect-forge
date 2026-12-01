@@ -5,11 +5,16 @@ use crate::startpos::Mode;
 use gpui::FontWeight;
 
 /// The character sheet's portrait sits behind the equipment column, from `PORTRAIT_LEFT`,
-/// `PORTRAIT_WIDTH` wide. Sizes are at the default text size.
-const PORTRAIT_LEFT: f32 = 56.;
-const PORTRAIT_WIDTH: f32 = 300.;
-const SLOT_COLUMN_WIDTH: f32 = 120.;
-const SLOT_SIZE: f32 = 64.;
+/// `PORTRAIT_WIDTH` wide, as tall as the sheet. As in the game, the details start over
+/// the portrait's right side, `PORTRAIT_REACH` of its width across. Sizes are at the
+/// default text size.
+const PORTRAIT_LEFT: f32 = 40.;
+const PORTRAIT_WIDTH: f32 = 460.;
+const PORTRAIT_REACH: f32 = 0.8;
+const SLOT_COLUMN_WIDTH: f32 = 130.;
+const SLOT_SIZE: f32 = 76.;
+/// The thick gold-rimmed ring around equipped items.
+const SLOT_RING: f32 = 5.;
 
 /// The game's gold for legendary characters' names.
 const LEGENDARY_GOLD: u32 = 0xd2ab55;
@@ -138,7 +143,7 @@ impl Editor {
 
             // Room for the rest of the portrait beside the equipment column.
             .child(div().flex_shrink_0().w(px(
-                (PORTRAIT_LEFT + PORTRAIT_WIDTH - SLOT_COLUMN_WIDTH) * factor,
+                (PORTRAIT_LEFT + PORTRAIT_WIDTH * PORTRAIT_REACH - SLOT_COLUMN_WIDTH) * factor,
             )))
             .child(
                 col()
@@ -325,12 +330,15 @@ impl Editor {
         let worn = self.worn_equipment();
         let catalog = self.equipment_catalog().ok();
         let editor = cx.weak_entity();
+        // As in the game, the column sits low, ending level with the bottom of the sheet.
         col()
             .w(px(SLOT_COLUMN_WIDTH * factor))
             .flex_shrink_0()
-            .gap_2()
+            .justify_end()
+            .gap_3()
             .items_center()
-            .py_1()
+            .pt(px(SLOT_SIZE * factor))
+            .pb_1()
             .children(ORDER.map(|slot| {
                 let key = worn.get(slot).cloned();
                 let item = key
@@ -353,7 +361,7 @@ impl Editor {
                         div()
                             .size(px(SLOT_SIZE * factor))
                             .rounded_full()
-                            .border_3()
+                            .border(px(SLOT_RING * factor))
                             .border_color(rgb(ring))
                             .bg(rgb(INK))
                             .overflow_hidden()
