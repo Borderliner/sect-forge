@@ -53,6 +53,9 @@ mod text_size;
 use text_size::{TextSize, ui_length};
 #[cfg(windows)]
 mod updater;
+#[cfg(target_os = "macos")]
+#[path = "desktop/updater_macos.rs"]
+mod updater;
 mod warlord_picker;
 use catalog::{Catalog, CatalogPage, CatalogView, RARITIES, TRAIT_CATEGORIES};
 use equipment_picker::EquipmentFilters;
@@ -275,7 +278,7 @@ struct Editor {
     saved_officers: officer_library::SavedOfficers,
     officer_notice: Option<(String, u32)>,
     relationship_editor: relationship_editor::RelationshipEditor,
-    #[cfg(windows)]
+    #[cfg(any(windows, target_os = "macos"))]
     update_status: updater::Status,
     search: Entity<InputState>,
     pack_search: Entity<InputState>,
@@ -532,14 +535,14 @@ impl Editor {
             saved_officers: Default::default(),
             officer_notice: None,
             relationship_editor: Default::default(),
-            #[cfg(windows)]
+            #[cfg(any(windows, target_os = "macos"))]
             update_status: updater::Status::Current,
             search,
             pack_search,
             subscriptions,
         };
         editor.load_game(cx);
-        #[cfg(windows)]
+        #[cfg(any(windows, target_os = "macos"))]
         editor.check_for_update(cx);
         editor
     }
@@ -1564,12 +1567,12 @@ impl Editor {
     }
 
     fn update_notice(&self, cx: &mut Context<Self>) -> Option<AnyElement> {
-        #[cfg(not(windows))]
+        #[cfg(not(any(windows, target_os = "macos")))]
         {
             let _ = cx;
             None
         }
-        #[cfg(windows)]
+        #[cfg(any(windows, target_os = "macos"))]
         {
             let status = match &self.update_status {
                 updater::Status::Available(update) => {
@@ -1582,11 +1585,35 @@ impl Editor {
                         .into_any_element()
                 }
                 updater::Status::Downloading => {
-                    return Some(body("Downloading update…").into_any_element());
+                    #[cfg(windows)]
+                    let text = "Downloading update…";
+                    #[cfg(target_os = "macos")]
+                    let text = "Building update… This can take a few minutes.";
+                    return Some(body(text).into_any_element());
                 }
+                #[cfg(windows)]
                 updater::Status::Ready => {
                     return Some(
                         notice("Update installs when you close Sect Forge.", JADE)
+                            .into_any_element(),
+                    );
+                }
+                #[cfg(target_os = "macos")]
+                updater::Status::Ready => {
+                    return Some(
+                        col()
+                            .gap_1()
+                            .child(notice("Update installed.", JADE))
+                            .child(
+                                Button::new("restart-after-update")
+                                    .small()
+                                    .outline()
+                                    .label("Restart Sect Forge")
+                                    .on_click(|_, _, cx| match updater::relaunch() {
+                                        Ok(()) => cx.quit(),
+                                        Err(error) => eprintln!("{error:#}"),
+                                    }),
+                            )
                             .into_any_element(),
                     );
                 }
@@ -1623,7 +1650,7 @@ impl Editor {
         }
     }
 
-    #[cfg(windows)]
+    #[cfg(any(windows, target_os = "macos"))]
     fn check_for_update(&mut self, cx: &mut Context<Self>) {
         if !matches!(
             self.update_status,
@@ -1650,7 +1677,7 @@ impl Editor {
         cx.notify();
     }
 
-    #[cfg(windows)]
+    #[cfg(any(windows, target_os = "macos"))]
     fn stage_update(&mut self, update: Arc<updater::Update>, cx: &mut Context<Self>) {
         if !matches!(self.update_status, updater::Status::Available(_)) {
             return;
