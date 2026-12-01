@@ -837,121 +837,137 @@ impl Editor {
                 )
             }))
             .children(self.config.officers.iter().enumerate().map(|(index, o)| {
-                let class = CLASSES
-                    .iter()
-                    .find(|c| c.0 == o.subtype)
-                    .unwrap_or(&CLASSES[0]);
-                // Clicking anywhere on the card edits the officer; its buttons stop the click.
-                panel()
-                    .id(SharedString::from(format!("officer-card-{index}")))
-                    .cursor_pointer()
-                    .hover(|card| card.border_color(rgb(0x806742)))
-                    .on_click(cx.listener(move |s, _, window, cx| {
-                        s.edit_officer(index, window, cx)
-                    }))
-                    .child(
-                    row_ui()
-                        .gap_4()
-                        .items_start()
-                        .flex_wrap()
-                        .child(
-                            col()
-                                .gap_2()
-                                .w(ui_length(170.))
-                                .child(self.officer_portrait(index, o, cx))
-                                .child(
-                                    body(format!("{} {}", o.surname, o.forename))
-                                        .text_color(rgb(PAPER))
-                                        .font_weight(gpui::FontWeight::SEMIBOLD),
-                                )
-                                .child(
-                                    row_ui()
-                                        .gap_2()
-                                        .items_center()
-                                        .child(dot(class.3, 9.))
-                                        .child(caption(class.1)),
-                                )
-                                .child(caption(format!(
-                                    "{} traits · {} equipped",
-                                    o.starting_traits.len(),
-                                    o.starting_ancillaries.len()
-                                ))),
-                        )
-                        // The same attributes and traits as the character sheet, read-only.
-                        .child({
-                            let factor = self.text_size.factor();
-                            let scope = format!("officer-{index}");
-                            row_ui()
-                                .flex_1()
-                                .gap(px(super::attribute_preview::STATS_GAP * factor))
-                                .items_start()
-                                .child(
-                                    gpui::div()
-                                        .w(px(super::attribute_preview::STATS_WIDTH * factor))
-                                        .flex_shrink_0()
-                                        .child(self.attribute_block(
-                                            self.officer_attributes(o),
-                                            false,
-                                            &scope,
-                                            cx,
-                                        )),
-                                )
-                                .child(self.trait_list(&o.starting_traits, false, &scope, cx))
-                        })
-                        .child(
-                            col()
-                                .gap_2()
-                                .items_start()
-                                .child(
-                            control(format!("edit-officer-{index}"), false)
-                                .child("Edit character")
-                                .on_click(cx.listener(move |s, _, window, cx| {
-                                    cx.stop_propagation();
-                                    s.edit_officer(index, window, cx)
-                                })),
-                        )
-                        .child(
-                            control(format!("save-officer-{index}"), false)
-                                .child("Save to library")
-                                .on_click(cx.listener(move |s, _, _, cx| {
-                                    cx.stop_propagation();
-                                    s.save_to_officer_library(Some(index), cx);
-                                })),
-                        )
-                        .child(
-                            control(format!("promote-officer-{index}"), false)
-                                .child("Make founder")
-                                .on_click(cx.listener(move |s, _, window, cx| {
-                                    cx.stop_propagation();
-                                    if let Some(officer) = s.config.officers.get(index).cloned() {
-                                        s.promote_officer(officer, Some(index), window, cx);
-                                    }
-                                })),
-                        )
-                        .child(
-                            control(format!("remove-officer-{index}"), false)
-                                .child("Remove")
-                                .on_click(cx.listener(move |s, _, _, cx| {
-                                    cx.stop_propagation();
-                                    s.config.officers.remove(index);
-                                    crate::relationships::remove_officer(
-                                        &mut s.config.relationships,
-                                        index,
-                                    );
-                                    s.relationship_editor.clear_selection();
-                                    s.edited(cx);
-                                })),
-                        ),
-                        ),
-                )
+                let buttons = vec![
+                    control(format!("edit-officer-{index}"), false)
+                        .child("Edit character")
+                        .on_click(cx.listener(move |s, _, window, cx| {
+                            cx.stop_propagation();
+                            s.edit_officer(index, window, cx)
+                        }))
+                        .into_any_element(),
+                    control(format!("save-officer-{index}"), false)
+                        .child("Save to library")
+                        .on_click(cx.listener(move |s, _, _, cx| {
+                            cx.stop_propagation();
+                            s.save_to_officer_library(Some(index), cx);
+                        }))
+                        .into_any_element(),
+                    control(format!("promote-officer-{index}"), false)
+                        .child("Make founder")
+                        .on_click(cx.listener(move |s, _, window, cx| {
+                            cx.stop_propagation();
+                            if let Some(officer) = s.config.officers.get(index).cloned() {
+                                s.promote_officer(officer, Some(index), window, cx);
+                            }
+                        }))
+                        .into_any_element(),
+                    control(format!("remove-officer-{index}"), false)
+                        .child("Remove")
+                        .on_click(cx.listener(move |s, _, _, cx| {
+                            cx.stop_propagation();
+                            s.config.officers.remove(index);
+                            crate::relationships::remove_officer(
+                                &mut s.config.relationships,
+                                index,
+                            );
+                            s.relationship_editor.clear_selection();
+                            s.edited(cx);
+                        }))
+                        .into_any_element(),
+                ];
+                self.officer_card(&format!("officer-{index}"), o, Some(index), buttons, cx)
             }))
             .into_any_element()
     }
 
-    /// An officer's portrait. Clicking it opens their Portrait tab.
+    /// An officer's card, shared by Starting officers and the Officer Library: portrait,
+    /// name, class and counts, the character sheet's attributes and traits (read-only),
+    /// and the page's own `buttons` on the right. With `editing`, the officer is in this
+    /// project's court at that index: clicking the card edits them and clicking the
+    /// portrait opens the portrait picker.
+    pub(super) fn officer_card(
+        &self,
+        scope: &str,
+        o: &Officer,
+        editing: Option<usize>,
+        buttons: Vec<gpui::AnyElement>,
+        cx: &mut Context<Self>,
+    ) -> Stateful<Div> {
+        let class = CLASSES
+            .iter()
+            .find(|c| c.0 == o.subtype)
+            .unwrap_or(&CLASSES[0]);
+        let factor = self.text_size.factor();
+        let age = o
+            .age
+            .map_or_else(|| "Random age".to_owned(), |age| format!("Age {age}"));
+        panel()
+            .id(SharedString::from(format!("{scope}-card")))
+            .when_some(editing, |card, index| {
+                // Clicking anywhere on the card edits the officer; its buttons stop the click.
+                card.cursor_pointer()
+                    .hover(|card| card.border_color(rgb(0x806742)))
+                    .on_click(cx.listener(move |s, _, window, cx| {
+                        s.edit_officer(index, window, cx)
+                    }))
+            })
+            .child(
+                row_ui()
+                    .gap_4()
+                    .items_start()
+                    .flex_wrap()
+                    .child(
+                        col()
+                            .gap_2()
+                            .w(ui_length(170.))
+                            .child(self.officer_portrait(scope, editing, o, cx))
+                            .child(
+                                body(format!("{} {}", o.surname, o.forename))
+                                    .text_color(rgb(PAPER))
+                                    .font_weight(gpui::FontWeight::SEMIBOLD),
+                            )
+                            .when(!o.title.is_empty(), |c| c.child(caption(o.title.clone())))
+                            .child(
+                                row_ui()
+                                    .gap_2()
+                                    .items_center()
+                                    .child(dot(class.3, 9.))
+                                    .child(caption(class.1)),
+                            )
+                            .child(caption(format!(
+                                "{age} · {} traits · {} equipped",
+                                o.starting_traits.len(),
+                                o.starting_ancillaries.len()
+                            ))),
+                    )
+                    // The same attributes and traits as the character sheet, read-only.
+                    .child(
+                        row_ui()
+                            .flex_1()
+                            .gap(px(super::attribute_preview::STATS_GAP * factor))
+                            .items_start()
+                            .child(
+                                gpui::div()
+                                    .w(px(super::attribute_preview::STATS_WIDTH * factor))
+                                    .flex_shrink_0()
+                                    .child(self.attribute_block(
+                                        self.officer_attributes(o),
+                                        false,
+                                        scope,
+                                        cx,
+                                    )),
+                            )
+                            .child(self.trait_list(&o.starting_traits, false, scope, cx)),
+                    )
+                    .child(col().gap_2().items_start().children(buttons)),
+            )
+    }
+
+    /// An officer's portrait. With `editing`, clicking it opens their portrait picker.
     fn officer_portrait(
         &self,
-        index: usize,
+        scope: &str,
+        editing: Option<usize>,
         officer: &Officer,
         cx: &mut Context<Self>,
     ) -> Stateful<Div> {
@@ -965,12 +981,12 @@ impl Editor {
         let factor = self.text_size.factor();
         // No frame, like the character sheet's portrait.
         gpui::div()
-            .id(SharedString::from(format!("officer-portrait-{index}")))
+            .id(SharedString::from(format!("{scope}-portrait")))
             .w(px(120. * factor))
             .h(px(150. * factor))
             .flex()
             .flex_col()
-            .cursor_pointer()
+            .when(editing.is_some(), |portrait| portrait.cursor_pointer())
             .child(match art {
                 Some(art) => gpui::div().size_full().flex().child(super::picture(
                     Some(art),
@@ -989,12 +1005,14 @@ impl Editor {
                         "Loading portrait"
                     })),
             })
-            .on_click(cx.listener(move |s, _, window, cx| {
-                cx.stop_propagation();
-                s.edit_officer(index, window, cx);
-                s.open_popup(super::Popup::Portrait, window, cx);
-                cx.notify();
-            }))
+            .when_some(editing, |portrait, index| {
+                portrait.on_click(cx.listener(move |s, _, window, cx| {
+                    cx.stop_propagation();
+                    s.edit_officer(index, window, cx);
+                    s.open_popup(super::Popup::Portrait, window, cx);
+                    cx.notify();
+                }))
+            })
     }
 
     fn remove_historical_officer(&mut self, key: &str) {

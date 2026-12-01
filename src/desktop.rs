@@ -796,6 +796,14 @@ impl Editor {
                 needed.push(officer.portrait_pack.clone());
             }
         }
+        // The Officer Library shows every saved officer's portrait.
+        if self.page == Page::Library {
+            for (_, officer) in self.saved_officers.entries() {
+                if !needed.contains(&officer.portrait_pack) {
+                    needed.push(officer.portrait_pack.clone());
+                }
+            }
+        }
         self.galleries.retain(|path, gallery| {
             if needed.contains(path) {
                 return true;
@@ -845,7 +853,12 @@ impl Editor {
                                     .config
                                     .officers
                                     .iter()
-                                    .any(|officer| officer.portrait_pack == path);
+                                    .any(|officer| officer.portrait_pack == path)
+                                || (editor.page == Page::Library
+                                    && editor
+                                        .saved_officers
+                                        .entries()
+                                        .any(|(_, officer)| officer.portrait_pack == path));
                             if wanted {
                                 editor.galleries.insert(path, result);
                                 cx.notify();

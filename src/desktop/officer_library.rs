@@ -7,7 +7,7 @@ use uuid::Uuid;
 
 use super::{
     CINNABAR, CLASSES, Catalog, CharacterTab, Editor, Gender, JADE, Page, body, caption, col,
-    dot, folders, matches_text, panel, row_ui, ui_length,
+    folders, matches_text, row_ui,
 };
 use crate::config::{BASE_ART, DEFAULT_OFFICER_AGE, MAX_OFFICERS, Officer, app_dir};
 
@@ -137,6 +137,11 @@ pub(super) struct SavedOfficers {
 }
 
 impl SavedOfficers {
+    /// Every saved officer with its library id.
+    pub(super) fn entries(&self) -> impl Iterator<Item = &(Uuid, Officer)> {
+        self.entries.iter()
+    }
+
     fn read(directory: &Path) -> Result<Self> {
         let paths = match fs::read_dir(directory) {
             Ok(paths) => paths,
@@ -300,6 +305,8 @@ impl Editor {
             }
         }
         self.clear_search(window, cx);
+        // Load the saved officers' portraits.
+        self.refresh_galleries(cx);
         cx.notify();
     }
 
@@ -444,9 +451,9 @@ impl Editor {
                             "No saved officers match your search."
                         }))
                     })
-                    .children(entries[page.range()].iter().map(|&(id, officer, class)| {
+                    .children(entries[page.range()].iter().map(|&(id, officer, _)| {
                         let is_founder = founder_id == Some(*id);
-                        self.saved_officer_row(*id, officer, class.1, class.3, is_founder, cx)
+                        self.saved_officer_row(*id, officer, is_founder, cx)
                     })),
             ))
             .into_any_element()
@@ -456,11 +463,9 @@ impl Editor {
         &self,
         id: Uuid,
         officer: &Officer,
-        class: &str,
-        tone: u32,
         is_founder: bool,
         cx: &mut Context<Self>,
-    ) -> Div {
+    ) -> gpui::Stateful<Div> {
         let in_court = self.saved_officer_position(id).is_some();
         let full = self.config.officer_count() >= MAX_OFFICERS;
         let full_for_promotion = full && !in_court;
@@ -471,59 +476,35 @@ impl Editor {
         } else {
             "Add to court"
         };
-        let age = officer
-            .age
-            .map_or_else(|| "Random age".into(), |age| format!("Age {age}"));
-        panel().child(
-            row_ui()
-                .gap_2()
-                .items_center()
-                .flex_wrap()
-                .child(dot(tone, 9.))
-                .child(
-                    col()
-                        .flex_1()
-                        .min_w(ui_length(170.))
-                        .child(caption(officer.name()))
-                        .child(body(format!(
-                            "{class} · {age} · {} traits · {} equipped",
-                            officer.starting_traits.len(),
-                            officer.starting_ancillaries.len()
-                        )))
-                        .when(!officer.title.is_empty(), |c| {
-                            c.child(body(officer.title.clone()))
-                        }),
-                )
-                .child(
-                    Button::new(SharedString::from(format!("add-saved-{id}")))
-                        .label(add_label)
-                        .disabled(full || is_founder || in_court)
-                        .on_click(cx.listener(move |s, _, _, cx| s.add_saved_officer(id, cx))),
-                )
-                .child(
-                    Button::new(SharedString::from(format!("promote-saved-{id}")))
-                        .label("Make founder")
-                        .tooltip(if full_for_promotion {
-                            "Free a court slot for the current founder first."
-                        } else {
-                            "The current founder moves to the starting court."
-                        })
-                        .disabled(is_founder || full_for_promotion)
-                        .on_click(cx.listener(move |s, _, window, cx| {
-                            if let Some(saved) = s.saved_officers.get(id) {
-                                let index = s.saved_officer_position(id);
-                                let mut officer =
-                                    index.map_or(saved, |i| &s.config.officers[i]).clone();
-                                officer.library_id = Some(id);
-                                s.promote_officer(officer, index, window, cx);
-                            }
-                        })),
-                )
-                .child(
-                    Button::new(SharedString::from(format!("delete-saved-{id}")))
-                        .label("Delete saved copy")
-                        .on_click(cx.listener(move |s, _, _, cx| s.delete_saved_officer(id, cx))),
-                ),
-        )
+        let buttons = vec![
+            Button::new(SharedString::from(format!("add-saved-{id}")))
+                .label(add_label)
+                .disabled(full || is_founder || in_court)
+                .on_click(cx.listener(move |s, _, _, cx| s.add_saved_officer(id, cx)))
+                .into_any_element(),
+            Button::new(SharedString::from(format!("promote-saved-{id}")))
+                .label("Make founder")
+                .tooltip(if full_for_promotion {
+                    "Free a court slot for the current founder first."
+                } else {
+                    "The current founder moves to the starting court."
+                })
+                .disabled(is_founder || full_for_promotion)
+                .on_click(cx.listener(move |s, _, window, cx| {
+                    if let Some(saved) = s.saved_officers.get(id) {
+                        let index = s.saved_officer_position(id);
+                        let mut officer = index.map_or(saved, |i| &s.config.officers[i]).clone();
+                        officer.library_id = Some(id);
+                        s.promote_officer(officer, index, window, cx);
+                    }
+                }))
+                .into_any_element(),
+            Button::new(SharedString::from(format!("delete-saved-{id}")))
+                .label("Delete saved copy")
+                .on_click(cx.listener(move |s, _, _, cx| s.delete_saved_officer(id, cx)))
+                .into_any_element(),
+        ];
+        // The same card as Starting officers, with the library's own buttons.
+        self.officer_card(&format!("saved-{id}"), officer, None, buttons, cx)
     }
 }
