@@ -250,6 +250,10 @@ struct Editor {
     library: Option<Library>,
     expanded_map: Option<Result<ExpandedMap, String>>,
     expanded_loading: bool,
+    /// The step the game loader is on, written by its background thread.
+    load_stage: Arc<std::sync::Mutex<String>>,
+    /// Whether a timer is redrawing the loading overlay.
+    load_ticker: bool,
     source: Option<PathBuf>,
     galleries: HashMap<Option<PathBuf>, Result<Gallery, String>>,
     pending_galleries: std::collections::HashSet<Option<PathBuf>>,
@@ -532,6 +536,8 @@ impl Editor {
             library: None,
             expanded_map: None,
             expanded_loading: false,
+            load_stage: Default::default(),
+            load_ticker: false,
             source: None,
             galleries: HashMap::new(),
             pending_galleries: Default::default(),
@@ -613,16 +619,27 @@ impl Editor {
         self.error = None;
         let chosen = self.game_path.clone();
         let artwork = self.artwork.clone();
+        let stage = self.load_stage.clone();
+        let report = move |text: String| {
+            if let Ok(mut current) = stage.lock() {
+                *current = text;
+            }
+        };
         let work = cx.background_executor().spawn(async move {
             let path = chosen.context("Choose the folder where Three Kingdoms is installed.")?;
-            let game = Arc::new(Game::open(&path)?);
+            let game = Arc::new(Game::open_with(&path, &report)?);
+            report("Loading campaign map portraits".into());
             let map_portraits = map_portraits::load(&game.pack);
+            report("Finding Workshop packs".into());
             let workshop = game::workshop_packs();
+            report("Reading careers".into());
             let careers = game.careers(&[]).map_err(|error| format!("{error:#}"));
+            report("Reading traits, equipment and skills".into());
             let catalog = CharacterCatalog::read(&game, None).map_err(|error| format!("{error:#}"));
             let mut trom_art = None;
             let mut trom_careers = None;
             let trom_catalog = trom::packs(&workshop).ok().map(|[part_one, part_two]| {
+                report("Reading TROM".into());
                 (|| -> Result<_> {
                     let a = Arc::new(game::open_pack(&part_one)?);
                     let b = Arc::new(game::open_pack(&part_two)?);
@@ -637,6 +654,7 @@ impl Editor {
                 })()
                 .map_err(|error| format!("{error:#}"))
             });
+            report("Indexing artwork".into());
             let art_id = artwork.register(game.pack.clone());
             let class_text = game.class_descriptions();
             Ok::<_, anyhow::Error>((
@@ -2969,6 +2987,105 @@ impl Editor {
             .h(px(height))
     }
 
+    /// What is loading right now, if anything, in words for the loading overlay.
+    fn busy_message(&self) -> Option<String> {
+        if self.loading {
+            let stage = self.load_stage.lock().map(|s| s.clone()).unwrap_or_default();
+            return Some(if stage.is_empty() {
+                "Reading the game files".into()
+            } else {
+                stage
+            });
+        }
+        if self.expanded_loading {
+            return Some("Loading the 190 Expanded map and characters".into());
+        }
+        if !self.pending_galleries.is_empty() {
+            return Some("Loading portraits".into());
+        }
+        if self.relationship_editor.rosters.values().any(Option::is_none) {
+            return Some("Reading historical characters".into());
+        }
+        None
+    }
+
+    /// Covers the window while anything loads, naming the step, so clicks can't start
+    /// more loading meanwhile.
+    fn busy_overlay(&mut self, cx: &mut Context<Self>) -> Option<Stateful<Div>> {
+        let message = self.busy_message()?;
+        // Redraw while visible so the step stays current.
+        if !self.load_ticker {
+            self.load_ticker = true;
+            cx.spawn(async move |entity, cx| {
+                loop {
+                    cx.background_executor()
+                        .timer(Duration::from_millis(200))
+                        .await;
+                    let busy = entity
+                        .update(cx, |editor, cx| {
+                            let busy = editor.busy_message().is_some();
+                            if !busy {
+                                editor.load_ticker = false;
+                            }
+                            cx.notify();
+                            busy
+                        })
+                        .unwrap_or(false);
+                    if !busy {
+                        break;
+                    }
+                }
+            })
+            .detach();
+        }
+        Some(
+            div()
+                .id("busy-overlay")
+                .absolute()
+                .inset_0()
+                .occlude()
+                .bg(rgba(0x000000c0))
+                .flex()
+                .items_center()
+                .justify_center()
+                .child(
+                    panel()
+                        .w(ui_length(420.))
+                        .p_5()
+                        .gap_3()
+                        .items_center()
+                        .child(self.heading("Loading", 24.))
+                        .child(
+                            body(message)
+                                .text_center()
+                                .text_color(rgb(PAPER)),
+                        )
+                        .child(
+                            div()
+                                .w_full()
+                                .h(px(3.))
+                                .rounded(px(2.))
+                                .bg(rgb(LINE))
+                                .overflow_hidden()
+                                .child(
+                                    div()
+                                        .h_full()
+                                        .w(relative(0.3))
+                                        .bg(rgb(GOLD))
+                                        .with_animation(
+                                            "busy-bar",
+                                            Animation::new(Duration::from_millis(1200))
+                                                .repeat()
+                                                .with_easing(ease_in_out),
+                                            |bar, progress| bar.ml(relative(progress * 0.7)),
+                                        ),
+                                ),
+                        )
+                        .child(caption("Please wait — the app is busy.")),
+                ),
+        )
+    }
+
     /// The edited character's starting equipment, including campaign defaults.
     fn worn_equipment(&self) -> std::collections::BTreeMap<String, String> {
         let gender = self
@@ -4369,6 +4486,7 @@ impl Render for Editor {
             .popup
             .filter(|_| self.in_character_editor())
             .map(|(kind, _)| self.popup_view(kind, window, cx));
+        let busy = self.busy_overlay(cx);
         row_ui()
             .tab_group()
             .relative()
@@ -4448,6 +4566,7 @@ impl Render for Editor {
                     .child(self.footer(cx)),
             )
             .children(popup)
+            .children(busy)
             // Confirmation dialogs, such as the one shown before changing class.
             .children(Root::render_dialog_layer(window, cx))
     }

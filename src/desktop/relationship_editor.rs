@@ -56,8 +56,12 @@ impl Editor {
                         .is_some_and(|l| Arc::ptr_eq(&l.game, &game))
                     {
                         s.relationship_editor.rosters.insert(base, Some(result));
-                        cx.notify();
+                    } else if s.relationship_editor.rosters.get(&base).is_some_and(Option::is_none) {
+                        // Stale: the game was reloaded. Let the next request read it again,
+                        // and don't leave the loading overlay waiting.
+                        s.relationship_editor.rosters.remove(&base);
                     }
+                    cx.notify();
                 })
                 .ok();
         })

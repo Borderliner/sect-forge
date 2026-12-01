@@ -112,10 +112,20 @@ struct Source<'a> {
 }
 
 /// Applies the enabled mods to the merged base game. Returns the mods applied.
-pub(super) fn apply(base: &mut Pack, local_en: &Path, mods: &[PathBuf]) -> Result<Vec<PathBuf>> {
+pub(super) fn apply(
+    base: &mut Pack,
+    local_en: &Path,
+    mods: &[PathBuf],
+    report: &dyn Fn(String),
+) -> Result<Vec<PathBuf>> {
     let mut packs = Vec::new();
     let mut applied = Vec::new();
-    for path in mods {
+    for (index, path) in mods.iter().enumerate() {
+        let name = path
+            .file_stem()
+            .map(|name| name.to_string_lossy().into_owned())
+            .unwrap_or_default();
+        report(format!("Reading mods ({}/{}): {name}", index + 1, mods.len()));
         match open_pack(path) {
             Ok(pack) => {
                 packs.push(pack);
@@ -127,7 +137,9 @@ pub(super) fn apply(base: &mut Pack, local_en: &Path, mods: &[PathBuf]) -> Resul
     if packs.is_empty() {
         return Ok(applied);
     }
+    report(format!("Applying {} mods to the game data", packs.len()));
     apply_tables(base, &packs)?;
+    report("Applying mod text".into());
     apply_text(base, local_en, &packs)?;
     // A mod may replace the trait and equipment definitions; the first mod holding it wins.
     if let Some(pack) = packs.iter().find(|pack| pack.file(CEO_DATA, false).is_some()) {

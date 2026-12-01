@@ -224,14 +224,22 @@ impl Game {
     }
     /// Opens the game with the mods enabled in its launcher applied, as the game does.
     pub fn open(path: &Path) -> Result<Self> {
+        Self::open_with(path, &|_| {})
+    }
+
+    /// Like [`Game::open`], reporting each step as it starts.
+    pub fn open_with(path: &Path, report: &dyn Fn(String)) -> Result<Self> {
+        report("Reading the game files".into());
         let mut pack = Pack::read_and_merge_ca_packs(info(), path)
             .with_context(|| format!("Read the Three Kingdoms game files in {}", path.display()))?;
         let local_en = path.join("data/local_en.pack");
+        report("Reading the launcher's enabled mods".into());
         let enabled = mods::enabled_mods(path);
         if !enabled.is_empty() {
-            mods::apply(&mut pack, &local_en, &enabled)
+            mods::apply(&mut pack, &local_en, &enabled, report)
                 .context("Apply the mods enabled in the game launcher")?;
         }
+        report("Reading the game's text".into());
         let loc = match localization(&pack, CEO_LOC) {
             Ok(loc) => loc,
             Err(_) => localization(&open_pack(&local_en)?, CEO_LOC)
