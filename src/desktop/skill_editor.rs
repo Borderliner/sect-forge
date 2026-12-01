@@ -237,7 +237,11 @@ impl Editor {
                 let (tier, indent) = node.position();
                 let row = rows.iter().position(|r| *r == tier).unwrap_or_default() + 1;
                 let column = columns.iter().position(|c| *c == indent).unwrap_or_default() + 1;
-                let starting = if node.points() > 0 { " · starting skill" } else { "" };
+                let starting = if node.points() > 0 {
+                    " · starting skill: adds to attributes"
+                } else {
+                    " · not learned at the start: no attribute bonus"
+                };
                 (node.key().to_owned(), format!("Row {row}, column {column}{starting}"))
             })
             .collect();
@@ -248,7 +252,7 @@ impl Editor {
                 let row = rows.iter().position(|r| *r == tier).unwrap_or_default() + 1;
                 let column = columns.iter().position(|c| *c == indent).unwrap_or_default() + 1;
                 let name = title(node.chosen(saved));
-                let starting = if node.points() > 0 { " · starting" } else { "" };
+                let starting = if node.points() > 0 { " · ✓ starting" } else { "" };
                 Choice {
                     key: node.key().to_owned(),
                     label: format!("{name} · row {row}, column {column}{starting}"),

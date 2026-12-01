@@ -129,7 +129,12 @@ impl Editor {
                     .top(px(y)),
             );
         }
-        col().pt_2().gap_2().child(header).child(board)
+        let key = row_ui()
+            .gap_4()
+            .flex_wrap()
+            .child(caption("✓ Starting skill: learned at the start, adds to attributes"))
+            .child(caption("🔒 Not learned yet: no effect at the start"));
+        col().pt_2().gap_2().child(header).child(board).child(key)
     }
 
     #[allow(clippy::too_many_arguments)]
@@ -152,9 +157,28 @@ impl Editor {
         let starting = node.points() > 0;
         let swapped = node.skill() != current;
         let key = node.key().to_owned();
-        div()
-            .id(gpui::SharedString::from(format!("skill-{key}")))
-            .size(px(size))
+        // Starting skills are learned when the campaign begins, so only they add to the
+        // attributes: a check marks them, a lock the rest.
+        let badge = |mark: &'static str, fill: u32| {
+            div()
+                .absolute()
+                .right(px(-size * 0.06))
+                .bottom(px(-size * 0.06))
+                .size(px(size * 0.34))
+                .rounded_full()
+                .bg(rgb(fill))
+                .border_1()
+                .border_color(rgb(INK))
+                .flex()
+                .items_center()
+                .justify_center()
+                .text_size(px(size * 0.2))
+                .font_weight(gpui::FontWeight::BOLD)
+                .text_color(rgb(INK))
+                .child(mark)
+        };
+        let circle = div()
+            .size_full()
             .rounded_full()
             .border_2()
             .border_color(rgb(if swapped {
@@ -166,23 +190,32 @@ impl Editor {
             }))
             .bg(rgb(INK))
             .overflow_hidden()
-            .cursor_pointer()
             .child(
                 div()
                     .size_full()
                     .flex()
                     .when(!starting, |art| art.opacity(0.45))
                     .child(picture(icon, "◇", ObjectFit::Contain)),
-            )
-            .when(!starting, |circle| {
-                circle.child(
-                    div()
-                        .absolute()
-                        .right_0()
-                        .bottom_0()
-                        .text_size(px(size * 0.26))
-                        .child("🔒"),
-                )
+            );
+        div()
+            .id(gpui::SharedString::from(format!("skill-{key}")))
+            .size(px(size))
+            .relative()
+            .cursor_pointer()
+            .child(circle)
+            .map(|node| {
+                if starting {
+                    node.child(badge("✓", tone))
+                } else {
+                    node.child(
+                        div()
+                            .absolute()
+                            .right_0()
+                            .bottom_0()
+                            .text_size(px(size * 0.26))
+                            .child("🔒"),
+                    )
+                }
             })
             .tooltip(
                 SkillCard {
@@ -301,12 +334,12 @@ pub(super) fn skill_details(editor: &Editor, node_key: &str, wide: bool) -> Div 
             .icon
             .as_ref()
             .and_then(|(index, path)| editor.catalog_art(*index, path));
-        let status = match (node.points() > 0, node.skill() != current) {
-            (true, false) => Some("Starting skill"),
-            (true, true) => Some("Starting skill · swapped in"),
-            (false, true) => Some("Swapped in"),
-            (false, false) => None,
-        };
+        let status = Some(match (node.points() > 0, node.skill() != current) {
+            (true, false) => "Starting skill · adds to attributes",
+            (true, true) => "Starting skill · swapped in · adds to attributes",
+            (false, true) => "Swapped in · not learned at the start",
+            (false, false) => "Not learned at the start",
+        });
         let card = card.child(
             row_ui()
                 .gap_3()
