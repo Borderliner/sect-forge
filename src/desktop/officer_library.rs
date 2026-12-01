@@ -6,7 +6,7 @@ use gpui_component::{Disableable, WindowExt as _, button::Button};
 use uuid::Uuid;
 
 use super::{
-    CINNABAR, CLASSES, Catalog, CharacterTab, Editor, Gender, JADE, Page, body, caption, col,
+    CINNABAR, CLASSES, Catalog, Editor, Gender, JADE, body, caption, col,
     control, folders, matches_text, row_ui,
 };
 use crate::config::{
@@ -327,8 +327,7 @@ impl Editor {
             self.config.make_founder(officer, index, founder.female)?;
             self.sync_founder_fields(&self.config, window, cx);
             self.relationship_editor.clear_selection();
-            self.founder_tab = CharacterTab::Identity;
-            self.change_page(Page::Founder, window, cx);
+            // Stay on this page: the Faction leader card shows the new founder at once.
             self.restore_portrait_source(cx);
             self.edited(cx);
             let mut message = format!(
