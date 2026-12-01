@@ -326,6 +326,11 @@ struct Editor {
 
 impl Editor {
     fn heading(&self, text: impl Into<SharedString>, size: f32) -> Div {
+        self.heading_in(text, size, PAPER)
+    }
+
+    /// A heading in the game's font, drawn in `colour`.
+    fn heading_in(&self, text: impl Into<SharedString>, size: f32, colour: u32) -> Div {
         let text = text.into();
         let size = size * self.text_size.factor();
         let height = px(size * 1.16);
@@ -340,7 +345,7 @@ impl Editor {
         if let Some(heading) = self
             .heading_font
             .as_ref()
-            .and_then(|font| font.heading(text.as_ref(), pixel_em))
+            .and_then(|font| font.heading_in(text.as_ref(), pixel_em, colour))
         {
             return element.child(
                 img(heading.image)
@@ -354,6 +359,7 @@ impl Editor {
             div()
                 .min_w_0()
                 .font_weight(gpui::FontWeight::BOLD)
+                .text_color(rgb(colour))
                 .text_size(px(size))
                 .line_height(height)
                 .truncate()

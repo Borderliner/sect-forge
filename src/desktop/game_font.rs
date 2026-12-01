@@ -16,7 +16,7 @@ pub(super) struct GameHeadingFont {
     offsets: usize,
     bitmap: usize,
     bitmap_end: usize,
-    images: RefCell<HashMap<(String, u16), Heading>>,
+    images: RefCell<HashMap<(String, u16, u32), Heading>>,
 }
 
 #[derive(Clone)]
@@ -57,12 +57,13 @@ impl GameHeadingFont {
         })
     }
 
-    pub fn heading(&self, text: &str, pixel_em: u16) -> Option<Heading> {
-        let key = (text.to_owned(), pixel_em);
+    /// A heading drawn in `colour` (0xRRGGBB).
+    pub fn heading_in(&self, text: &str, pixel_em: u16, colour: u32) -> Option<Heading> {
+        let key = (text.to_owned(), pixel_em, colour);
         if let Some(image) = self.images.borrow().get(&key) {
             return Some(image.clone());
         }
-        let heading = self.rasterize(text, pixel_em)?;
+        let heading = self.rasterize(text, pixel_em, colour)?;
         let mut images = self.images.borrow_mut();
         if images.len() >= 96 {
             images.clear();
@@ -71,7 +72,7 @@ impl GameHeadingFont {
         Some(heading)
     }
 
-    fn rasterize(&self, text: &str, pixel_em: u16) -> Option<Heading> {
+    fn rasterize(&self, text: &str, pixel_em: u16, colour: u32) -> Option<Heading> {
         if text.len() > 128 {
             return None;
         }
@@ -134,7 +135,7 @@ impl GameHeadingFont {
         let target_width = ((width as f32 * scale).round() as usize).max(1);
         let target_height = ((height as f32 * scale).round() as usize).max(1);
         let coverage = resize_coverage(&mask, width, height, target_width, target_height);
-        let [_, r, g, b] = PAPER.to_be_bytes();
+        let [_, r, g, b] = colour.to_be_bytes();
         // GPUI's render images take BGRA bytes. Pass the pixels directly so
         // the first frame never waits on the asynchronous image decoder.
         let bgra = coverage

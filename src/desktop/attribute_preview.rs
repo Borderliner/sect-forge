@@ -11,6 +11,9 @@ const PORTRAIT_WIDTH: f32 = 300.;
 const SLOT_COLUMN_WIDTH: f32 = 120.;
 const SLOT_SIZE: f32 = 64.;
 
+/// The game's gold for legendary characters' names.
+const LEGENDARY_GOLD: u32 = 0xd2ab55;
+
 /// Height of the "ATTRIBUTES" and "TRAITS:" title rows, so they line up side by side.
 const TITLE_HEIGHT: f32 = 24.;
 
@@ -161,7 +164,12 @@ impl Editor {
                         row_ui()
                             .gap_2()
                             .items_center()
-                            .child(self.heading(name.to_uppercase(), 28.))
+                            // Legendary characters' names are gold, as in the game.
+                            .child(self.heading_in(
+                                name.to_uppercase(),
+                                28.,
+                                if legendary { LEGENDARY_GOLD } else { PAPER },
+                            ))
                             .child(
                                 control("edit-details", false)
                                     .h(ui_length(22.))
@@ -186,8 +194,8 @@ impl Editor {
                                     || "CLASS DEFAULT BACKGROUND".to_owned(),
                                     |title| title.to_uppercase(),
                                 ))
-                                .text_size(ui_length(12.))
-                                .font_weight(FontWeight::SEMIBOLD)
+                                .text_size(ui_length(13.))
+                                .font_weight(FontWeight::BOLD)
                                 .text_color(rgb(PAPER)),
                             )
                             .when_some(career_key, |text, key| {
