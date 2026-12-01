@@ -67,7 +67,7 @@ use name_generator::Gender;
 use officer_library::CourtView;
 
 /// Portrait tiles that load artwork before the grid has been laid out.
-const PORTRAIT_WINDOW: usize = 60;
+const PORTRAIT_WINDOW: usize = 24;
 const INK: u32 = 0x101210;
 const RAIL: u32 = 0x151814;
 const CARD: u32 = 0x1b201a;
@@ -2268,11 +2268,6 @@ impl Editor {
                 self.assigned_portrait(self.character())
                     .map(|(item, gallery)| (item, gallery, true))
             });
-        let armour = self
-            .character()
-            .starting_ancillaries
-            .get("armour")
-            .map(String::as_str);
         let tile_size = self
             .preview_size
             .unwrap_or_else(|| size(px(270.), px(400.)));
@@ -2280,6 +2275,17 @@ impl Editor {
             .iter()
             .enumerate()
             .map(|(index, &item)| {
+                // Tiles away from the visible area are plain boxes of the same size, so
+                // each frame lays out only a few dozen full tiles.
+                if !self.portrait_window.contains(&index) {
+                    return div()
+                        .w(tile_size.width)
+                        .h(tile_size.height)
+                        .flex_shrink_0()
+                        .rounded(px(5.))
+                        .bg(rgb(CARD))
+                        .into_any_element();
+                }
                 let key = item.key.clone();
                 let label = item.label.clone();
                 let current = Some(item.key.as_str()) == selected;
@@ -2317,11 +2323,11 @@ impl Editor {
                             .w_full()
                             .overflow_hidden()
                             .bg(rgb(INK))
-                            .when(self.portrait_window.contains(&index), |art| {
-                                art.child(div().absolute().inset_0().size_full().flex().child(
-                                    picture(gallery.image(item, armour), "◇", ObjectFit::Contain),
-                                ))
-                            }),
+                            // The plain picture is composed once and shared with earlier
+                            // views; the selected panel shows the current armour.
+                            .child(div().absolute().inset_0().size_full().flex().child(
+                                picture(gallery.image(item, None), "◇", ObjectFit::Contain),
+                            )),
                     )
                     .child(
                         col()
@@ -2345,6 +2351,7 @@ impl Editor {
                             cx.notify();
                         }
                     }))
+                    .into_any_element()
             })
             .collect::<Vec<_>>();
         let previous_window = self.portrait_window.clone();
@@ -2355,20 +2362,26 @@ impl Editor {
             .children(portraits)
             .on_children_prepainted(move |tiles, window, cx| {
                 let viewport = window.content_mask().bounds;
-                // Load artwork for tiles within a screen above or below the visible area.
-                let reach = viewport.size.height;
-                let near = |bounds: &Bounds<Pixels>| {
-                    bounds.bottom() >= viewport.top() - reach
-                        && bounds.top() <= viewport.bottom() + reach
+                let within = |screens: f32| {
+                    let reach = viewport.size.height * screens;
+                    let near = |bounds: &Bounds<Pixels>| {
+                        bounds.bottom() >= viewport.top() - reach
+                            && bounds.top() <= viewport.bottom() + reach
+                    };
+                    tiles.iter().position(near).map(|first| {
+                        first..tiles.iter().rposition(near).unwrap_or(first) + 1
+                    })
                 };
-                let window_range = match tiles.iter().position(near) {
-                    Some(first) => {
-                        let last = tiles.iter().rposition(near).unwrap_or(first);
-                        first..last + 1
-                    }
-                    None => 0..PORTRAIT_WINDOW.min(tiles.len()),
-                };
-                if window_range != previous_window {
+                // Render tiles within 1.5 screens of the view, but only move that range once
+                // the view comes within half a screen of its edge. Most scroll frames then
+                // need no update and no re-render.
+                let needed = within(0.5);
+                let covered = needed.as_ref().is_none_or(|needed| {
+                    previous_window.start <= needed.start && needed.end <= previous_window.end
+                });
+                if !covered {
+                    let window_range = within(1.5)
+                        .unwrap_or_else(|| 0..PORTRAIT_WINDOW.min(tiles.len()));
                     let editor = editor.clone();
                     let window_range = window_range.clone();
                     cx.defer(move |cx| {
