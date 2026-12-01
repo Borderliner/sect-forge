@@ -1,7 +1,7 @@
 use super::{catalog::filter_menu, ui_length};
 use std::collections::{BTreeMap, BTreeSet};
 
-use gpui::{Context, Div, ObjectFit, div, prelude::*, px, rgb};
+use gpui::{AnyView, App, Context, Div, ObjectFit, Window, div, prelude::*, px, rgb};
 
 use crate::{
     config::{CLASSES, SLOTS},
@@ -9,7 +9,8 @@ use crate::{
 };
 
 use super::{
-    Editor, GOLD, JADE, MUTED, PAPER, RARITIES, body, caption, col, control, panel, picture, row_ui,
+    Editor, GOLD, JADE, MUTED, PAPER, RARITIES, body, caption, col, control, panel, picture,
+    row_ui, stats_tooltip,
 };
 
 #[derive(Clone, Copy, Default, PartialEq, Eq)]
@@ -203,6 +204,9 @@ impl Editor {
                                     ObjectFit::Contain,
                                 )))
                             })
+                            .when_some(selected.filter(|_| item.is_some()), |tile, key| {
+                                tile.tooltip(equipped_item_tooltip(key.clone(), cx))
+                            })
                             .child(
                                 col()
                                     .min_w_0()
@@ -242,7 +246,15 @@ impl Editor {
                                 .unwrap_or("Campaign default")
                                 .to_owned(),
                         )
-                        .text_color(rgb(PAPER)),
+                        .text_color(rgb(PAPER))
+                        .id("equipped-item-name")
+                        .when_some(
+                            key.filter(|_| item.is_some()),
+                            |name, key| {
+                                name.hover(|style| style.underline())
+                                    .tooltip(equipped_item_tooltip(key.clone(), cx))
+                            },
+                        ),
                     )
                     .when(item.is_some() && !chosen, |line| {
                         line.child(caption("Campaign default"))
@@ -412,6 +424,22 @@ impl Editor {
                 )
             })
     }
+}
+
+fn equipped_item_tooltip(
+    key: String,
+    cx: &Context<Editor>,
+) -> impl Fn(&mut Window, &mut App) -> AnyView + 'static {
+    stats_tooltip(cx, move |editor| {
+        let item = editor.equipment_catalog().ok()?.get(&key)?;
+        let no_stats = item.stats.battle.is_empty()
+            && item.stats.records.as_ref().is_none_or(Vec::is_empty)
+            && item.stats.effects.is_empty();
+        let lines = super::equipment_stat_lines(item, None).when(no_stats, |lines| {
+            lines.child(caption("No listed stats or modifiers"))
+        });
+        Some((item.title.as_str(), lines))
+    })
 }
 
 fn equipped_sets<'a>(

@@ -5,7 +5,7 @@ use super::{
     Attribute, Button, CINNABAR, CLASSES, Career, Catalog, CatalogView, CharacterTab, Context, Div,
     Editor, Entity, GOLD, Gender, Input, InputEvent, InputState, LINE, PAPER, SharedString,
     Stateful, Window, body, caption, col, control, dot, name_generator, notice, panel, px,
-    relative, rgb, row_ui,
+    relative, rgb, row_ui, stats_tooltip,
 };
 use crate::game::career_search::{self, CareerMatch, Direction, Scope, Sort};
 use crate::{
@@ -184,14 +184,11 @@ impl Editor {
                     .into_any_element();
             }
         };
-        let (current, tone) = match selected {
-            None => ("Class default", PAPER),
-            Some(key) => careers
-                .iter()
-                .find(|career| career.key == key)
-                .map_or(("Unavailable in this campaign", CINNABAR), |career| {
-                    (career.title.as_str(), GOLD)
-                }),
+        let chosen = selected.and_then(|key| careers.iter().find(|career| career.key == key));
+        let (current, tone) = match (chosen, selected) {
+            (Some(career), _) => (career.title.as_str(), GOLD),
+            (_, Some(_)) => ("Unavailable in this campaign", CINNABAR),
+            (_, None) => ("Class default", PAPER),
         };
         let query = self.query(cx);
         let editor = cx.weak_entity();
@@ -240,7 +237,26 @@ impl Editor {
                     .min_h(ui_length(26.))
                     .flex_wrap()
                     .child(caption("In-game background"))
-                    .child(body(current.to_owned()).text_color(rgb(tone)))
+                    .child(
+                        body(current.to_owned())
+                            .text_color(rgb(tone))
+                            .id("selected-career-name")
+                            .when_some(chosen, |name, career| {
+                                let key = career.key.clone();
+                                name.hover(|style| style.underline()).tooltip(stats_tooltip(
+                                    cx,
+                                    move |editor| {
+                                        let career = editor
+                                            .available_careers()?
+                                            .as_ref()
+                                            .ok()?
+                                            .iter()
+                                            .find(|career| career.key == key)?;
+                                        Some((career.title.as_str(), career_effect_lines(career)))
+                                    },
+                                ))
+                            }),
+                    )
                     .when(selected.is_some(), |row| {
                         row.child(
                             Button::new("default-career")
@@ -481,22 +497,7 @@ impl Editor {
                         .when(!career.description.is_empty(), |details| {
                             details.child(body(career.description.clone()).pb_1())
                         })
-                        .children(career.effects.iter().map(|effect| {
-                            row_ui()
-                                .gap_2()
-                                .items_start()
-                                .child(caption("•").text_color(rgb(GOLD)).flex_shrink_0())
-                                .child(
-                                    body(effect.label.clone())
-                                        .flex_1()
-                                        .min_w_0()
-                                        .text_size(ui_length(12.))
-                                        .text_color(rgb(PAPER)),
-                                )
-                        }))
-                        .when(career.effects.is_empty(), |details| {
-                            details.child(caption("No listed gameplay modifiers"))
-                        }),
+                        .child(career_effect_lines(career)),
                 )
             })
     }
@@ -953,4 +954,25 @@ impl Editor {
             self.relationship_editor.clear_selection();
         }
     }
+}
+
+fn career_effect_lines(career: &Career) -> Div {
+    col()
+        .gap_1()
+        .children(career.effects.iter().map(|effect| {
+            row_ui()
+                .gap_2()
+                .items_start()
+                .child(caption("•").text_color(rgb(GOLD)).flex_shrink_0())
+                .child(
+                    body(effect.label.clone())
+                        .flex_1()
+                        .min_w_0()
+                        .text_size(ui_length(12.))
+                        .text_color(rgb(PAPER)),
+                )
+        }))
+        .when(career.effects.is_empty(), |details| {
+            details.child(caption("No listed gameplay modifiers"))
+        })
 }

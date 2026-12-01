@@ -23,6 +23,7 @@ use gpui_component::{
     color_picker::{ColorPicker, ColorPickerEvent, ColorPickerState},
     input::{Input, InputEvent, InputState},
     scroll::{Scrollbar, ScrollbarAxis, ScrollbarShow},
+    tooltip::Tooltip,
 };
 use rpfm_lib::files::{Container, pack::Pack};
 
@@ -4100,6 +4101,31 @@ fn caption(text: impl Into<SharedString>) -> Div {
         .font_weight(gpui::FontWeight::SEMIBOLD)
         .text_color(rgb(MUTED))
         .child(text.into())
+}
+fn stats_tooltip(
+    cx: &Context<Editor>,
+    details: impl Fn(&Editor) -> Option<(&str, Div)> + Clone + 'static,
+) -> impl Fn(&mut Window, &mut App) -> gpui::AnyView + 'static {
+    let editor = cx.weak_entity();
+    move |window, cx| {
+        let editor = editor.clone();
+        let details = details.clone();
+        Tooltip::element(move |_, cx| {
+            let card = col().w(ui_length(320.)).gap_2();
+            if let Some(editor) = editor.upgrade()
+                && let Some((title, lines)) = details(editor.read(cx))
+            {
+                card.child(body(title.to_owned()).text_color(rgb(GOLD)))
+                    .child(lines)
+            } else {
+                card.child(caption("Stats unavailable"))
+            }
+        })
+        .bg(rgb(CARD))
+        .border_color(rgb(LINE))
+        .p_3()
+        .build(window, cx)
+    }
 }
 fn notice(text: impl Into<SharedString>, tone: u32) -> Div {
     panel()
