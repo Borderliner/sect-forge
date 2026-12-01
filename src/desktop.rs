@@ -15,7 +15,7 @@ use gpui::{
     Entity, Hsla, ObjectFit, PathPromptOptions, Pixels, Point, Render, RenderImage, Rgba,
     ScrollHandle, ScrollWheelEvent, SharedString, Stateful, StyledImage as _, Subscription,
     TitlebarOptions, Window, WindowBounds, WindowOptions, div, ease_in_out, img, linear_color_stop,
-    anchored, canvas, deferred, linear_gradient, point, prelude::*, px, relative, rgb, rgba, size,
+    canvas, linear_gradient, point, prelude::*, px, relative, rgb, rgba, size,
 };
 use gpui_component::{
     Disableable, Root, Selectable, Sizable, Theme, ThemeMode,
@@ -66,9 +66,6 @@ use game_font::GameHeadingFont;
 use name_generator::Gender;
 use officer_library::CourtView;
 
-/// Portrait grid tile width (rems at the default text size) and image height (pixels).
-const PORTRAIT_TILE: f32 = 176.;
-const PORTRAIT_IMAGE: f32 = 150.;
 /// Portrait tiles that load artwork before the grid has been laid out.
 const PORTRAIT_WINDOW: usize = 60;
 const INK: u32 = 0x101210;
@@ -273,12 +270,6 @@ struct Editor {
     warlords: bool,
     playstyle_family: WarlordFamily,
     inspecting: Option<String>,
-    hovered_portrait: Option<usize>,
-    /// Window bounds of the hovered tile and of the visible portrait grid.
-    hover_geometry: Option<(Bounds<Pixels>, Bounds<Pixels>)>,
-    /// The portrait tile under the pointer by hit test, so menus and popovers above the
-    /// grid hide its hover card.
-    hovered_tile: Option<String>,
     /// Portrait tiles in or near view. Only these load artwork, so the unpaged grid
     /// doesn't compose every portrait at once.
     portrait_window: std::ops::Range<usize>,
@@ -544,9 +535,6 @@ impl Editor {
             warlords: true,
             playstyle_family: WarlordFamily::Han,
             inspecting: None,
-            hovered_portrait: None,
-            hover_geometry: None,
-            hovered_tile: None,
             portrait_window: 0..PORTRAIT_WINDOW,
             career_cards: Default::default(),
             equipment_cards: Default::default(),
@@ -675,8 +663,6 @@ impl Editor {
         self.pending_galleries.clear();
         self.gallery_epoch += 1;
         self.inspecting = None;
-        self.hovered_portrait = None;
-        self.hovered_tile = None;
     }
 
     fn browse_portraits(&mut self, path: Option<PathBuf>, cx: &mut Context<Self>) {
@@ -685,8 +671,6 @@ impl Editor {
         self.show_workshop = false;
         self.source_error = None;
         self.inspecting = None;
-        self.hovered_portrait = None;
-        self.hovered_tile = None;
         self.set_results_page(0);
         self.refresh_galleries(cx);
         cx.notify();
@@ -2289,6 +2273,9 @@ impl Editor {
             .starting_ancillaries
             .get("armour")
             .map(String::as_str);
+        let tile_size = self
+            .preview_size
+            .unwrap_or_else(|| size(px(270.), px(400.)));
         let portraits = visible
             .iter()
             .enumerate()
@@ -2299,64 +2286,56 @@ impl Editor {
                 let from = self.source.clone();
                 let playable = item.can_export && gallery.complete(item);
                 let gender = Gender::from_label(item.gender);
-                let tile = control(format!("portrait-{key}"), current)
-                    .w_full()
-                    .h(px(PORTRAIT_IMAGE + 50. * self.text_size.factor()))
+                let status = if current {
+                    "Selected"
+                } else if playable {
+                    "Click to select"
+                } else {
+                    gallery.detail(item)
+                };
+                let details = [Some(item.gender), item.class(), Some(status)]
+                    .into_iter()
+                    .flatten()
+                    .collect::<Vec<_>>()
+                    .join(" · ");
+                // Each tile mirrors the selected portrait panel, at the same size.
+                control(format!("portrait-{key}"), current)
+                    .w(tile_size.width)
+                    .h(tile_size.height)
+                    .flex_shrink_0()
                     .p_0()
                     .flex_col()
+                    .items_start()
                     .justify_start()
                     .gap_0()
                     .overflow_hidden()
                     .child(
                         div()
+                            .relative()
+                            .min_h_0()
+                            .flex_1()
                             .w_full()
-                            .h(px(PORTRAIT_IMAGE))
+                            .overflow_hidden()
                             .bg(rgb(INK))
-                            .flex()
-                            .items_center()
-                            .justify_center()
-                            .child(if self.portrait_window.contains(&index) {
-                                picture(gallery.image(item, None), "◇", ObjectFit::Contain)
-                            } else {
-                                div().into_any_element()
+                            .when(self.portrait_window.contains(&index), |art| {
+                                art.child(div().absolute().inset_0().size_full().flex().child(
+                                    picture(gallery.image(item, armour), "◇", ObjectFit::Contain),
+                                ))
                             }),
                     )
                     .child(
                         col()
                             .w_full()
-                            .px_2()
-                            .py_1()
-                            .gap_0()
-                            .items_start()
-                            .child(
-                                div()
-                                    .w_full()
-                                    .truncate()
-                                    .text_size(ui_length(12.))
-                                    .child(label),
-                            )
-                            .child(
-                                div()
-                                    .text_size(ui_length(10.))
-                                    .text_color(rgb(if current { GOLD } else { MUTED }))
-                                    .child(if current {
-                                        "Selected"
-                                    } else {
-                                        gallery.detail(item)
-                                    }),
-                            ),
+                            .flex_shrink_0()
+                            .p_3()
+                            .gap_1()
+                            .child(self.heading(label, 23.))
+                            .child(caption(details).text_color(rgb(if current {
+                                GOLD
+                            } else {
+                                MUTED
+                            }))),
                     )
-                    .on_hover({
-                        let key = key.clone();
-                        cx.listener(move |this, hovered: &bool, _, cx| {
-                            if *hovered {
-                                this.hovered_tile = Some(key.clone());
-                            } else if this.hovered_tile.as_ref() == Some(&key) {
-                                this.hovered_tile = None;
-                            }
-                            cx.notify();
-                        })
-                    })
                     .on_click(cx.listener(move |this, _, window, cx| {
                         if playable {
                             this.inspecting = None;
@@ -2365,34 +2344,17 @@ impl Editor {
                             this.inspecting = Some(key.clone());
                             cx.notify();
                         }
-                    }));
-                let hover = (self.hovered_portrait == Some(index)
-                    && self.hovered_tile.as_deref() == Some(item.key.as_str()))
-                    .then(|| self.portrait_hover_card(item, gallery, current, armour))
-                    .flatten();
-                col()
-                    .w(ui_length(PORTRAIT_TILE))
-                    .child(tile)
-                    .when_some(hover, |cell, card| cell.child(card))
+                    }))
             })
             .collect::<Vec<_>>();
-        let previous_hover = (self.hovered_portrait, self.hover_geometry);
         let previous_window = self.portrait_window.clone();
         let editor = cx.weak_entity();
         let grid = row_ui()
-            .gap_2()
+            .gap_3()
             .flex_wrap()
             .children(portraits)
             .on_children_prepainted(move |tiles, window, cx| {
-                // Use the clipped, scrolled tile bounds so the preview also follows a stationary pointer.
-                let pointer = window.mouse_position();
                 let viewport = window.content_mask().bounds;
-                let hovered = if window.is_window_hovered() && viewport.contains(&pointer) {
-                    tiles.iter().position(|bounds| bounds.contains(&pointer))
-                } else {
-                    None
-                };
-                let geometry = hovered.map(|index| (tiles[index], viewport));
                 // Load artwork for tiles within a screen above or below the visible area.
                 let reach = viewport.size.height;
                 let near = |bounds: &Bounds<Pixels>| {
@@ -2412,16 +2374,6 @@ impl Editor {
                     cx.defer(move |cx| {
                         let _ = editor.update(cx, |editor, cx| {
                             editor.portrait_window = window_range;
-                            cx.notify();
-                        });
-                    });
-                }
-                if (hovered, geometry) != previous_hover {
-                    let editor = editor.clone();
-                    cx.defer(move |cx| {
-                        let _ = editor.update(cx, |editor, cx| {
-                            editor.hovered_portrait = hovered;
-                            editor.hover_geometry = geometry;
                             cx.notify();
                         });
                     });
@@ -2492,92 +2444,6 @@ impl Editor {
                     .child(self.portrait_preview(preview, cx)),
             )
             .into_any_element()
-    }
-
-    /// An enlarged copy of a hovered portrait tile, drawn above the grid at the tile's place
-    /// and sized like the selected portrait panel so the two can be compared.
-    fn portrait_hover_card(
-        &self,
-        item: &Portrait,
-        gallery: &Gallery,
-        current: bool,
-        armour: Option<&str>,
-    ) -> Option<impl IntoElement> {
-        let preview = self
-            .preview_size
-            .unwrap_or_else(|| size(px(270.), px(400.)));
-        let (mut width, mut height) = (f32::from(preview.width), f32::from(preview.height));
-        // Stay inside the visible grid so the search box and filters stay reachable,
-        // shrinking the card proportionally when the grid is shorter than the preview.
-        let margin = 8.;
-        let (tile, viewport) = self.hover_geometry?;
-        let room = f32::from(viewport.size.height) - 2. * margin;
-        if height > room && room > 0. {
-            width *= room / height;
-            height = room;
-        }
-        let top = f32::from(viewport.top()) + margin;
-        let bottom = f32::from(viewport.bottom()) - margin - height;
-        let y = (f32::from(tile.center().y) - height / 2.).clamp(top, bottom.max(top));
-        // Keep clear of the selected preview beside the grid, too.
-        let left = f32::from(viewport.left()) + margin;
-        let right = f32::from(viewport.right()) - margin - width;
-        let x = (f32::from(tile.center().x) - width / 2.).clamp(left, right.max(left));
-        let status = if current {
-            "Selected"
-        } else if item.can_export && gallery.complete(item) {
-            "Click to select"
-        } else {
-            gallery.detail(item)
-        };
-        let details = [Some(item.gender), item.class(), Some(status)]
-            .into_iter()
-            .flatten()
-            .collect::<Vec<_>>()
-            .join(" · ");
-        Some(deferred(
-            anchored()
-                .position_mode(gpui::AnchoredPositionMode::Window)
-                .position(point(px(x), px(y)))
-                .snap_to_window_with_margin(px(margin))
-                .child(
-                    // Mirrors the layout of `portrait_preview`.
-                    col()
-                        .w(px(width))
-                        .h(px(height))
-                        .bg(rgb(CARD))
-                        .border_1()
-                        .border_color(rgb(if current { GOLD } else { 0x806742 }))
-                        .rounded(px(7.))
-                        .shadow_lg()
-                        .overflow_hidden()
-                        .child(
-                            div()
-                                .relative()
-                                .min_h_0()
-                                .flex_1()
-                                .w_full()
-                                .overflow_hidden()
-                                .bg(rgb(INK))
-                                .child(div().absolute().inset_0().size_full().flex().child(
-                                    picture(gallery.image(item, armour), "◇", ObjectFit::Contain),
-                                )),
-                        )
-                        .child(
-                            col()
-                                .flex_shrink_0()
-                                .p_3()
-                                .gap_1()
-                                .child(self.heading(item.label.clone(), 23.))
-                                .child(caption(details).text_color(rgb(if current {
-                                    GOLD
-                                } else {
-                                    MUTED
-                                }))),
-                        ),
-                ),
-        )
-        .with_priority(1))
     }
 
     /// Records the selected portrait panel's size after layout.
@@ -3255,8 +3121,6 @@ impl Editor {
     }
 
     fn set_results_page(&mut self, index: usize) {
-        self.hovered_portrait = None;
-        self.hovered_tile = None;
         self.portrait_window = 0..PORTRAIT_WINDOW;
         self.career_cards.reset();
         self.equipment_cards.reset();
@@ -4225,12 +4089,6 @@ impl Render for Editor {
         row_ui()
             .tab_group()
             .size_full()
-            // Re-check the hovered portrait as the pointer moves, so its card never lingers.
-            .on_mouse_move(cx.listener(|editor, _, _, cx| {
-                if editor.hovered_portrait.is_some() {
-                    cx.notify();
-                }
-            }))
             .bg(rgb(INK))
             .text_color(rgb(PAPER))
             .font_family("DM Sans")
