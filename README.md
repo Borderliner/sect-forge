@@ -129,7 +129,9 @@ Install both [190 Expanded’s Extra Regions](https://steamcommunity.com/sharedf
 
 Place the generated `!!!sects_<name>_190_expanded.pack` above **Extra Regions** and **Factions & Characters** in your 190 Expanded load order. Start a new 190 CE campaign. The game creates the founder's opening army so it can take on more retinues and merge with other armies. Regenerate older packs and start a new campaign to apply this fix. 190 Expanded and TROM are distinct campaign bases.
 
-Exports that reserve starting equipment for your court also include 190 Expanded’s equipment data with the world limits adjusted by the number of extra copies, so historical factions can still receive their scripted items. Mods that also replace `campaigns/ceo_data.ccd` may override this data or be overridden by it.
+### Starting equipment compatibility
+
+When your court needs extra copies of limited equipment, the export may include the selected campaign’s `campaigns/ceo_data.ccd` with the affected world limits adjusted. This lets your characters receive their assigned gear while preserving the original supply for historical factions. Activate the generated pack at higher priority than its campaign base and check for other mods that replace the same file.
 
 ## Build from source
 

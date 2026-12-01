@@ -3,6 +3,8 @@ use super::*;
 const COMMITTED: &str = "3k_ytr_ceo_trait_personality_land_aspiring";
 const BOOK_OF_HEAVEN: &str = "3k_ytr_ancillary_accessory_book_of_heaven";
 const BLUE_BLADE: &str = "3k_main_ancillary_weapon_the_blue_blade";
+const ZHAO_ARMOUR: &str = "3k_main_ancillary_armour_zhao_yuns_armour_unique";
+const EMPRESS_ARMOUR: &str = "3k_dlc04_ancillary_armour_empress_hes_armour_unique";
 
 fn check_character_catalog(
     game: &Game,
@@ -21,6 +23,24 @@ fn check_character_catalog(
         _ => unreachable!(),
     })?;
     let traits = data.traits()?;
+    let gear = data.equipment()?;
+    for key in [ZHAO_ARMOUR, EMPRESS_ARMOUR] {
+        assert!(gear[key].character_owned);
+        assert!(gear[key].permission.is_some());
+        assert_eq!(gear[key].world_limit, Some(1));
+    }
+    let zhao_set = gear[BLUE_BLADE]
+        .sets
+        .iter()
+        .find(|set| set.members.iter().any(|(key, _)| key == ZHAO_ARMOUR));
+    if trom || expanded {
+        let set = zhao_set.context("Zhao Yun's armour and The Blue Blade set")?;
+        assert!(
+            set.bonuses
+                .iter()
+                .any(|b| b.pieces == 2 && !b.effects.is_empty())
+        );
+    }
     let committed = traits
         .iter()
         .find(|t| t.key == COMMITTED)
@@ -312,6 +332,16 @@ fn export_against_installed_campaigns() -> Result<()> {
             COMMITTED.into(),
             "3k_main_ceo_trait_physical_one-eyed".into(),
         ];
+        config
+            .starting_ancillaries
+            .insert("armour".into(), ZHAO_ARMOUR.into());
+        let mut empress = Config::default().founder_as_officer(true);
+        empress.subtype = "3k_general_earth".into();
+        empress.art_set = empress.default_portrait().into();
+        empress
+            .starting_ancillaries
+            .insert("armour".into(), EMPRESS_ARMOUR.into());
+        config.officers.push(empress);
         if expanded_compat {
             config.start_region = "ironic_region_lelang_capital".into();
             config
@@ -398,6 +428,9 @@ fn export_against_installed_campaigns() -> Result<()> {
                 "Missing {key} in the officer loadout"
             );
         }
+        assert!(rules.contains(&format!(
+            r#""{EMPRESS_ARMOUR}", "3k_main_ceo_category_ancillary_armour", true"#
+        )));
         for mode in Mode::ALL {
             let bytes = raw(
                 &pack,
@@ -405,17 +438,26 @@ fn export_against_installed_campaigns() -> Result<()> {
             )?;
             let (_, world) = trom::campaign_documents(&bytes)?;
             let owned = world.one(&world.root, "ALL_OWNED_CEOS")?;
+            let faction = world.record("FACTION", 1, &key)?;
+            let faction_id = world.id(&faction.fields()[0])?;
+            let managers = world.one(&world.root, "FACTIONS_CONNECTED_CEO_MANAGEMENT")?;
+            let manager = managers
+                .groups
+                .iter()
+                .find(|r| world.number(&r[0]) == Some(faction_id))
+                .context("Custom faction inventory")?;
+            let inventory_id =
+                world.id(&world.one(&manager[1], "CONNECTED_CEO_MANAGEMENT")?.fields()[0])?;
+            for item in [ZHAO_ARMOUR, EMPRESS_ARMOUR] {
+                assert!(
+                    !owned.groups.iter().any(|r| {
+                        world.text(&r[0]) == Some(item)
+                            && world.number(&r[1].fields()[1]) == Some(inventory_id)
+                    }),
+                    "The personal item {item} must be granted by its wearer's inventory"
+                );
+            }
             if expanded_compat {
-                let faction = world.record("FACTION", 1, &key)?;
-                let faction_id = world.id(&faction.fields()[0])?;
-                let managers = world.one(&world.root, "FACTIONS_CONNECTED_CEO_MANAGEMENT")?;
-                let manager = managers
-                    .groups
-                    .iter()
-                    .find(|r| world.number(&r[0]) == Some(faction_id))
-                    .context("Custom faction inventory")?;
-                let inventory_id =
-                    world.id(&world.one(&manager[1], "CONNECTED_CEO_MANAGEMENT")?.fields()[0])?;
                 for item in [BOOK_OF_HEAVEN, BLUE_BLADE] {
                     assert!(
                         owned.groups.iter().any(|r| {
@@ -455,27 +497,34 @@ fn export_against_installed_campaigns() -> Result<()> {
             ages.iter()
                 .any(|r| field(r, "key") == format!("{key}_officer_1") && r["birth_year"] == 171)
         );
+        let ccd_bytes = raw(&pack, "campaigns/ceo_data.ccd")?;
+        let ccd = crate::caab::Document::read_catalog(&ccd_bytes)?;
+        let world = ccd.group(
+            "CEO_TEMPLATE_MANAGER_TABLE_POPULATE",
+            0,
+            "3k_main_ceo_template_manager_world_generic",
+        )?;
+        let items = [ZHAO_ARMOUR, EMPRESS_ARMOUR].into_iter().chain(
+            [BOOK_OF_HEAVEN, BLUE_BLADE]
+                .into_iter()
+                .filter(|_| expanded_compat),
+        );
+        for item in items {
+            assert!(
+                ccd.find(&world[1], "CEO_LIMITS_BLOCK")
+                    .iter()
+                    .any(|limits| {
+                        limits
+                            .groups
+                            .iter()
+                            .any(|r| ccd.text(&r[0]) == Some(item) && ccd.number(&r[1]) == Some(2))
+                    }),
+                "Reserve an extra copy of {item} beside the campaign's original supply"
+            );
+        }
+        assert!(rules.contains(&format!(r#"{{"{ZHAO_ARMOUR}", "3k_main_ceo_category_ancillary_armour", true, "3k_main_ceo_permissions_ancillary_armour_character_specific_zhao_yun"}}"#)));
         if expanded_compat {
             assert!(rules.contains(SPEAR));
-            let ccd_bytes = raw(&pack, "campaigns/ceo_data.ccd")?;
-            let ccd = crate::caab::Document::read_catalog(&ccd_bytes)?;
-            let world = ccd.group(
-                "CEO_TEMPLATE_MANAGER_TABLE_POPULATE",
-                0,
-                "3k_main_ceo_template_manager_world_generic",
-            )?;
-            for item in [BOOK_OF_HEAVEN, BLUE_BLADE] {
-                assert!(
-                    ccd.find(&world[1], "CEO_LIMITS_BLOCK")
-                        .iter()
-                        .any(|limits| {
-                            limits.groups.iter().any(|r| {
-                                ccd.text(&r[0]) == Some(item) && ccd.number(&r[1]) == Some(2)
-                            })
-                        }),
-                    "Keep the original copy of {item} available to the overhaul"
-                );
-            }
             let [_, characters] = expanded::packs(&game::workshop_packs())?;
             let native = String::from_utf8(raw(&game::open_pack(&characters)?, PROGRESSION)?)?;
             let generated = String::from_utf8(raw(&pack, PROGRESSION)?)?;
