@@ -63,7 +63,7 @@ const TITLE_HEIGHT: f32 = 24.;
 
 /// In-game attribute bar and badge colours, in `Attribute::ALL` order
 /// (Authority, Expertise, Resolve, Instinct, Cunning).
-const BAR_COLOURS: [u32; 5] = [0x967524, 0x55557c, 0x56742d, 0x8a3124, 0x255885];
+pub(super) const BAR_COLOURS: [u32; 5] = [0x967524, 0x55557c, 0x56742d, 0x8a3124, 0x255885];
 const BADGE_COLOURS: [u32; 5] = [0xa07a22, 0x33355f, 0x557024, 0x913526, 0x22558a];
 /// The thick gold ring the game draws around an attribute's badge above 100.
 const OVER_100_RING: u32 = 0xd8b24a;

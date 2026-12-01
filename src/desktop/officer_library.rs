@@ -464,7 +464,18 @@ impl Editor {
                     Some((_, false)) => format!("{label} ▼"),
                     None => label.to_owned(),
                 };
+                // Each button takes its attribute's colour, as on the attribute bars; the
+                // total is white.
+                let accent = stat
+                    .and_then(|attribute| Attribute::ALL.iter().position(|a| *a == attribute))
+                    .map_or(0xf2efe6, |index| super::attribute_preview::BAR_COLOURS[index]);
                 control(format!("library-sort-{label}"), active.is_some())
+                    .border_color(gpui::rgb(accent))
+                    .when(active.is_some(), |button| {
+                        button
+                            .bg(gpui::rgb(accent))
+                            .text_color(gpui::rgb(if stat.is_none() { 0x1a1a1a } else { 0xffffff }))
+                    })
                     .child(text)
                     .on_click(cx.listener(move |s, _, _, cx| {
                         s.library_sort = match s.library_sort {
