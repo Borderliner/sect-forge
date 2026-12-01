@@ -754,13 +754,18 @@ impl Editor {
                     .update(cx, |editor, cx| {
                         if editor.gallery_epoch == epoch {
                             editor.pending_galleries.remove(&path);
-                            if [
+                            let wanted = [
                                 &editor.source,
                                 &editor.config.portrait_pack,
                                 &editor.character().portrait_pack,
                             ]
                             .contains(&&path)
-                            {
+                                || editor
+                                    .config
+                                    .officers
+                                    .iter()
+                                    .any(|officer| officer.portrait_pack == path);
+                            if wanted {
                                 editor.galleries.insert(path, result);
                                 cx.notify();
                                 return;
@@ -839,6 +844,8 @@ impl Editor {
             self.court_view = CourtView::Roster;
             self.officer_notice = None;
             self.page = page;
+            // Load every gallery this page shows, such as all officers' portraits.
+            self.refresh_galleries(cx);
             self.load_campaign_roster(cx);
             self.clear_search(window, cx);
             self.motion += 1;
@@ -1393,6 +1400,8 @@ impl Editor {
     fn edited(&mut self, cx: &mut Context<Self>) {
         self.exported = None;
         self.export_status = None;
+        // An edit can add an officer or change a portrait pack; load any gallery it needs.
+        self.refresh_galleries(cx);
         cx.notify();
     }
 
@@ -1950,6 +1959,8 @@ impl Editor {
         self.officer_notice = None;
         self.clear_search(window, cx);
         self.motion += 1;
+        // The roster shows every officer's portrait.
+        self.refresh_galleries(cx);
         cx.notify();
     }
 
