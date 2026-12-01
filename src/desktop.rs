@@ -68,6 +68,8 @@ use officer_library::CourtView;
 /// Portrait grid tile width (rems at the default text size) and image height (pixels).
 const PORTRAIT_TILE: f32 = 176.;
 const PORTRAIT_IMAGE: f32 = 150.;
+/// Portrait tiles that load artwork before the grid has been laid out.
+const PORTRAIT_WINDOW: usize = 60;
 const INK: u32 = 0x101210;
 const RAIL: u32 = 0x151814;
 const CARD: u32 = 0x1b201a;
@@ -276,6 +278,9 @@ struct Editor {
     /// The portrait tile under the pointer by hit test, so menus and popovers above the
     /// grid hide its hover card.
     hovered_tile: Option<String>,
+    /// Portrait tiles in or near view. Only these load artwork, so the unpaged grid
+    /// doesn't compose every portrait at once.
+    portrait_window: std::ops::Range<usize>,
     /// Size of the selected portrait panel, so hover cards can match it.
     preview_size: Option<gpui::Size<Pixels>>,
     motion: usize,
@@ -537,6 +542,7 @@ impl Editor {
             hovered_portrait: None,
             hover_geometry: None,
             hovered_tile: None,
+            portrait_window: 0..PORTRAIT_WINDOW,
             preview_size: None,
             motion: 0,
             fields,
@@ -2301,7 +2307,11 @@ impl Editor {
                             .flex()
                             .items_center()
                             .justify_center()
-                            .child(picture(gallery.image(item, None), "◇", ObjectFit::Contain)),
+                            .child(if self.portrait_window.contains(&index) {
+                                picture(gallery.image(item, None), "◇", ObjectFit::Contain)
+                            } else {
+                                div().into_any_element()
+                            }),
                     )
                     .child(
                         col()
@@ -2359,6 +2369,7 @@ impl Editor {
             })
             .collect::<Vec<_>>();
         let previous_hover = (self.hovered_portrait, self.hover_geometry);
+        let previous_window = self.portrait_window.clone();
         let editor = cx.weak_entity();
         let grid = row_ui()
             .gap_2()
@@ -2374,6 +2385,29 @@ impl Editor {
                     None
                 };
                 let geometry = hovered.map(|index| (tiles[index], viewport));
+                // Load artwork for tiles within a screen above or below the visible area.
+                let reach = viewport.size.height;
+                let near = |bounds: &Bounds<Pixels>| {
+                    bounds.bottom() >= viewport.top() - reach
+                        && bounds.top() <= viewport.bottom() + reach
+                };
+                let window_range = match tiles.iter().position(near) {
+                    Some(first) => {
+                        let last = tiles.iter().rposition(near).unwrap_or(first);
+                        first..last + 1
+                    }
+                    None => 0..PORTRAIT_WINDOW.min(tiles.len()),
+                };
+                if window_range != previous_window {
+                    let editor = editor.clone();
+                    let window_range = window_range.clone();
+                    cx.defer(move |cx| {
+                        let _ = editor.update(cx, |editor, cx| {
+                            editor.portrait_window = window_range;
+                            cx.notify();
+                        });
+                    });
+                }
                 if (hovered, geometry) != previous_hover {
                     let editor = editor.clone();
                     cx.defer(move |cx| {
@@ -3136,6 +3170,7 @@ impl Editor {
     fn set_results_page(&mut self, index: usize) {
         self.hovered_portrait = None;
         self.hovered_tile = None;
+        self.portrait_window = 0..PORTRAIT_WINDOW;
         self.results_page = index;
         self.results_scroll.set_offset(point(px(0.), px(0.)));
     }
