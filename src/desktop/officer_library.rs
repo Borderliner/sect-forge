@@ -6,7 +6,7 @@ use gpui_component::{Disableable, WindowExt as _, button::Button};
 use uuid::Uuid;
 
 use super::{
-    CINNABAR, CLASSES, Catalog, Editor, Gender, JADE, body, caption, col,
+    CINNABAR, CLASSES, Catalog, Editor, Gender, JADE, Page, body, caption, col,
     control, folders, matches_text, row_ui,
 };
 use crate::config::{
@@ -734,22 +734,26 @@ impl Editor {
         }
     }
 
-    pub(super) fn finish_character(&mut self, window: &mut Window, cx: &mut Context<Self>) {
-        let index = self.officer_editor.as_ref().map(|editor| editor.index);
-        let has_parent = index.is_some();
-        if !self.character_changed() {
-            if has_parent {
-                self.return_to_officers(window, cx);
-            } else {
-                window.open_dialog(cx, |dialog, _, _| {
-                    dialog
-                        .title("No changes")
-                        .child(body("There are no changes to save."))
-                        .alert()
-                });
-            }
+    /// Leaves the character screen. With changes since it opened, first asks whether to
+    /// save them to the officer library (Save), discard them (Don't save) or stay (Cancel).
+    pub(super) fn leave_character(
+        &mut self,
+        leave: Leave,
+        window: &mut Window,
+        cx: &mut Context<Self>,
+    ) {
+        // The current page in the rail: from an officer that means its list; from the
+        // founder there is nowhere to go.
+        let leave = match leave {
+            Leave::To(page) if page == self.page && self.officer_editor.is_some() => Leave::Back,
+            Leave::To(page) if page == self.page => return,
+            leave => leave,
+        };
+        if !self.in_character_editor() || !self.character_changed() {
+            self.go(leave, window, cx);
             return;
         }
+        let index = self.officer_editor.as_ref().map(|editor| editor.index);
         let name = match index {
             Some(i) => self.config.officers[i].name(),
             None => self
@@ -757,19 +761,10 @@ impl Editor {
                 .map(|officer| officer.name())
                 .unwrap_or_else(|_| "This character".into()),
         };
-        let question = if self.library_edit.is_some() {
-            format!("Save the changes to {name} in the officer library?")
-        } else if has_parent {
-            format!(
-                "Save the changes to {name} in the officer library before going back? \
-                 Don't save discards them."
-            )
-        } else {
-            format!(
-                "Save the changes to {name} in the officer library? Don't save discards \
-                 them."
-            )
-        };
+        let question = format!(
+            "Save the changes to {name} in the officer library before leaving? \
+             Don't save discards them."
+        );
         let editor = cx.weak_entity();
         window.open_dialog(cx, move |dialog, _, _| {
             let save = editor.clone();
@@ -793,10 +788,7 @@ impl Editor {
                                 window.close_dialog(cx);
                                 let _ = skip.update(cx, |this, cx| {
                                     this.discard_character_changes(window, cx);
-                                    if has_parent {
-                                        this.return_to_officers(window, cx);
-                                    }
-                                    cx.notify();
+                                    this.go(leave, window, cx);
                                 });
                             })
                             .into_any_element(),
@@ -815,15 +807,35 @@ impl Editor {
                             return;
                         }
                         this.mark_character_unchanged();
-                        if has_parent {
-                            let notice = this.officer_notice.clone();
-                            this.return_to_officers(window, cx);
-                            // Show the saved message on the officer list.
-                            this.officer_notice = notice;
-                        }
+                        let notice = this.officer_notice.clone();
+                        this.go(leave, window, cx);
+                        // Show the saved message on the page left for.
+                        this.officer_notice = notice;
                     });
                     true
                 })
         });
     }
+
+    fn go(&mut self, leave: Leave, window: &mut Window, cx: &mut Context<Self>) {
+        match leave {
+            Leave::Back if self.officer_editor.is_some() => self.return_to_officers(window, cx),
+            Leave::Back => self.change_page(Page::Officers, window, cx),
+            Leave::To(page) => {
+                self.change_page(page, window, cx);
+                if page == Page::Library {
+                    self.open_officer_library(window, cx);
+                }
+            }
+        }
+        cx.notify();
+    }
+}
+
+/// Where leaving the character screen goes: back to its parent (the officer list, or the
+/// officer list after the founder), or to a page picked in the rail.
+#[derive(Clone, Copy)]
+pub(super) enum Leave {
+    Back,
+    To(Page),
 }

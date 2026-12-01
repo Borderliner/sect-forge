@@ -66,7 +66,7 @@ use equipment_picker::EquipmentFilters;
 use folders::Folder;
 use game_font::GameHeadingFont;
 use name_generator::Gender;
-use officer_library::CourtView;
+use officer_library::{CourtView, Leave};
 
 /// Portrait tiles that load artwork before the grid has been laid out.
 const PORTRAIT_WINDOW: usize = 24;
@@ -1760,7 +1760,7 @@ impl Editor {
                             )
                             .child(title)
                             .on_click(cx.listener(move |this, _, window, cx| {
-                                this.change_page(page, window, cx)
+                                this.leave_character(Leave::To(page), window, cx)
                             }))
                     })),
             )
@@ -1784,8 +1784,7 @@ impl Editor {
                         )
                         .child("Officer Library")
                         .on_click(cx.listener(|this, _, window, cx| {
-                            this.change_page(Page::Library, window, cx);
-                            this.open_officer_library(window, cx);
+                            this.leave_character(Leave::To(Page::Library), window, cx);
                         })),
                 ),
             )
@@ -2279,8 +2278,8 @@ impl Editor {
         } else {
             col().gap_5()
         };
-        // Back to the officer list (officers) on the left; Done on the right, which offers
-        // to save changes to the officer library first.
+        // Back to the officer list. Leaving the screen any way offers to save changes to
+        // the officer library first.
         view = view
             .child(
                 row_ui()
@@ -2295,23 +2294,10 @@ impl Editor {
                                     "← Starting officers"
                                 })
                                 .on_click(cx.listener(|s, _, window, cx| {
-                                    // The founder's changes are part of the project.
-                                    if s.page == Page::Founder {
-                                        s.change_page(Page::Officers, window, cx);
-                                    } else {
-                                        s.finish_character(window, cx);
-                                    }
+                                    s.leave_character(Leave::Back, window, cx);
                                 })),
                         )
-                    })
-                    .child(div().flex_1())
-                    .child(
-                        control("character-done", true)
-                            .child("Done")
-                            .on_click(cx.listener(|s, _, window, cx| {
-                                s.finish_character(window, cx);
-                            })),
-                    ),
+                    }),
             )
             .child(self.character_sheet(cx));
         // Personal details, career, portrait, traits and equipment all open in popups from
@@ -4767,13 +4753,12 @@ impl Editor {
                 })
                 .on_click(cx.listener(
                     move |this, _, window, cx| match this.page {
-                        Page::Identity | Page::Founder => {
-                            this.change_page(Page::Officers, window, cx)
+                        Page::Identity => this.change_page(Page::Officers, window, cx),
+                        Page::Founder => this.leave_character(Leave::Back, window, cx),
+                        Page::Officers if this.officer_editor.is_some() => {
+                            this.leave_character(Leave::Back, window, cx)
                         }
-                        Page::Officers
-                            if this.officer_editor.is_some()
-                                || this.court_view != CourtView::Roster =>
-                        {
+                        Page::Officers if this.court_view != CourtView::Roster => {
                             this.return_to_officers(window, cx)
                         }
                         Page::Officers => this.change_page(Page::Relationships, window, cx),
@@ -4782,7 +4767,7 @@ impl Editor {
                         Page::Review if can_export => this.export(cx),
                         Page::Review => {}
                         Page::Library if this.officer_editor.is_some() => {
-                            this.finish_character(window, cx)
+                            this.leave_character(Leave::Back, window, cx)
                         }
                         Page::Library => this.change_page(Page::Officers, window, cx),
                     },
