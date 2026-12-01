@@ -2058,8 +2058,17 @@ impl Editor {
             view = view.child(self.character_sheet(cx));
         }
         // Personal details, career, portrait, traits and equipment all open in popups from
-        // the character sheet, so nothing shows below it.
-        view        .into_any_element()
+        // the character sheet, so nothing shows below it but the library button.
+        let index = officer.map(|editor| editor.index);
+        view.child(
+            row_ui().w_full().justify_end().child(
+                Button::new("save-to-library")
+                    .label("Save to officer library")
+                    .on_click(
+                        cx.listener(move |s, _, _, cx| s.save_to_officer_library(index, cx)),
+                    ),
+            ),
+        )        .into_any_element()
     }
 
     fn founder_identity(&self, cx: &mut Context<Self>) -> Div {
@@ -2111,13 +2120,6 @@ impl Editor {
                             )
                             .child(self.age_step_button(1, cx)),
                     ),
-            )
-            .child(
-                row_ui().child(
-                    Button::new("save-founder-to-library")
-                        .label("Save to officer library")
-                        .on_click(cx.listener(|s, _, _, cx| s.save_to_officer_library(None, cx))),
-                ),
             )
     }
 

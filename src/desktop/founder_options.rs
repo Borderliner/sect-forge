@@ -610,15 +610,6 @@ impl Editor {
                             }))
                     })),
             )
-            .child(
-                row_ui().child(
-                    Button::new("save-officer-to-library")
-                        .label("Save to officer library")
-                        .on_click(cx.listener(move |s, _, _, cx| {
-                            s.save_to_officer_library(Some(index), cx)
-                        })),
-                ),
-            )
     }
 
     pub(super) fn officers(&self, cx: &mut Context<Self>) -> gpui::AnyElement {
