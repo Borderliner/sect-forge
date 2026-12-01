@@ -465,7 +465,11 @@ impl Editor {
                     .items_center()
                     .flex_wrap()
                     .child(self.heading("Officer Library", 28.).flex_1())
-                    .child(caption(format!("{} / {MAX_OFFICERS} court slots", self.config.officer_count())))
+                    // The library is unlimited; only a project's court has a size limit.
+                    .child(caption(match self.saved_officers.entries().count() {
+                        1 => "1 saved officer".to_owned(),
+                        count => format!("{count} saved officers"),
+                    }))
                     .child(
                         Button::new("create-saved-officer")
                             .label("Create new officer")
@@ -517,6 +521,11 @@ impl Editor {
             Button::new(SharedString::from(format!("add-saved-{id}")))
                 .label(add_label)
                 .disabled(full || is_founder || in_court)
+                .when(full && !is_founder && !in_court, |button| {
+                    button.tooltip(format!(
+                        "This project's starting court is full ({MAX_OFFICERS} officers)."
+                    ))
+                })
                 .on_click(cx.listener(move |s, _, _, cx| {
                     cx.stop_propagation();
                     s.add_saved_officer(id, cx)
