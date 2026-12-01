@@ -4,6 +4,13 @@ use crate::portraits::words;
 use crate::startpos::Mode;
 use gpui::FontWeight;
 
+/// The character sheet's portrait sits behind the equipment column, from `PORTRAIT_LEFT`,
+/// `PORTRAIT_WIDTH` wide. Sizes are at the default text size.
+const PORTRAIT_LEFT: f32 = 56.;
+const PORTRAIT_WIDTH: f32 = 300.;
+const SLOT_COLUMN_WIDTH: f32 = 120.;
+const SLOT_SIZE: f32 = 64.;
+
 /// Height of the "ATTRIBUTES" and "TRAITS:" title rows, so they line up side by side.
 const TITLE_HEIGHT: f32 = 24.;
 
@@ -107,11 +114,27 @@ impl Editor {
             found.map_or_else(|| "Unavailable career".to_owned(), |career| career.title.clone())
         });
         let career_key = found.map(|career| career.key.clone());
-        // The portrait stretches to the sheet's height; traits sit beside the stats.
+        // As in the game: a large portrait underneath, the equipment column overlapping its
+        // left edge, and the character's details to its right. Traits sit beside the stats.
+        let factor = self.text_size.factor();
         row_ui()
+            .relative()
             .flex_shrink_0()
             .gap_4()
-            .child(self.character_portrait_button(cx))
+            .child(
+                div()
+                    .absolute()
+                    .top_0()
+                    .bottom_0()
+                    .left(px(PORTRAIT_LEFT * factor))
+                    .w(px(PORTRAIT_WIDTH * factor))
+                    .child(self.character_portrait_button(cx).size_full()),
+            )
+            .child(self.equipment_column(cx))
+            // Room for the rest of the portrait beside the equipment column.
+            .child(div().flex_shrink_0().w(px(
+                (PORTRAIT_LEFT + PORTRAIT_WIDTH - SLOT_COLUMN_WIDTH) * factor,
+            )))
             .child(
                 col()
                     .flex_1()
@@ -182,6 +205,83 @@ impl Editor {
                             .child(self.trait_column(cx)),
                     ),
             )
+    }
+
+    /// The character's equipment, one round button per slot in the game's order. Each shows
+    /// the equipped item; hovering shows its details and clicking opens that slot's items
+    /// for this character's class.
+    fn equipment_column(&self, cx: &mut Context<Self>) -> Div {
+        const ORDER: [&str; 5] = ["weapon", "armour", "mount", "follower", "accessory"];
+        let factor = self.text_size.factor();
+        let worn = self.worn_equipment();
+        let catalog = self.equipment_catalog().ok();
+        let editor = cx.weak_entity();
+        col()
+            .w(px(SLOT_COLUMN_WIDTH * factor))
+            .flex_shrink_0()
+            .gap_2()
+            .items_center()
+            .py_1()
+            .children(ORDER.map(|slot| {
+                let key = worn.get(slot).cloned();
+                let item = key
+                    .as_ref()
+                    .and_then(|key| catalog.and_then(|catalog| catalog.get(key)));
+                let icon = item.and_then(|item| self.catalog_art(item.icon_source, &item.icon));
+                let ring = item
+                    .and_then(|item| RARITIES.iter().find(|(raw, ..)| *raw == item.rarity))
+                    .map_or(LINE, |(_, _, tone)| *tone);
+                let label = crate::config::SLOTS
+                    .iter()
+                    .find(|(key, _)| *key == slot)
+                    .map_or(slot, |(_, label)| label)
+                    .to_uppercase();
+                let name = item.map_or_else(|| "Campaign default".to_owned(), |item| item.title.clone());
+                col()
+                    .id(SharedString::from(format!("sheet-slot-{slot}")))
+                    .w_full()
+                    .items_center()
+                    .cursor_pointer()
+                    .child(
+                        div()
+                            .size(px(SLOT_SIZE * factor))
+                            .rounded_full()
+                            .border_3()
+                            .border_color(rgb(ring))
+                            .bg(rgb(INK))
+                            .overflow_hidden()
+                            .p_1()
+                            .hover(|circle| circle.border_color(rgb(GOLD)))
+                            .child(picture(icon, "◇", ObjectFit::Contain)),
+                    )
+                    .child(
+                        caption(label)
+                            .pt_1()
+                            .text_size(ui_length(11.))
+                            .font_weight(FontWeight::BOLD)
+                            .text_color(rgb(PAPER)),
+                    )
+                    .child(
+                        caption(name)
+                            .w_full()
+                            .text_center()
+                            .truncate()
+                            .text_size(ui_length(10.)),
+                    )
+                    .when_some(key.filter(|_| item.is_some()), |button, key| {
+                        let card = super::equipment_picker::EquipmentTooltip::new(
+                            editor.clone(),
+                            key,
+                            worn.clone(),
+                        );
+                        button.tooltip(move |_, cx| cx.new(|_| card.clone()).into())
+                    })
+                    .on_click(cx.listener(move |this, _, window, cx| {
+                        this.slot = slot;
+                        this.equipment_filters.eligible_only();
+                        this.open_popup(super::Popup::Equipment(slot), window, cx);
+                    }))
+            }))
     }
 
     /// Attribute rows in the game's order, each with its element badge, bar and value.

@@ -201,6 +201,8 @@ enum Popup {
     Career,
     Portrait,
     Traits,
+    /// One equipment slot, showing only items the character's class can equip.
+    Equipment(&'static str),
 }
 
 #[derive(Clone, Copy, PartialEq, Eq)]
@@ -3036,6 +3038,23 @@ impl Editor {
             .h(px(height))
     }
 
+    /// The edited character's starting equipment, including campaign defaults.
+    fn worn_equipment(&self) -> std::collections::BTreeMap<String, String> {
+        let gender = self
+            .officer_editor
+            .as_ref()
+            .map(|editor| self.config.officers[editor.index].female);
+        self.character_catalog()
+            .ok()
+            .and_then(|c| c.attributes.as_ref().ok())
+            .and_then(|attrs| {
+                attrs
+                    .starting_equipment(self.character(), gender, self.attribute_mode)
+                    .ok()
+            })
+            .unwrap_or_else(|| self.character().starting_ancillaries.clone())
+    }
+
     fn equipment(&self, window: &Window, cx: &mut Context<Self>) -> AnyElement {
         if self.library.is_none() {
             return self.game_notice(cx);
@@ -3047,20 +3066,7 @@ impl Editor {
             Err(error) => return notice(error.to_owned(), GOLD).into_any_element(),
         };
         let element = self.character().element();
-        let gender = self
-            .officer_editor
-            .as_ref()
-            .map(|editor| self.config.officers[editor.index].female);
-        let worn = self
-            .character_catalog()
-            .ok()
-            .and_then(|c| c.attributes.as_ref().ok())
-            .and_then(|attrs| {
-                attrs
-                    .starting_equipment(self.character(), gender, self.attribute_mode)
-                    .ok()
-            })
-            .unwrap_or_else(|| self.character().starting_ancillaries.clone());
+        let worn = self.worn_equipment();
         let mut entries = catalog
             .iter()
             .filter(|(key, item)| {
@@ -3092,12 +3098,15 @@ impl Editor {
         };
         self.catalog_column()
             .gap_2()
-            .child(self.equipped_loadout(
-                catalog,
-                &worn,
-                window.viewport_size().height < px(780. * self.text_size.factor()),
-                cx,
-            ))
+            // The slot popup opened from the character sheet already names its slot.
+            .when(!matches!(self.popup, Some((Popup::Equipment(_), _))), |view| {
+                view.child(self.equipped_loadout(
+                    catalog,
+                    &worn,
+                    window.viewport_size().height < px(780. * self.text_size.factor()),
+                    cx,
+                ))
+            })
             .child(self.search_box())
             .child(self.equipment_filter_bar(catalog, cx))
             .when(slot == "weapon", |view| {
@@ -3331,6 +3340,10 @@ impl Editor {
             Popup::Career => ("Career", self.career_picker(window, cx)),
             Popup::Portrait => ("Portrait", self.portraits(cx)),
             Popup::Traits => ("Traits", self.traits(window, cx)),
+            Popup::Equipment(slot) => (
+                equipment_picker::slot_title(slot),
+                self.equipment(window, cx),
+            ),
         };
         div()
             .id("career-popup")

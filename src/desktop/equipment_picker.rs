@@ -40,6 +40,12 @@ pub(super) struct EquipmentFilters {
 }
 
 impl EquipmentFilters {
+    /// Show only items the edited character's class can equip.
+    pub(super) fn eligible_only(&mut self) {
+        self.class = ClassFilter::Current;
+        self.equippable_only = true;
+    }
+
     pub(super) fn matches(&self, item: &Equipment, current_class: &str) -> bool {
         let class_matches = match self.class {
             ClassFilter::Current => item.supports_class(current_class),
@@ -425,10 +431,20 @@ impl Editor {
 
 /// Hover card with an equipped item's stats, set bonuses and description.
 #[derive(Clone)]
-struct EquipmentTooltip {
+pub(super) struct EquipmentTooltip {
     editor: WeakEntity<Editor>,
     key: String,
     worn: BTreeMap<String, String>,
+}
+
+impl EquipmentTooltip {
+    pub(super) fn new(
+        editor: WeakEntity<Editor>,
+        key: String,
+        worn: BTreeMap<String, String>,
+    ) -> Self {
+        Self { editor, key, worn }
+    }
 }
 
 impl Render for EquipmentTooltip {
@@ -544,7 +560,7 @@ fn equippable_weapon_types(catalog: &EquipmentCatalog, element: &str) -> BTreeSe
         .collect()
 }
 
-fn slot_title(slot: &str) -> &'static str {
+pub(super) fn slot_title(slot: &str) -> &'static str {
     match slot {
         "weapon" => "Weapon",
         "armour" => "Armour",
