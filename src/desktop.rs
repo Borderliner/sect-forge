@@ -70,6 +70,8 @@ const PORTRAIT_TILE: f32 = 176.;
 const PORTRAIT_IMAGE: f32 = 150.;
 /// Portrait tiles that load artwork before the grid has been laid out.
 const PORTRAIT_WINDOW: usize = 60;
+/// Career cards that render in full before the list has been laid out.
+const CAREER_WINDOW: usize = 30;
 const INK: u32 = 0x101210;
 const RAIL: u32 = 0x151814;
 const CARD: u32 = 0x1b201a;
@@ -281,6 +283,11 @@ struct Editor {
     /// Portrait tiles in or near view. Only these load artwork, so the unpaged grid
     /// doesn't compose every portrait at once.
     portrait_window: std::ops::Range<usize>,
+    /// Career cards in or near view render in full; the rest are sized placeholders.
+    career_window: std::ops::Range<usize>,
+    /// Measured career card heights at `career_card_width`, so placeholders keep their size.
+    career_heights: HashMap<String, f32>,
+    career_card_width: f32,
     /// Size of the selected portrait panel, so hover cards can match it.
     preview_size: Option<gpui::Size<Pixels>>,
     motion: usize,
@@ -543,6 +550,9 @@ impl Editor {
             hover_geometry: None,
             hovered_tile: None,
             portrait_window: 0..PORTRAIT_WINDOW,
+            career_window: 0..CAREER_WINDOW,
+            career_heights: HashMap::new(),
+            career_card_width: 0.,
             preview_size: None,
             motion: 0,
             fields,
@@ -3171,6 +3181,7 @@ impl Editor {
         self.hovered_portrait = None;
         self.hovered_tile = None;
         self.portrait_window = 0..PORTRAIT_WINDOW;
+        self.career_window = 0..CAREER_WINDOW;
         self.results_page = index;
         self.results_scroll.set_offset(point(px(0.), px(0.)));
     }

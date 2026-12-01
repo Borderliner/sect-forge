@@ -354,17 +354,113 @@ impl Editor {
                         .when(grid, |results| {
                             results.grid().grid_cols(columns).items_start()
                         })
-                        .children(
+                        .children(entries[page.range()].iter().enumerate().map(
+                            |(index, career)| {
+                                if self.career_window.contains(&index) {
+                                    self.career_entry(career, grid, cx)
+                                } else {
+                                    self.career_placeholder(career.career, grid)
+                                }
+                            },
+                        ))
+                        .on_children_prepainted(self.track_career_cards(
                             entries[page.range()]
                                 .iter()
-                                .map(|career| self.career_entry(career, grid, cx)),
-                        )
+                                .map(|entry| entry.career.key.clone())
+                                .collect(),
+                            cx,
+                        ))
                         .when(entries.is_empty(), |sheet| {
                             sheet.child(body("No careers match this search and these filters."))
                         }),
                 ),
             )
             .into_any_element()
+    }
+
+    /// An empty card with the measured (or estimated) height of a career card out of view.
+    fn career_placeholder(&self, career: &Career, grid: bool) -> Stateful<Div> {
+        let height = self.career_heights.get(&career.key).copied().unwrap_or_else(|| {
+            // Rough estimate from text length until the card has been measured.
+            let factor = self.text_size.factor();
+            let width = if self.career_card_width > 0. {
+                self.career_card_width
+            } else {
+                300. * factor
+            };
+            let per_line = (width / (7. * factor)).max(20.);
+            let lines = |text: &str| (text.chars().count() as f32 / per_line).ceil().max(1.);
+            let description = if career.description.is_empty() {
+                0.
+            } else {
+                lines(&career.description) * 20.
+            };
+            let effects: f32 = career
+                .effects
+                .iter()
+                .map(|effect| lines(&effect.label) * 17.)
+                .sum::<f32>()
+                .max(17.);
+            (if grid { 64. } else { 52. }) * factor + (description + effects) * factor
+        });
+        panel()
+            .id(SharedString::from(career.key.clone()))
+            .min_w_0()
+            .p_0()
+            .h(px(height))
+    }
+
+    /// Follows which career cards are near the visible area and records the height of
+    /// cards that rendered in full.
+    fn track_career_cards(
+        &self,
+        keys: Vec<String>,
+        cx: &mut Context<Self>,
+    ) -> impl Fn(Vec<gpui::Bounds<gpui::Pixels>>, &mut Window, &mut gpui::App) + 'static {
+        let editor = cx.weak_entity();
+        let rendered = self.career_window.clone();
+        let known_width = self.career_card_width;
+        let missing: Vec<bool> = keys
+            .iter()
+            .map(|key| !self.career_heights.contains_key(key))
+            .collect();
+        move |cards, window, cx| {
+            let viewport = window.content_mask().bounds;
+            let reach = viewport.size.height;
+            let near = |bounds: &gpui::Bounds<gpui::Pixels>| {
+                bounds.bottom() >= viewport.top() - reach
+                    && bounds.top() <= viewport.bottom() + reach
+            };
+            let next = match cards.iter().position(near) {
+                Some(first) => first..cards.iter().rposition(near).unwrap_or(first) + 1,
+                None => rendered.clone(),
+            };
+            let width = cards
+                .first()
+                .map_or(known_width, |bounds| f32::from(bounds.size.width));
+            let measured: Vec<(String, f32)> = rendered
+                .clone()
+                .filter(|&index| index < cards.len() && index < keys.len())
+                .filter(|&index| missing[index] || (width - known_width).abs() > 0.5)
+                .map(|index| (keys[index].clone(), f32::from(cards[index].size.height)))
+                .collect();
+            if next == rendered && measured.is_empty() && (width - known_width).abs() <= 0.5 {
+                return;
+            }
+            let editor = editor.clone();
+            cx.defer(move |cx| {
+                let _ = editor.update(cx, |editor, cx| {
+                    if (width - editor.career_card_width).abs() > 0.5 {
+                        // A new card width reflows every card, so earlier measurements are stale.
+                        editor.career_heights.clear();
+                        editor.career_card_width = width;
+                    }
+                    editor.career_heights.extend(measured);
+                    editor.career_window = next;
+                    cx.notify();
+                });
+            });
+        }
     }
 
     /// A career card showing its description and every effect, like the trait cards.
