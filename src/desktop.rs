@@ -2096,30 +2096,35 @@ impl Editor {
             .and_then(|(portrait, gallery)| gallery.image(portrait, armour));
         let has_art = art.is_some();
         let factor = self.text_size.factor();
-        // Stretches to the full height of the character sheet beside it.
+        // Stretches to the height of the character sheet beside it. The artwork is
+        // positioned absolutely so its natural size never makes the header taller.
         control("character-portrait", self.character_tab() == CharacterTab::Portrait)
-            .w(px(150. * factor))
+            .relative()
+            .w(px(130. * factor))
             .h_auto()
-            .min_h(px(150. * factor))
             .flex_shrink_0()
             .p_0()
-            .flex_col()
             .overflow_hidden()
             .bg(rgb(INK))
-            .child(if has_art {
+            .child(
                 div()
+                    .absolute()
+                    .inset_0()
                     .size_full()
                     .flex()
-                    .child(picture(art, "◇", ObjectFit::Contain))
-            } else {
-                col()
-                    .size_full()
-                    .items_center()
-                    .justify_center()
-                    .gap_1()
-                    .child(div().text_color(rgb(MUTED)).child("◇"))
-                    .child(caption("Choose portrait"))
-            })
+                    .child(if has_art {
+                        picture(art, "◇", ObjectFit::Contain)
+                    } else {
+                        col()
+                            .size_full()
+                            .items_center()
+                            .justify_center()
+                            .gap_1()
+                            .child(div().text_color(rgb(MUTED)).child("◇"))
+                            .child(caption("Choose portrait"))
+                            .into_any_element()
+                    }),
+            )
             .tooltip(|window, cx| {
                 gpui_component::tooltip::Tooltip::new("Change portrait").build(window, cx)
             })
