@@ -93,6 +93,17 @@ static PORTRAIT_PREFIX: LazyLock<Regex> = LazyLock::new(|| {
     Regex::new(r"^(?:3k_(?:main|dlc\d+|ytr)_|(?:mh|lb|sad|aw|x)_)(?:(?:.*?_)?hero_)?(?:special_|generic_)?").unwrap()
 });
 
+/// Portrait class filters, keyed by the art set's agent subtype.
+pub const PORTRAIT_CLASSES: [(&str, &str); 7] = [
+    ("3k_general_wood", "Champion (Wood)"),
+    ("3k_general_fire", "Vanguard (Fire)"),
+    ("3k_general_earth", "Commander (Earth)"),
+    ("3k_general_metal", "Sentinel (Metal)"),
+    ("3k_general_water", "Strategist (Water)"),
+    ("3k_general_nanman", "Nanman"),
+    ("3k_colonel", "Colonel"),
+];
+
 #[derive(Clone, Debug)]
 pub struct Portrait {
     pub key: String,
@@ -108,12 +119,47 @@ pub struct Portrait {
     art: Option<Row>,
     face_art: FaceArt,
     standalone: Option<(String, Arc<Models>)>,
+    /// Class from a character template that uses this art set, when the set names none.
+    template_subtype: Option<String>,
 }
 
 impl Portrait {
     /// A Workshop face previously identified only by its asset path may now have a campaign record.
     pub fn matches_key(&self, key: &str) -> bool {
         self.key == key || self.asset_alias.as_deref() == Some(key)
+    }
+
+    /// The art set registered for this portrait itself, not one borrowed from a donor model.
+    fn own_art_set(&self) -> Option<&Row> {
+        self.art_set
+            .as_ref()
+            .filter(|row| game::field(row, "art_set_id") == self.key)
+    }
+
+    /// The character class this portrait's art set is registered for.
+    pub fn class(&self) -> Option<&'static str> {
+        let own = self
+            .own_art_set()
+            .map(|row| game::field(row, "agent_subtype"))
+            .filter(|subtype| !subtype.is_empty());
+        let subtype = own.or(self.template_subtype.as_deref())?;
+        PORTRAIT_CLASSES
+            .iter()
+            .find(|(key, _)| *key == subtype)
+            .map(|(_, label)| *label)
+    }
+
+    /// Named historical characters, as opposed to generic generated faces.
+    pub fn historical(&self) -> bool {
+        self.key.contains("_historical_")
+    }
+
+    pub fn culture(&self) -> Option<&'static str> {
+        match game::field(self.own_art_set()?, "culture") {
+            "3k_main_chinese" => Some("Han Chinese"),
+            "3k_dlc06_barbarian" => Some("Nanman"),
+            _ => None,
+        }
     }
 
     pub fn needs_model(&self) -> bool {
@@ -275,6 +321,39 @@ fn mod_images(pack: &Pack) -> Images {
     images
 }
 
+/// Maps art sets to the class of character templates that use them. Later packs win.
+fn template_subtypes(
+    game: &Pack,
+    campaign: &[&Pack],
+    source: Option<&Pack>,
+) -> BTreeMap<String, String> {
+    const TEMPLATES: &str = "character_generation_templates";
+    let prefix = format!("db/{TEMPLATES}_tables/");
+    let mut subtypes = BTreeMap::new();
+    for pack in std::iter::once(game)
+        .chain(campaign.iter().copied())
+        .chain(source)
+    {
+        let mut paths: Vec<_> = pack
+            .files()
+            .keys()
+            .filter(|path| path.starts_with(&prefix))
+            .collect();
+        paths.sort();
+        for path in paths {
+            // Best effort: an unreadable table only leaves some classes unknown.
+            for row in game::rows_at(pack, path).unwrap_or_default() {
+                let art_set = field(&row, "art_set_override");
+                let subtype = field(&row, "subtype");
+                if !art_set.is_empty() && !subtype.is_empty() {
+                    subtypes.insert(art_set.to_owned(), subtype.to_owned());
+                }
+            }
+        }
+    }
+    subtypes
+}
+
 pub fn catalog(game: &Pack, source: Option<&Pack>) -> Result<Vec<Portrait>> {
     campaign_catalog(game, &[], source)
 }
@@ -433,6 +512,7 @@ pub fn campaign_catalog(
                 art: Some(art),
                 face_art: FaceArt::Registered,
                 standalone: None,
+                template_subtype: None,
             },
         );
     }
@@ -551,8 +631,13 @@ pub fn campaign_catalog(
                 art,
                 face_art,
                 standalone,
+                template_subtype: None,
             },
         );
+    }
+    let templates = template_subtypes(game, campaign, source);
+    for portrait in portraits.values_mut() {
+        portrait.template_subtype = templates.get(&portrait.key).cloned();
     }
     let mut result: Vec<_> = portraits
         .into_values()

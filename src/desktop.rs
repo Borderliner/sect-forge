@@ -46,7 +46,7 @@ mod game_font;
 mod hover_card;
 mod map_portraits;
 mod portrait_picker;
-use portrait_picker::Gallery;
+use portrait_picker::{Gallery, PortraitFilters};
 mod name_generator;
 mod officer_library;
 mod relationship_editor;
@@ -253,7 +253,7 @@ struct Editor {
     trait_view: CatalogView,
     career_view: CatalogView,
     career_filters: game::career_search::CareerFilters,
-    portrait_filter: &'static str,
+    portrait_filters: PortraitFilters,
     city_filter: &'static str,
     results_page: usize,
     workshop_page: usize,
@@ -510,7 +510,7 @@ impl Editor {
             trait_view: CatalogView::List,
             career_view: CatalogView::List,
             career_filters: Default::default(),
-            portrait_filter: "All",
+            portrait_filters: PortraitFilters::default(),
             city_filter: "All",
             results_page: 0,
             workshop_page: 0,
@@ -2242,7 +2242,7 @@ impl Editor {
             .then(|| gallery.find(&self.character().art_set))
             .flatten()
             .map(|p| p.key.as_str());
-        let matches = gallery.tiles(self.portrait_filter, &query, selected);
+        let matches = gallery.tiles(&self.portrait_filters, &query, selected);
         let page = self.catalog_page(Catalog::Portraits, matches.len());
         let visible = &matches[page.range()];
         let preview = self
@@ -2353,16 +2353,17 @@ impl Editor {
                     .children(["All", "Male", "Female", "Unknown"].map(|filter| {
                         control(
                             format!("portrait-filter-{filter}"),
-                            self.portrait_filter == filter,
+                            self.portrait_filters.gender == filter,
                         )
                         .child(filter)
                         .on_click(cx.listener(move |this, _, _, cx| {
-                            this.portrait_filter = filter;
+                            this.portrait_filters.gender = filter;
                             this.set_results_page(0);
                             cx.notify();
                         }))
                     })),
             )
+            .child(self.portrait_filter_bar(cx))
             .when(self.officer_editor.is_some(), |view| {
                 view.child(
                     row_ui().child(
@@ -2396,7 +2397,7 @@ impl Editor {
                                 .child(grid)
                                 .when(matches.is_empty(), |element| {
                                     let message =
-                                        if query.is_empty() && self.portrait_filter == "All" {
+                                        if query.is_empty() && self.portrait_filters.is_default() {
                                             "This source has no complete character portraits."
                                         } else {
                                             "No portraits match this search."
