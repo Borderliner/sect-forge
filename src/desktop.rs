@@ -306,9 +306,12 @@ struct Editor {
     app_icon: Option<Arc<RenderImage>>,
     zoom: f32,
     map_scroll: ScrollHandle,
-    /// A middle-button drag panning the settlement map: where it started, and the map's
-    /// scroll offset then.
-    map_drag: Option<(Point<Pixels>, Point<Pixels>)>,
+    /// A drag panning the settlement map: where it started, the map's scroll offset then,
+    /// and the button held.
+    map_drag: Option<(Point<Pixels>, Point<Pixels>, gpui::MouseButton)>,
+    /// Whether the current or last press moved the map, so releasing it over a settlement
+    /// doesn't also select it.
+    map_dragged: bool,
     warlords: bool,
     playstyle_family: WarlordFamily,
     inspecting: Option<String>,
@@ -596,6 +599,7 @@ impl Editor {
             zoom: 1.,
             map_scroll: ScrollHandle::new(),
             map_drag: None,
+            map_dragged: false,
             warlords: true,
             playstyle_family: WarlordFamily::Han,
             inspecting: None,
@@ -3922,13 +3926,23 @@ impl Editor {
 
     /// Pans the map while the middle button is held, as in the game.
     fn drag_map(&mut self, event: &gpui::MouseMoveEvent, _: &mut Window, cx: &mut Context<Self>) {
-        let Some((start, offset)) = self.map_drag else {
+        let Some((start, offset, button)) = self.map_drag else {
             return;
         };
-        if event.pressed_button != Some(gpui::MouseButton::Middle) {
+        if event.pressed_button != Some(button) {
             self.map_drag = None;
             cx.notify();
             return;
+        }
+        // A left press only pans once it moves a few pixels, so a click still selects.
+        let moved = event.position - start;
+        if !self.map_dragged {
+            if button == gpui::MouseButton::Left
+                && f32::from(moved.x).abs().max(f32::from(moved.y).abs()) < MAP_DRAG_THRESHOLD
+            {
+                return;
+            }
+            self.map_dragged = true;
         }
         let max = self.map_scroll.max_offset();
         let moved = offset + (event.position - start);
@@ -4183,7 +4197,11 @@ impl Editor {
                                             .size_full()
                                             .overflow_scroll()
                                             .track_scroll(&self.map_scroll)
-                                            .when(self.map_drag.is_some(), |viewport| {
+                                            .when(
+                                                self.map_drag.is_some_and(|(.., button)| {
+                                                    button == gpui::MouseButton::Middle
+                                                }) || (self.map_drag.is_some() && self.map_dragged),
+                                                |viewport| {
                                                 viewport.cursor(gpui::CursorStyle::ClosedHand)
                                             })
                                             .on_mouse_move(cx.listener(Self::drag_map))
@@ -4201,6 +4219,20 @@ impl Editor {
                                                     cx.notify();
                                                 }),
                                             )
+                                            .on_mouse_up(
+                                                gpui::MouseButton::Left,
+                                                cx.listener(|this, _, _, cx| {
+                                                    this.map_drag = None;
+                                                    cx.notify();
+                                                }),
+                                            )
+                                            .on_mouse_up_out(
+                                                gpui::MouseButton::Left,
+                                                cx.listener(|this, _, _, cx| {
+                                                    this.map_drag = None;
+                                                    cx.notify();
+                                                }),
+                                            )
                                             .child(
                                                 // Make the hitbox cover the map and any empty viewport space.
                                                 div()
@@ -4209,16 +4241,30 @@ impl Editor {
                                                     .min_w(relative(1.))
                                                     .min_h(relative(1.))
                                                     .on_scroll_wheel(cx.listener(Self::wheel_map))
-                                                    // Hold the middle button and drag to pan.
+                                                    // Hold the middle or left button and drag to pan.
                                                     .on_mouse_down(
                                                         gpui::MouseButton::Middle,
                                                         cx.listener(|this, event: &gpui::MouseDownEvent, _, cx| {
                                                             this.map_drag = Some((
                                                                 event.position,
                                                                 this.map_scroll.offset(),
+                                                                gpui::MouseButton::Middle,
                                                             ));
+                                                            this.map_dragged = false;
                                                             cx.stop_propagation();
                                                             cx.notify();
+                                                        }),
+                                                    )
+                                                    // Settlements still get left clicks.
+                                                    .on_mouse_down(
+                                                        gpui::MouseButton::Left,
+                                                        cx.listener(|this, event: &gpui::MouseDownEvent, _, _| {
+                                                            this.map_drag = Some((
+                                                                event.position,
+                                                                this.map_scroll.offset(),
+                                                                gpui::MouseButton::Left,
+                                                            ));
+                                                            this.map_dragged = false;
                                                         }),
                                                     )
                                                     .child(map),
@@ -4258,7 +4304,7 @@ impl Editor {
                                         row.child(legend(CINNABAR, "Guangxin · Han capital"))
                                     })
                                     .child(legend(PAPER, "Selected"))
-                                    .child(body("Scroll to zoom · Hold the middle button and drag to pan")),
+                                    .child(body("Scroll to zoom · Drag to pan")),
                             ),
                     )
                     .child(
@@ -4398,6 +4444,10 @@ impl Editor {
                 .child(site.name.clone()),
         )
         .on_click(cx.listener(move |this, _, _, cx| {
+            // Releasing a drag over a settlement isn't a click on it.
+            if this.map_dragged {
+                return;
+            }
             this.config.start_region = key.clone();
             this.edited(cx);
         }))
@@ -4920,6 +4970,9 @@ fn restored_window_bounds(cx: &App) -> WindowBounds {
         WindowBounds::Windowed(bounds)
     }
 }
+
+/// How far, in pixels, a left press moves before it pans the map instead of clicking.
+const MAP_DRAG_THRESHOLD: f32 = 4.;
 
 /// The settlement map's closest zoom.
 const MAX_MAP_ZOOM: f32 = 5.;
