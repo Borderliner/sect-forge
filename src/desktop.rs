@@ -4841,9 +4841,10 @@ pub fn run(game_path: Option<PathBuf>) -> Result<()> {
     let game_path = game_path.or_else(game::discover_game);
     let heading_font = game_path.as_deref().and_then(GameHeadingFont::load);
     let artwork = Artwork::default();
-    Application::new()
-        .with_assets(artwork.clone())
-        .run(move |cx: &mut App| {
+    let app = Application::new().with_assets(artwork.clone());
+    // Clicking the Dock icon or launching the app again while it is hidden shows it.
+    app.on_reopen(|cx| cx.activate(true));
+    app.run(move |cx: &mut App| {
             gpui_component::init(cx);
             if let Err(error) = cx
                 .text_system()
@@ -4870,15 +4871,13 @@ pub fn run(game_path: Option<PathBuf>) -> Result<()> {
                 }),
                 ..Default::default()
             };
-            // Quit when the window closes. Otherwise macOS keeps the app running without a
-            // window, and launching it again (e.g. from Spotlight) shows nothing.
-            cx.on_window_closed(|cx| {
-                if cx.windows().is_empty() {
-                    cx.quit();
-                }
-            })
-            .detach();
             match cx.open_window(options, move |window, cx| {
+                // Closing the window hides the app instead, keeping everything loaded and
+                // any unsaved edits; clicking its icon or launching it again shows it.
+                window.on_window_should_close(cx, |_, cx| {
+                    cx.hide();
+                    false
+                });
                 let editor = cx
                     .new(|cx| Editor::new(window, cx, artwork, game_path, heading_font, text_size));
                 cx.new(|cx| Root::new(editor, window, cx))
