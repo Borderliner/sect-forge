@@ -295,6 +295,9 @@ struct Editor {
     /// (pointer and size when it started).
     popup_size: Option<gpui::Size<Pixels>>,
     popup_drag: Option<(Point<Pixels>, gpui::Size<Pixels>)>,
+    /// The character as it was when the popup opened, then after each change made in it,
+    /// so Undo can step back through them.
+    popup_history: Vec<crate::config::CharacterBuild>,
     workshop_scroll: ScrollHandle,
     scale_factor: f32,
     app_icon: Option<Arc<RenderImage>>,
@@ -582,6 +585,7 @@ impl Editor {
             career_scroll: ScrollHandle::new(),
             popup: None,
             popup_size: None,
+            popup_history: Vec::new(),
             popup_drag: None,
             workshop_scroll: ScrollHandle::new(),
             scale_factor: window.scale_factor(),
@@ -1545,6 +1549,9 @@ impl Editor {
     }
 
     fn edited(&mut self, cx: &mut Context<Self>) {
+        if self.popup_undoable() && self.popup_history.last() != Some(self.character()) {
+            self.popup_history.push(self.character().clone());
+        }
         self.exported = None;
         self.export_status = None;
         // An edit can add an officer or change a portrait pack; load any gallery it needs.
@@ -3434,6 +3441,7 @@ impl Editor {
             None => self.character_tab(),
         };
         self.popup = Some((kind, back));
+        self.popup_history = vec![self.character().clone()];
         self.skill_node = None;
         self.set_character_tab(CharacterTab::Identity);
         self.set_results_page(0);
@@ -3446,8 +3454,29 @@ impl Editor {
             self.set_character_tab(tab);
         }
         self.popup_drag = None;
+        self.popup_history.clear();
         self.clear_search(window, cx);
         cx.notify();
+    }
+
+    /// Popups whose changes Undo can step back through.
+    fn popup_undoable(&self) -> bool {
+        matches!(
+            self.popup,
+            Some((Popup::Career | Popup::Equipment(_) | Popup::Skills, _))
+        )
+    }
+
+    /// Steps back to the character before the popup's last change.
+    fn undo_popup_change(&mut self, cx: &mut Context<Self>) {
+        if self.popup_history.len() < 2 {
+            return;
+        }
+        self.popup_history.pop();
+        if let Some(previous) = self.popup_history.last().cloned() {
+            *self.character_mut() = previous;
+            self.edited(cx);
+        }
     }
 
     /// The popup's size: what the user dragged it to, or 90% × 88% of the window.
@@ -3557,12 +3586,31 @@ impl Editor {
                             .items_center()
                             .child(self.heading(title, 24.))
                             .child(
+                                row_ui()
+                                    .gap_2()
+                                    .items_center()
+                                    .when(self.popup_undoable(), |buttons| {
+                                        let can_undo = self.popup_history.len() > 1;
+                                        buttons.child(
+                                            control("career-popup-undo", false)
+                                                .child("Undo")
+                                                .when(!can_undo, |button| {
+                                                    button.opacity(0.4).cursor_default()
+                                                })
+                                                .on_click(cx.listener(|this, _, _, cx| {
+                                                    cx.stop_propagation();
+                                                    this.undo_popup_change(cx);
+                                                })),
+                                        )
+                                    })
+                                    .child(
                                 control("career-popup-done", true)
                                     .child("Done")
                                     .on_click(cx.listener(|this, _, window, cx| {
                                         cx.stop_propagation();
                                         this.close_popup(window, cx);
                                     })),
+                                    ),
                             ),
                     )
                     .child(content)
