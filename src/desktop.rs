@@ -15,7 +15,7 @@ use gpui::{
     Entity, Hsla, ObjectFit, PathPromptOptions, Pixels, Point, Render, RenderImage, Rgba,
     ScrollHandle, ScrollWheelEvent, SharedString, Stateful, StyledImage as _, Subscription,
     TitlebarOptions, Window, WindowBounds, WindowOptions, div, ease_in_out, img, linear_color_stop,
-    anchored, deferred, linear_gradient, point, prelude::*, px, relative, rgb, rgba, size,
+    anchored, canvas, deferred, linear_gradient, point, prelude::*, px, relative, rgb, rgba, size,
 };
 use gpui_component::{
     Disableable, Root, Selectable, Sizable, Theme, ThemeMode,
@@ -65,6 +65,9 @@ use game_font::GameHeadingFont;
 use name_generator::Gender;
 use officer_library::CourtView;
 
+/// Portrait grid tile width (rems at the default text size) and image height (pixels).
+const PORTRAIT_TILE: f32 = 176.;
+const PORTRAIT_IMAGE: f32 = 150.;
 const INK: u32 = 0x101210;
 const RAIL: u32 = 0x151814;
 const CARD: u32 = 0x1b201a;
@@ -268,6 +271,8 @@ struct Editor {
     playstyle_family: WarlordFamily,
     inspecting: Option<String>,
     hovered_portrait: Option<usize>,
+    /// Size of the selected portrait panel, so hover cards can match it.
+    preview_size: Option<gpui::Size<Pixels>>,
     motion: usize,
     fields: [Entity<InputState>; 5],
     colour_pickers: [Entity<ColorPickerState>; 2],
@@ -525,6 +530,7 @@ impl Editor {
             playstyle_family: WarlordFamily::Han,
             inspecting: None,
             hovered_portrait: None,
+            preview_size: None,
             motion: 0,
             fields,
             colour_pickers,
@@ -2272,7 +2278,7 @@ impl Editor {
                 let gender = Gender::from_label(item.gender);
                 let tile = control(format!("portrait-{key}"), current)
                     .w_full()
-                    .h(px(110. + 50. * self.text_size.factor()))
+                    .h(px(PORTRAIT_IMAGE + 50. * self.text_size.factor()))
                     .p_0()
                     .flex_col()
                     .justify_start()
@@ -2281,7 +2287,7 @@ impl Editor {
                     .child(
                         div()
                             .w_full()
-                            .h(px(110.))
+                            .h(px(PORTRAIT_IMAGE))
                             .bg(rgb(INK))
                             .flex()
                             .items_center()
@@ -2326,7 +2332,7 @@ impl Editor {
                     self.portrait_hover_card(item, gallery, current, armour)
                 });
                 col()
-                    .w(ui_length(138.))
+                    .w(ui_length(PORTRAIT_TILE))
                     .child(tile)
                     .when_some(hover, |cell, card| cell.child(card))
             })
@@ -2424,7 +2430,8 @@ impl Editor {
             .into_any_element()
     }
 
-    /// An enlarged copy of a hovered portrait tile, drawn above the grid at the tile's place.
+    /// An enlarged copy of a hovered portrait tile, drawn above the grid at the tile's place
+    /// and sized like the selected portrait panel so the two can be compared.
     fn portrait_hover_card(
         &self,
         item: &Portrait,
@@ -2434,11 +2441,12 @@ impl Editor {
     ) -> impl IntoElement {
         let factor = self.text_size.factor();
         // Tiles are sized in rems, which follow the text size setting.
-        let tile_width = 138. * factor;
-        let tile_height = 110. + 50. * factor;
-        let width = 270.;
-        let image_height = 320.;
-        let height = image_height + 52. * factor;
+        let tile_width = PORTRAIT_TILE * factor;
+        let tile_height = PORTRAIT_IMAGE + 50. * factor;
+        let size = self
+            .preview_size
+            .unwrap_or_else(|| size(px(270.), px(400.)));
+        let (width, height) = (f32::from(size.width), f32::from(size.height));
         let status = if current {
             "Selected"
         } else if item.can_export && gallery.complete(item) {
@@ -2460,8 +2468,10 @@ impl Editor {
                 ))
                 .snap_to_window_with_margin(px(8.))
                 .child(
+                    // Mirrors the layout of `portrait_preview`.
                     col()
-                        .w(px(width))
+                        .w(size.width)
+                        .h(size.height)
                         .bg(rgb(CARD))
                         .border_1()
                         .border_color(rgb(if current { GOLD } else { 0x806742 }))
@@ -2470,28 +2480,22 @@ impl Editor {
                         .overflow_hidden()
                         .child(
                             div()
+                                .relative()
+                                .min_h_0()
+                                .flex_1()
                                 .w_full()
-                                .h(px(image_height))
+                                .overflow_hidden()
                                 .bg(rgb(INK))
-                                .flex()
-                                .child(picture(
-                                    gallery.image(item, armour),
-                                    "◇",
-                                    ObjectFit::Contain,
+                                .child(div().absolute().inset_0().size_full().flex().child(
+                                    picture(gallery.image(item, armour), "◇", ObjectFit::Contain),
                                 )),
                         )
                         .child(
                             col()
-                                .px_3()
-                                .py_2()
+                                .flex_shrink_0()
+                                .p_3()
                                 .gap_1()
-                                .child(
-                                    div()
-                                        .truncate()
-                                        .text_size(ui_length(14.))
-                                        .text_color(rgb(PAPER))
-                                        .child(item.label.clone()),
-                                )
+                                .child(self.heading(item.label.clone(), 23.))
                                 .child(caption(details).text_color(rgb(if current {
                                     GOLD
                                 } else {
@@ -2501,6 +2505,29 @@ impl Editor {
                 ),
         )
         .with_priority(1)
+    }
+
+    /// Records the selected portrait panel's size after layout.
+    fn preview_size_probe(&self, cx: &mut Context<Self>) -> impl IntoElement {
+        let editor = cx.weak_entity();
+        let known = self.preview_size;
+        canvas(
+            move |bounds, _, cx| {
+                if known != Some(bounds.size) {
+                    let editor = editor.clone();
+                    cx.defer(move |cx| {
+                        let _ = editor.update(cx, |editor, cx| {
+                            editor.preview_size = Some(bounds.size);
+                            cx.notify();
+                        });
+                    });
+                }
+            },
+            |_, _, _, _| {},
+        )
+        .absolute()
+        .inset_0()
+        .size_full()
     }
 
     fn portrait_preview(
@@ -2516,7 +2543,9 @@ impl Editor {
             .max_h(px(560.))
             .flex_shrink_0()
             .p_0()
-            .overflow_hidden();
+            .overflow_hidden()
+            .relative()
+            .child(self.preview_size_probe(cx));
         let Some((item, gallery, selected)) = preview else {
             return frame
                 .items_center()
