@@ -1999,7 +1999,7 @@ impl Editor {
                             .child(self.heading(format!("{} {}", o.surname, o.forename), 28.)),
                     ),
             );
-        } else if catalog {
+        } else {
             view = view.child(
                 col()
                     .gap_2()
@@ -2009,21 +2009,6 @@ impl Editor {
                         24.,
                     )),
             );
-        } else {
-            view = view
-                .child(self.header(
-                    "Founding leader",
-                    "Set your founder’s age, class, appearance, traits and starting equipment.",
-                ))
-                .child(
-                    col()
-                        .gap_2()
-                        .child(self.character_portrait_button(cx))
-                        .child(self.heading(
-                            format!("{} {}", self.config.surname, self.config.forename),
-                            24.,
-                        )),
-                );
         }
         view.child(
             row_ui()
