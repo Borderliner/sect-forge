@@ -304,6 +304,9 @@ struct Editor {
     /// The character on the character screen as last saved or opened, so Done knows
     /// whether there is anything to save.
     character_baseline: Option<(Option<usize>, String)>,
+    /// While a saved officer from the library is on the character screen, the editor works
+    /// on a stand-in project holding just that officer; this keeps the real project.
+    library_edit: Option<(uuid::Uuid, Config)>,
     workshop_scroll: ScrollHandle,
     scale_factor: f32,
     app_icon: Option<Arc<RenderImage>>,
@@ -596,6 +599,7 @@ impl Editor {
             popup_size: None,
             popup_history: Vec::new(),
             character_baseline: None,
+            library_edit: None,
             popup_drag: None,
             workshop_scroll: ScrollHandle::new(),
             scale_factor: window.scale_factor(),
@@ -940,6 +944,7 @@ impl Editor {
     }
 
     fn change_page(&mut self, page: Page, window: &mut Window, cx: &mut Context<Self>) {
+        self.end_library_edit(cx);
         if self.page != page {
             if self.officer_editor.take().is_some() {
                 self.restore_portrait_source(cx);
@@ -1079,6 +1084,8 @@ impl Editor {
         window: &mut Window,
         cx: &mut Context<Self>,
     ) {
+        // Opening a project ends any library edit; the stand-in is simply dropped.
+        self.library_edit = None;
         for (index, value) in [
             (0, &config.sect_name),
             (3, &config.primary_colour),
@@ -1135,7 +1142,7 @@ impl Editor {
     }
 
     fn save_project(&self, window: &Window, cx: &mut Context<Self>) {
-        let config = self.config.clone();
+        let config = self.project_config().clone();
         let choice = folders::dialog(
             window,
             "Save Sect Forge project",
@@ -1186,7 +1193,7 @@ impl Editor {
         let Some(game) = self.library.as_ref().map(|data| data.game.clone()) else {
             return;
         };
-        let config = self.config.clone();
+        let config = self.project_config().clone();
         let output = self.output.clone();
         let (send, receive) = async_channel::unbounded();
         self.exporting = true;
@@ -2161,6 +2168,11 @@ impl Editor {
     }
 
     fn return_to_officers(&mut self, window: &mut Window, cx: &mut Context<Self>) {
+        if self.library_edit.is_some() {
+            self.end_library_edit(cx);
+            self.open_officer_library(window, cx);
+            return;
+        }
         if self.officer_editor.take().is_some() {
             self.restore_portrait_source(cx);
         }
@@ -2175,7 +2187,45 @@ impl Editor {
     }
 
     fn in_character_editor(&self) -> bool {
-        self.page == Page::Founder || (self.page == Page::Officers && self.officer_editor.is_some())
+        self.page == Page::Founder
+            || (matches!(self.page, Page::Officers | Page::Library) && self.officer_editor.is_some())
+    }
+
+    /// The open project, even while a library officer is on the character screen.
+    fn project_config(&self) -> &Config {
+        self.library_edit
+            .as_ref()
+            .map_or(&self.config, |(_, project)| project)
+    }
+
+    /// Opens a saved officer from the library on the character screen. The real project
+    /// is set aside, untouched, until editing ends.
+    fn edit_saved_officer(&mut self, id: uuid::Uuid, window: &mut Window, cx: &mut Context<Self>) {
+        let Some(saved) = self.saved_officers.get(id) else {
+            return;
+        };
+        let mut officer = saved.clone();
+        officer.library_id = Some(id);
+        self.end_library_edit(cx);
+        let mut stand_in = self.config.clone();
+        stand_in.officers = vec![officer];
+        stand_in.relationships.clear();
+        stand_in.historical_officers.clear();
+        let project = std::mem::replace(&mut self.config, stand_in);
+        self.library_edit = Some((id, project));
+        self.edit_officer(0, window, cx);
+    }
+
+    /// Ends a library edit, putting the real project back.
+    fn end_library_edit(&mut self, cx: &mut Context<Self>) {
+        let Some((_, project)) = self.library_edit.take() else {
+            return;
+        };
+        self.officer_editor = None;
+        self.config = project;
+        self.mark_character_unchanged();
+        self.restore_portrait_source(cx);
+        cx.notify();
     }
 
     fn character_tab(&self) -> CharacterTab {
@@ -2209,7 +2259,11 @@ impl Editor {
                     .when(officer.is_some(), |row| {
                         row.child(
                             control("back-to-officers", false)
-                                .child("← Starting officers")
+                                .child(if self.library_edit.is_some() {
+                                    "← Officer Library"
+                                } else {
+                                    "← Starting officers"
+                                })
                                 .on_click(cx.listener(|s, _, window, cx| {
                                     s.finish_character(window, cx);
                                 })),
@@ -4672,6 +4726,7 @@ impl Editor {
                     Page::Settlement => "Review pack →",
                     Page::Review if self.exporting => "Building pack…",
                     Page::Review => "Export mod pack ↗",
+                    Page::Library if self.officer_editor.is_some() => "Done editing officer",
                     Page::Library => "Starting officers →",
                 })
                 .on_click(cx.listener(
@@ -4690,6 +4745,9 @@ impl Editor {
                         Page::Settlement => this.change_page(Page::Review, window, cx),
                         Page::Review if can_export => this.export(cx),
                         Page::Review => {}
+                        Page::Library if this.officer_editor.is_some() => {
+                            this.finish_character(window, cx)
+                        }
                         Page::Library => this.change_page(Page::Officers, window, cx),
                     },
                 )),
@@ -4810,6 +4868,7 @@ impl Render for Editor {
             Page::Relationships => self.relationships(cx),
             Page::Settlement => self.settlement(window, cx),
             Page::Review => self.review(cx),
+            Page::Library if self.officer_editor.is_some() => self.character_editor(window, cx),
             Page::Library => self.officer_library(cx),
         };
         let popup = self

@@ -230,7 +230,7 @@ impl SavedOfficers {
         Ok((id, true))
     }
 
-    fn get(&self, id: Uuid) -> Option<&Officer> {
+    pub(super) fn get(&self, id: Uuid) -> Option<&Officer> {
         self.entries
             .iter()
             .find_map(|(key, officer)| (*key == id).then_some(officer))
@@ -480,7 +480,10 @@ impl Editor {
             Button::new(SharedString::from(format!("add-saved-{id}")))
                 .label(add_label)
                 .disabled(full || is_founder || in_court)
-                .on_click(cx.listener(move |s, _, _, cx| s.add_saved_officer(id, cx)))
+                .on_click(cx.listener(move |s, _, _, cx| {
+                    cx.stop_propagation();
+                    s.add_saved_officer(id, cx)
+                }))
                 .into_any_element(),
             Button::new(SharedString::from(format!("promote-saved-{id}")))
                 .label("Make founder")
@@ -491,6 +494,7 @@ impl Editor {
                 })
                 .disabled(is_founder || full_for_promotion)
                 .on_click(cx.listener(move |s, _, window, cx| {
+                    cx.stop_propagation();
                     if let Some(saved) = s.saved_officers.get(id) {
                         let index = s.saved_officer_position(id);
                         let mut officer = index.map_or(saved, |i| &s.config.officers[i]).clone();
@@ -501,11 +505,20 @@ impl Editor {
                 .into_any_element(),
             Button::new(SharedString::from(format!("delete-saved-{id}")))
                 .label("Delete saved copy")
-                .on_click(cx.listener(move |s, _, _, cx| s.delete_saved_officer(id, cx)))
+                .on_click(cx.listener(move |s, _, _, cx| {
+                    cx.stop_propagation();
+                    s.delete_saved_officer(id, cx)
+                }))
                 .into_any_element(),
         ];
         // The same card as Starting officers, with the library's own buttons.
-        self.officer_card(&format!("saved-{id}"), officer, None, buttons, cx)
+        self.officer_card(
+            &format!("saved-{id}"),
+            officer,
+            super::founder_options::CardOpens::Library(id),
+            buttons,
+            cx,
+        )
     }
 }
 
@@ -562,7 +575,9 @@ impl Editor {
                 .map(|officer| officer.name())
                 .unwrap_or_else(|_| "This character".into()),
         };
-        let question = if has_parent {
+        let question = if self.library_edit.is_some() {
+            format!("Save the changes to {name} in the officer library?")
+        } else if has_parent {
             format!(
                 "Save the changes to {name} in the officer library before going back? \
                  They stay in this project either way."

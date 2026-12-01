@@ -16,6 +16,13 @@ use gpui::prelude::*;
 use gpui_component::select::{SearchableVec, Select, SelectEvent, SelectState};
 use gpui_component::{Disableable, Selectable, Sizable, button::ButtonVariants};
 
+/// The officer a card opens: one in this project's court, or a saved library copy.
+#[derive(Clone, Copy)]
+pub(super) enum CardOpens {
+    Court(usize),
+    Library(uuid::Uuid),
+}
+
 pub(super) struct OfficerEditor {
     pub(super) index: usize,
     pub(super) tab: CharacterTab,
@@ -876,21 +883,28 @@ impl Editor {
                         }))
                         .into_any_element(),
                 ];
-                self.officer_card(&format!("officer-{index}"), o, Some(index), buttons, cx)
+                self.officer_card(&format!("officer-{index}"), o, CardOpens::Court(index), buttons, cx)
             }))
             .into_any_element()
     }
 
+    /// What clicking an officer card opens on the character screen.
+    pub(super) fn open_card(&mut self, opens: CardOpens, window: &mut Window, cx: &mut Context<Self>) {
+        match opens {
+            CardOpens::Court(index) => self.edit_officer(index, window, cx),
+            CardOpens::Library(id) => self.edit_saved_officer(id, window, cx),
+        }
+    }
+
     /// An officer's card, shared by Starting officers and the Officer Library: portrait,
     /// name, class and counts, the character sheet's attributes and traits (read-only),
-    /// and the page's own `buttons` on the right. With `editing`, the officer is in this
-    /// project's court at that index: clicking the card edits them and clicking the
-    /// portrait opens the portrait picker.
+    /// and the page's own `buttons` on the right. Clicking the card opens the officer on
+    /// the character screen (`opens`); clicking the portrait also opens the portrait picker.
     pub(super) fn officer_card(
         &self,
         scope: &str,
         o: &Officer,
-        editing: Option<usize>,
+        opens: CardOpens,
         buttons: Vec<gpui::AnyElement>,
         cx: &mut Context<Self>,
     ) -> Stateful<Div> {
@@ -904,14 +918,10 @@ impl Editor {
             .map_or_else(|| "Random age".to_owned(), |age| format!("Age {age}"));
         panel()
             .id(SharedString::from(format!("{scope}-card")))
-            .when_some(editing, |card, index| {
-                // Clicking anywhere on the card edits the officer; its buttons stop the click.
-                card.cursor_pointer()
-                    .hover(|card| card.border_color(rgb(0x806742)))
-                    .on_click(cx.listener(move |s, _, window, cx| {
-                        s.edit_officer(index, window, cx)
-                    }))
-            })
+            // Clicking anywhere on the card opens the officer; its buttons stop the click.
+            .cursor_pointer()
+            .hover(|card| card.border_color(rgb(0x806742)))
+            .on_click(cx.listener(move |s, _, window, cx| s.open_card(opens, window, cx)))
             .child(
                 row_ui()
                     .gap_4()
@@ -921,7 +931,7 @@ impl Editor {
                         col()
                             .gap_2()
                             .w(ui_length(170.))
-                            .child(self.officer_portrait(scope, editing, o, cx))
+                            .child(self.officer_portrait(scope, opens, o, cx))
                             .child(
                                 body(format!("{} {}", o.surname, o.forename))
                                     .text_color(rgb(PAPER))
@@ -964,11 +974,11 @@ impl Editor {
             )
     }
 
-    /// An officer's portrait. With `editing`, clicking it opens their portrait picker.
+    /// An officer's portrait. Clicking it opens the officer with the portrait picker.
     fn officer_portrait(
         &self,
         scope: &str,
-        editing: Option<usize>,
+        opens: CardOpens,
         officer: &Officer,
         cx: &mut Context<Self>,
     ) -> Stateful<Div> {
@@ -987,7 +997,7 @@ impl Editor {
             .h(px(150. * factor))
             .flex()
             .flex_col()
-            .when(editing.is_some(), |portrait| portrait.cursor_pointer())
+            .cursor_pointer()
             .child(match art {
                 Some(art) => gpui::div().size_full().flex().child(super::picture(
                     Some(art),
@@ -1006,14 +1016,12 @@ impl Editor {
                         "Loading portrait"
                     })),
             })
-            .when_some(editing, |portrait, index| {
-                portrait.on_click(cx.listener(move |s, _, window, cx| {
-                    cx.stop_propagation();
-                    s.edit_officer(index, window, cx);
-                    s.open_popup(super::Popup::Portrait, window, cx);
-                    cx.notify();
-                }))
-            })
+            .on_click(cx.listener(move |s, _, window, cx| {
+                cx.stop_propagation();
+                s.open_card(opens, window, cx);
+                s.open_popup(super::Popup::Portrait, window, cx);
+                cx.notify();
+            }))
     }
 
     fn remove_historical_officer(&mut self, key: &str) {
