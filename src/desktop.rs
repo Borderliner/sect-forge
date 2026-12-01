@@ -295,9 +295,10 @@ struct Editor {
     /// (pointer and size when it started).
     popup_size: Option<gpui::Size<Pixels>>,
     popup_drag: Option<(Point<Pixels>, gpui::Size<Pixels>)>,
-    /// The character as it was when the popup opened, then after each change made in it,
-    /// so Undo can step back through them.
-    popup_history: Vec<crate::config::CharacterBuild>,
+    /// The project as it was when the popup opened, then after each change made in it
+    /// (serialized for comparison), so Undo can step back through them. A portrait can
+    /// also change the character's name and gender, so the whole project is kept.
+    popup_history: Vec<(String, Config)>,
     workshop_scroll: ScrollHandle,
     scale_factor: f32,
     app_icon: Option<Arc<RenderImage>>,
@@ -1549,8 +1550,11 @@ impl Editor {
     }
 
     fn edited(&mut self, cx: &mut Context<Self>) {
-        if self.popup_undoable() && self.popup_history.last() != Some(self.character()) {
-            self.popup_history.push(self.character().clone());
+        if self.popup_undoable() {
+            let state = self.popup_state();
+            if self.popup_history.last().map(|(last, _)| last) != Some(&state) {
+                self.popup_history.push((state, self.config.clone()));
+            }
         }
         self.exported = None;
         self.export_status = None;
@@ -3441,7 +3445,7 @@ impl Editor {
             None => self.character_tab(),
         };
         self.popup = Some((kind, back));
-        self.popup_history = vec![self.character().clone()];
+        self.popup_history = vec![(self.popup_state(), self.config.clone())];
         self.skill_node = None;
         self.set_character_tab(CharacterTab::Identity);
         self.set_results_page(0);
@@ -3463,20 +3467,72 @@ impl Editor {
     fn popup_undoable(&self) -> bool {
         matches!(
             self.popup,
-            Some((Popup::Career | Popup::Equipment(_) | Popup::Skills, _))
+            Some((
+                Popup::Career | Popup::Equipment(_) | Popup::Skills | Popup::Portrait,
+                _
+            ))
         )
     }
 
-    /// Steps back to the character before the popup's last change.
-    fn undo_popup_change(&mut self, cx: &mut Context<Self>) {
+    fn popup_state(&self) -> String {
+        serde_json::to_string(&self.config).unwrap_or_default()
+    }
+
+    /// Steps back to the project before the popup's last change. The name changes a
+    /// portrait brings arrive just after it, so they are undone together with it.
+    fn undo_popup_change(&mut self, window: &mut Window, cx: &mut Context<Self>) {
         if self.popup_history.len() < 2 {
             return;
         }
-        self.popup_history.pop();
-        if let Some(previous) = self.popup_history.last().cloned() {
-            *self.character_mut() = previous;
-            self.edited(cx);
+        let Some((_, undone)) = self.popup_history.pop() else {
+            return;
+        };
+        let build = |config: &Config| match &self.officer_editor {
+            Some(editor) => config.officers.get(editor.index).map(|o| o.character.clone()),
+            None => Some(config.character.clone()),
+        };
+        let undone = build(&undone);
+        while self.popup_history.len() > 1
+            && self
+                .popup_history
+                .last()
+                .is_some_and(|(_, config)| build(config) == undone)
+        {
+            self.popup_history.pop();
         }
+        let Some((_, previous)) = self.popup_history.last().cloned() else {
+            return;
+        };
+        self.config = previous;
+        // Name boxes hold their own text; show the restored names.
+        match &self.officer_editor {
+            Some(editor) => {
+                let officer = &self.config.officers[editor.index];
+                for (input, name) in editor
+                    .names
+                    .iter()
+                    .zip([officer.surname.clone(), officer.forename.clone()])
+                {
+                    input.update(cx, |input, cx| input.set_value(name, window, cx));
+                }
+            }
+            None => {
+                let config = self.config.clone();
+                self.set_name(NameField::Faction, config.sect_name.clone(), window, cx);
+                self.sync_founder_fields(&config, window, cx);
+                // Typing a sect name clears the faction; keep the restored one.
+                self.config.faction_key = config.faction_key;
+            }
+        }
+        if matches!(self.popup, Some((Popup::Portrait, _))) {
+            self.restore_portrait_source(cx);
+        }
+        // The restored project is the history's newest entry; record nothing new for it.
+        let state = self.popup_state();
+        if let Some(last) = self.popup_history.last_mut() {
+            last.0 = state;
+        }
+        self.edited(cx);
     }
 
     /// The popup's size: what the user dragged it to, or 90% × 88% of the window.
@@ -3597,9 +3653,9 @@ impl Editor {
                                                 .when(!can_undo, |button| {
                                                     button.opacity(0.4).cursor_default()
                                                 })
-                                                .on_click(cx.listener(|this, _, _, cx| {
+                                                .on_click(cx.listener(|this, _, window, cx| {
                                                     cx.stop_propagation();
-                                                    this.undo_popup_change(cx);
+                                                    this.undo_popup_change(window, cx);
                                                 })),
                                         )
                                     })
