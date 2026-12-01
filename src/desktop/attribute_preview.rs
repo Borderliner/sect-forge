@@ -131,6 +131,10 @@ impl Editor {
                     )
                     .child(self.heading(name.to_uppercase(), 28.))
                     .child(
+                        row_ui()
+                            .gap_2()
+                            .items_center()
+                            .child(
                         // Hovering the career shows its details, as on the Career page.
                         div()
                             .id("sheet-career")
@@ -152,6 +156,17 @@ impl Editor {
                                     .builder(),
                                 )
                             }),
+                            )
+                            .child(
+                                control("edit-career", false)
+                                    .h(ui_length(22.))
+                                    .px_2()
+                                    .text_size(ui_length(11.))
+                                    .child("Edit")
+                                    .on_click(cx.listener(|this, _, window, cx| {
+                                        this.open_career_popup(window, cx)
+                                    })),
+                            ),
                     )
                     .child(
                         row_ui()

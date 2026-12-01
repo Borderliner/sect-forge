@@ -201,7 +201,6 @@ enum CharacterTab {
     Portrait,
     Traits,
     Loadout,
-    Career,
 }
 
 #[derive(Clone, Copy)]
@@ -263,6 +262,9 @@ struct Editor {
     workshop_page: usize,
     workspace_scroll: ScrollHandle,
     results_scroll: ScrollHandle,
+    career_scroll: ScrollHandle,
+    /// Open while choosing a career; holds the tab to return to afterwards.
+    career_popup: Option<CharacterTab>,
     workshop_scroll: ScrollHandle,
     scale_factor: f32,
     app_icon: Option<Arc<RenderImage>>,
@@ -528,6 +530,8 @@ impl Editor {
             workshop_page: 0,
             workspace_scroll: ScrollHandle::new(),
             results_scroll: ScrollHandle::new(),
+            career_scroll: ScrollHandle::new(),
+            career_popup: None,
             workshop_scroll: ScrollHandle::new(),
             scale_factor: window.scale_factor(),
             app_icon: None,
@@ -860,7 +864,7 @@ impl Editor {
         self.inspecting = None;
         self.workspace_scroll.set_offset(point(px(0.), px(0.)));
         let placeholder =
-            if self.in_character_editor() && self.character_tab() == CharacterTab::Career {
+            if self.in_character_editor() && self.career_popup.is_some() {
                 "Search a name, stat or bonus, e.g. reduced faction-wide army upkeep"
             } else if self.page == Page::Officers && self.court_view == CourtView::Historical {
                 "Search historical officers by name, faction or class"
@@ -2017,7 +2021,6 @@ impl Editor {
     fn character_editor(&self, window: &mut Window, cx: &mut Context<Self>) -> AnyElement {
         let tabs = [
             (CharacterTab::Identity, "Personal details"),
-            (CharacterTab::Career, "Career"),
             (CharacterTab::Portrait, "Portrait"),
             (CharacterTab::Traits, "Traits"),
             (CharacterTab::Loadout, "Equipment"),
@@ -2082,7 +2085,6 @@ impl Editor {
             CharacterTab::Portrait => self.portraits(cx),
             CharacterTab::Traits => self.traits(window, cx),
             CharacterTab::Loadout => self.equipment(window, cx),
-            CharacterTab::Career => self.career_picker(window, cx),
         })
         .into_any_element()
     }
@@ -3257,6 +3259,77 @@ impl Editor {
         self.trait_cards.reset();
         self.results_page = index;
         self.results_scroll.set_offset(point(px(0.), px(0.)));
+        self.career_scroll.set_offset(point(px(0.), px(0.)));
+    }
+
+    fn set_character_tab(&mut self, tab: CharacterTab) {
+        match self.officer_editor.as_mut() {
+            Some(editor) => editor.tab = tab,
+            None => self.founder_tab = tab,
+        }
+    }
+
+    /// Opens the career browser in a popup. The page behind shows Personal details, so
+    /// the popup's search box and list have no twin on the page.
+    fn open_career_popup(&mut self, window: &mut Window, cx: &mut Context<Self>) {
+        if self.career_popup.is_none() {
+            self.career_popup = Some(self.character_tab());
+            self.set_character_tab(CharacterTab::Identity);
+        }
+        self.clear_search(window, cx);
+        cx.notify();
+    }
+
+    fn close_career_popup(&mut self, window: &mut Window, cx: &mut Context<Self>) {
+        if let Some(tab) = self.career_popup.take() {
+            self.set_character_tab(tab);
+        }
+        self.clear_search(window, cx);
+        cx.notify();
+    }
+
+    fn career_popup_view(&self, window: &mut Window, cx: &mut Context<Self>) -> Stateful<Div> {
+        div()
+            .id("career-popup")
+            .absolute()
+            .inset_0()
+            .occlude()
+            .bg(rgba(0x000000b0))
+            .flex()
+            .items_center()
+            .justify_center()
+            .on_click(cx.listener(|this, _, window, cx| this.close_career_popup(window, cx)))
+            .child(
+                col()
+                    .id("career-popup-panel")
+                    .w(relative(0.9))
+                    .max_w(px(1500.))
+                    .h(relative(0.88))
+                    .p_5()
+                    .gap_3()
+                    .bg(rgb(INK))
+                    .border_1()
+                    .border_color(rgb(LINE))
+                    .rounded(px(8.))
+                    .shadow_lg()
+                    // Clicks inside the panel don't reach the backdrop, which closes it.
+                    .on_click(|_, _, cx| cx.stop_propagation())
+                    .child(
+                        row_ui()
+                            .justify_between()
+                            .items_center()
+                            .child(self.heading("Career", 24.))
+                            .child(
+                                control("career-popup-done", true)
+                                    .child("Done")
+                                    .on_click(cx.listener(|this, _, window, cx| {
+                                        cx.stop_propagation();
+                                        this.close_career_popup(window, cx);
+                                    })),
+                            ),
+                    )
+                    .child(self.career_picker(window, cx)),
+            )
     }
 
     fn set_workshop_page(&mut self, index: usize) {
@@ -3275,6 +3348,8 @@ impl Editor {
     fn catalog_results(&self, catalog: Catalog, contents: Div) -> Div {
         let scroll = if catalog == Catalog::Workshop {
             &self.workshop_scroll
+        } else if catalog == Catalog::Careers {
+            &self.career_scroll
         } else {
             &self.results_scroll
         };
@@ -4216,8 +4291,11 @@ impl Render for Editor {
             Page::Settlement => self.settlement(window, cx),
             Page::Review => self.review(cx),
         };
+        let career_popup = (self.career_popup.is_some() && self.in_character_editor())
+            .then(|| self.career_popup_view(window, cx));
         row_ui()
             .tab_group()
+            .relative()
             .size_full()
             .bg(rgb(INK))
             .text_color(rgb(PAPER))
@@ -4293,6 +4371,7 @@ impl Render for Editor {
                     })
                     .child(self.footer(cx)),
             )
+            .children(career_popup)
             // Confirmation dialogs, such as the one shown before changing class.
             .children(Root::render_dialog_layer(window, cx))
     }
