@@ -584,7 +584,6 @@ impl Editor {
             attributes,
             _subscriptions: subscriptions,
         });
-        self.mark_character_unchanged();
         self.restore_portrait_source(cx);
         self.clear_search(window, cx);
         self.motion += 1;

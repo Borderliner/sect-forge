@@ -301,11 +301,6 @@ struct Editor {
     /// (serialized for comparison), so Undo can step back through them. A portrait can
     /// also change the character's name and gender, so the whole project is kept.
     popup_history: Vec<(String, Config)>,
-    /// The character on the character screen as last saved or opened, so Done knows
-    /// whether there is anything to save.
-    character_baseline: Option<(Option<usize>, String)>,
-    /// The project when that baseline was taken, so Don't save can put the character back.
-    character_snapshot: Option<Config>,
     /// While a saved officer from the library is on the character screen, the editor works
     /// on a stand-in project holding just that officer; this keeps the real project.
     library_edit: Option<(uuid::Uuid, Config)>,
@@ -604,8 +599,6 @@ impl Editor {
             popup: None,
             popup_size: None,
             popup_history: Vec::new(),
-            character_baseline: None,
-            character_snapshot: None,
             library_edit: None,
             library_sort: None,
             court_sort: None,
@@ -644,7 +637,7 @@ impl Editor {
             pack_search,
             subscriptions,
         };
-        editor.mark_character_unchanged();
+        editor.load_library();
         editor.reopen_last_project(window, cx);
         editor.load_game(cx);
         #[cfg(any(windows, target_os = "macos"))]
@@ -1113,7 +1106,8 @@ impl Editor {
             self.playstyle_family = warlord.family;
         }
         self.config = config;
-        self.mark_character_unchanged();
+        // The Roster and founder are the library's characters.
+        self.link_project_to_library();
         self.remember_project_folder(path);
     }
 
@@ -1601,6 +1595,8 @@ impl Editor {
         }
         self.exported = None;
         self.export_status = None;
+        // The Roster's characters live in the officer library; every edit goes there.
+        self.sync_library();
         // An edit can add an officer or change a portrait pack; load any gallery it needs.
         self.refresh_galleries(cx);
         cx.notify();
@@ -2186,7 +2182,6 @@ impl Editor {
         if self.officer_editor.take().is_some() {
             self.restore_portrait_source(cx);
         }
-        self.mark_character_unchanged();
         self.court_view = CourtView::Roster;
         self.officer_notice = None;
         self.clear_search(window, cx);
@@ -2218,13 +2213,12 @@ impl Editor {
         self.edit_library_officer(id, officer, window, cx);
     }
 
-    /// Starts a new officer for the library on the character screen. It is saved to the
-    /// library when Done saves it.
+    /// Starts a new officer in the library and opens it on the character screen.
     fn create_saved_officer(&mut self, window: &mut Window, cx: &mut Context<Self>) {
         let id = uuid::Uuid::new_v4();
         self.edit_library_officer(id, founder_options::new_officer(id), window, cx);
-        // Not in the library yet, so Done always offers to save it.
-        self.character_baseline = Some((None, String::new()));
+        // In the library from the start, like every character.
+        self.sync_library();
     }
 
     fn edit_library_officer(
@@ -2252,7 +2246,8 @@ impl Editor {
         };
         self.officer_editor = None;
         self.config = project;
-        self.mark_character_unchanged();
+        // Take any edit just made to a character this project also uses.
+        self.link_project_to_library();
         self.restore_portrait_source(cx);
         cx.notify();
     }

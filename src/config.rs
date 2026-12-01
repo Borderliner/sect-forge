@@ -590,6 +590,14 @@ impl Config {
                 }
             }
         }
+        self.set_founder(officer);
+        Ok(())
+    }
+
+    /// Puts `officer`'s name, build and attributes on the founder, leaving the court as it
+    /// is.
+    #[cfg(any(feature = "desktop", test))]
+    pub(crate) fn set_founder(&mut self, officer: Officer) {
         self.forename = officer.forename;
         self.surname = officer.surname;
         self.founder_title = officer.title;
@@ -597,7 +605,6 @@ impl Config {
         self.legendary_founder = officer.legendary;
         self.founder_attributes = officer.attributes;
         self.founder_age = officer.age.unwrap_or(DEFAULT_OFFICER_AGE);
-        Ok(())
     }
 
     /// Points portrait packs saved on another system (such as Windows `C:\\` paths) at the

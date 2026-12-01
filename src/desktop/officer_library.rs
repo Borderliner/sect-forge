@@ -2,7 +2,7 @@ use std::{collections::BTreeMap, fs, io::ErrorKind, path::Path, time::UNIX_EPOCH
 
 use anyhow::{Context as _, Result, ensure};
 use gpui::{AnyElement, Context, Div, SharedString, Window, prelude::*};
-use gpui_component::{Disableable, WindowExt as _, button::Button};
+use gpui_component::{Disableable, button::Button};
 use uuid::Uuid;
 
 use super::{
@@ -214,6 +214,7 @@ impl SavedOfficers {
         Ok(Self { entries })
     }
 
+    #[cfg(test)]
     fn save(directory: &Path, mut officer: Officer) -> Result<(Uuid, bool)> {
         officer.validate()?;
         let saved = Self::read(directory)?;
@@ -230,6 +231,24 @@ impl SavedOfficers {
         fs::create_dir_all(directory)?;
         folders::write_json(&directory.join(format!("{id}.json")), &officer)?;
         Ok((id, true))
+    }
+
+    /// Stores `officer` under its library id, in memory and on disk. Returns whether it
+    /// changed. A character that isn't valid yet, such as one with an empty name while it
+    /// is typed, is left as last stored.
+    fn put(&mut self, directory: &Path, mut officer: Officer) -> Result<bool> {
+        let id = officer.library_id.context("The character has no library id.")?;
+        officer.validate()?;
+        if self.get(id) == Some(&officer) {
+            return Ok(false);
+        }
+        fs::create_dir_all(directory)?;
+        folders::write_json(&directory.join(format!("{id}.json")), &officer)?;
+        match self.entries.iter_mut().find(|(key, _)| *key == id) {
+            Some((_, entry)) => *entry = officer,
+            None => self.entries.push((id, officer)),
+        }
+        Ok(true)
     }
 
     pub(super) fn get(&self, id: Uuid) -> Option<&Officer> {
@@ -253,6 +272,11 @@ fn matches_saved_officer(officer: &Officer, id: Uuid) -> bool {
     officer.library_id.unwrap_or_else(|| legacy_id(officer)) == id
 }
 
+/// Where the officer library keeps its characters, one file each.
+fn library_dir() -> std::path::PathBuf {
+    app_dir().join("officers")
+}
+
 impl Editor {
     pub(super) fn founder_snapshot(&self) -> Result<Officer> {
         let female = match self.config.art_set.as_str() {
@@ -264,42 +288,99 @@ impl Editor {
         Ok(self.config.founder_as_officer(female))
     }
 
-    pub(super) fn save_to_officer_library(&mut self, index: Option<usize>, cx: &mut Context<Self>) {
-        let result = (|| -> Result<String> {
-            let officer = match index {
-                Some(i) => self
-                    .config
-                    .officers
-                    .get(i)
-                    .context("The selected officer is missing.")?
-                    .clone(),
-                None => self.founder_snapshot()?,
-            };
-            let name = officer.name();
-            let (id, changed) = SavedOfficers::save(&app_dir().join("officers"), officer)?;
-            let character = match index {
-                Some(i) => &mut self.config.officers[i].character,
-                None => &mut self.config.character,
-            };
-            character.library_id = Some(id);
-            if changed {
-                Ok(format!("{name} was saved to the officer library."))
-            } else {
-                Ok(format!(
-                    "{name} is already up to date in the officer library."
-                ))
+    /// The founder as the library stores them. Gender comes from the portrait when its
+    /// gallery is loaded, else from the stored copy.
+    fn founder_for_library(&self) -> Officer {
+        let female = match self.founder_snapshot() {
+            Ok(founder) => founder.female,
+            Err(_) => self
+                .config
+                .library_id
+                .and_then(|id| self.saved_officers.get(id))
+                .is_some_and(|saved| saved.female),
+        };
+        self.config.founder_as_officer(female)
+    }
+
+    /// Loads the officer library, the one store of characters every project uses.
+    pub(super) fn load_library(&mut self) {
+        match SavedOfficers::read(&library_dir()) {
+            Ok(saved) => self.saved_officers = saved,
+            Err(error) => eprintln!("Could not read the officer library: {error:#}"),
+        }
+    }
+
+    /// Writes this project's characters to the library, so an edit shows in every project
+    /// that uses the character.
+    pub(super) fn sync_library(&mut self) {
+        let directory = library_dir();
+        let mut characters: Vec<Officer> = self.config.officers.clone();
+        // A library edit borrows the project's founder; only its one officer is edited.
+        if self.library_edit.is_none() {
+            characters.push(self.founder_for_library());
+        }
+        for officer in characters {
+            if officer.library_id.is_none() {
+                continue;
             }
-        })();
-        self.report_officer_action(result, cx);
+            if let Err(error) = self.saved_officers.put(&directory, officer) {
+                // Usually a character mid-edit, such as an empty name; the next edit retries.
+                eprintln!("Officer library: {error:#}");
+            }
+        }
+    }
+
+    /// Links the open project to the library. Each character takes the library's copy;
+    /// one missing from the library (deleted, or from another computer) is added back from
+    /// the project's own copy; one without a library id gets one.
+    pub(super) fn link_project_to_library(&mut self) {
+        let mut used = std::collections::BTreeSet::new();
+        // Gives a character its record; true when it already had one to take the copy of.
+        let mut claim = |library_id: &mut Option<Uuid>, legacy: Uuid, saved: &SavedOfficers| {
+            let had_id = library_id.is_some();
+            let id = match *library_id {
+                Some(id) => id,
+                // Older projects: the library matched characters by name.
+                None if saved.get(legacy).is_some() && !used.contains(&legacy) => legacy,
+                None => Uuid::new_v4(),
+            };
+            // Two characters in one project never share a record.
+            let (id, had_id) = if used.insert(id) {
+                (id, had_id)
+            } else {
+                let fresh = Uuid::new_v4();
+                used.insert(fresh);
+                (fresh, false)
+            };
+            *library_id = Some(id);
+            had_id
+        };
+        let founder = self.founder_for_library();
+        let mut founder_id = founder.library_id;
+        let linked = claim(&mut founder_id, legacy_id(&founder), &self.saved_officers);
+        self.config.character.library_id = founder_id;
+        if linked && let Some(saved) = founder_id.and_then(|id| self.saved_officers.get(id)) {
+            self.config.set_founder(saved.clone().with_founder_defaults());
+        }
+        for index in 0..self.config.officers.len() {
+            let officer = &mut self.config.officers[index];
+            let legacy = legacy_id(officer);
+            let linked = claim(&mut officer.character.library_id, legacy, &self.saved_officers);
+            if linked
+                && let Some(saved) = officer.library_id.and_then(|id| self.saved_officers.get(id))
+            {
+                *officer = saved.clone();
+            }
+        }
+        self.sync_library();
     }
 
     pub(super) fn open_officer_library(&mut self, window: &mut Window, cx: &mut Context<Self>) {
         self.court_view = CourtView::Library;
         self.officer_notice = None;
-        match SavedOfficers::read(&app_dir().join("officers")) {
+        match SavedOfficers::read(&library_dir()) {
             Ok(saved) => self.saved_officers = saved,
             Err(error) => {
-                self.saved_officers = SavedOfficers::default();
                 self.report_officer_action(
                     Err(error.context("Could not open the officer library")),
                     cx,
@@ -397,14 +478,27 @@ impl Editor {
             .saved_officers
             .get(id)
             .map_or_else(|| "this officer".to_owned(), Officer::name);
+        // The Roster shares the library's characters, so one in use can't be deleted.
+        let project = self.project_config();
+        let founder = project.library_id == Some(id);
+        if founder || project.officers.iter().any(|officer| officer.library_id == Some(id)) {
+            let role = if founder { "the faction leader of" } else { "in the Roster of" };
+            self.report_officer_action(
+                Err(anyhow::anyhow!(
+                    "{name} is {role} this project. Remove them from the Roster first."
+                )),
+                cx,
+            );
+            return;
+        }
         let editor = cx.weak_entity();
         window.open_dialog(cx, move |dialog, _, _| {
             let editor = editor.clone();
             dialog
                 .title("Delete saved officer?")
                 .child(body(format!(
-                    "Delete {name} from the officer library? This can't be undone. Copies \
-                     already in your projects are kept."
+                    "Delete {name} from the officer library? This can't be undone. Another \
+                     project that still has {name} adds them back when it opens."
                 )))
                 .confirm()
                 .button_props(
@@ -428,14 +522,14 @@ impl Editor {
                 .iter()
                 .position(|(key, _)| *key == id)
                 .context("The saved officer is missing.")?;
-            let path = app_dir().join("officers").join(format!("{id}.json"));
+            let path = library_dir().join(format!("{id}.json"));
             if let Err(error) = fs::remove_file(path)
                 && error.kind() != ErrorKind::NotFound
             {
                 return Err(error).context("Could not delete the saved copy");
             }
             let (_, officer) = self.saved_officers.entries.remove(index);
-            Ok(format!("Deleted the saved copy of {}.", officer.name()))
+            Ok(format!("Deleted {} from the officer library.", officer.name()))
         })();
         self.report_officer_action(result, cx);
     }
@@ -569,7 +663,7 @@ impl Editor {
                             })),
                     ),
             )
-            .child(body("Saved characters are available across projects. Add a copy to your court or make one your founder."))
+            .child(body("Every character from every project. The Roster uses these same characters, so an edit shows wherever a character is used."))
             .child(self.search_box())
             .child(self.officer_sort_buttons(
                 "library",
@@ -584,7 +678,7 @@ impl Editor {
                     .gap_2()
                     .when(entries.is_empty(), |c| {
                         c.child(body(if self.saved_officers.entries.is_empty() {
-                            "Save a custom officer from the Roster or save your founder under Personal details."
+                            "Characters appear here when you create them here or in the Roster."
                         } else {
                             "No saved officers match your search."
                         }))
@@ -665,77 +759,9 @@ impl Editor {
     }
 }
 
-/// Done on the character screen: ask to save changes to the officer library, then go back
-/// to the officer list when there is one.
+/// Leaving the character screen. Edits are already in the officer library, so it simply
+/// goes back to the officer list or to the page picked.
 impl Editor {
-    /// The edited character as the officer library stores it, for spotting changes.
-    fn character_state(&self) -> Option<(Option<usize>, String)> {
-        let (index, mut officer) = match &self.officer_editor {
-            Some(editor) => (
-                Some(editor.index),
-                self.config.officers.get(editor.index)?.clone(),
-            ),
-            // Gender comes from the portrait, which the state already includes, so this
-            // needs no loaded gallery.
-            None => (None, self.config.founder_as_officer(false)),
-        };
-        officer.character.library_id = None;
-        Some((index, serde_json::to_string(&officer).ok()?))
-    }
-
-    /// Remembers the edited character as it is now, so Done only asks after changes.
-    pub(super) fn mark_character_unchanged(&mut self) {
-        self.character_baseline = self.character_state();
-        self.character_snapshot = Some(self.config.clone());
-    }
-
-    /// Puts the character on the character screen back as it was at the baseline.
-    fn discard_character_changes(&mut self, window: &mut Window, cx: &mut Context<Self>) {
-        let Some(saved) = self.character_snapshot.clone() else {
-            return;
-        };
-        match self.officer_editor.as_ref().map(|editor| editor.index) {
-            Some(index) => {
-                if let (Some(officer), Some(previous)) =
-                    (self.config.officers.get_mut(index), saved.officers.get(index))
-                {
-                    *officer = previous.clone();
-                }
-            }
-            None => {
-                // Only the founder's own fields, so edits on other pages are kept. A
-                // portrait can also rename the faction, so that comes back too.
-                let config = &mut self.config;
-                config.forename = saved.forename.clone();
-                config.surname = saved.surname.clone();
-                config.founder_age = saved.founder_age;
-                config.founder_title = saved.founder_title.clone();
-                config.legendary_founder = saved.legendary_founder;
-                config.founder_attributes = saved.founder_attributes.clone();
-                config.character = saved.character.clone();
-                config.sect_name = saved.sect_name.clone();
-                let faction = saved.faction_key.clone();
-                // Name boxes hold their own text; show the restored names.
-                self.set_name(super::NameField::Faction, saved.sect_name.clone(), window, cx);
-                let current = self.config.clone();
-                self.sync_founder_fields(&current, window, cx);
-                self.config.faction_key = faction;
-                self.restore_portrait_source(cx);
-            }
-        }
-        self.mark_character_unchanged();
-        self.edited(cx);
-    }
-
-    fn character_changed(&self) -> bool {
-        match (&self.character_baseline, self.character_state()) {
-            (Some(baseline), Some(now)) => *baseline != now,
-            _ => false,
-        }
-    }
-
-    /// Leaves the character screen. With changes since it opened, first asks whether to
-    /// save them to the officer library (Save), discard them (Don't save) or stay (Cancel).
     pub(super) fn leave_character(
         &mut self,
         leave: Leave,
@@ -749,72 +775,7 @@ impl Editor {
             Leave::To(page) if page == self.page => return,
             leave => leave,
         };
-        if !self.in_character_editor() || !self.character_changed() {
-            self.go(leave, window, cx);
-            return;
-        }
-        let index = self.officer_editor.as_ref().map(|editor| editor.index);
-        let name = match index {
-            Some(i) => self.config.officers[i].name(),
-            None => self
-                .founder_snapshot()
-                .map(|officer| officer.name())
-                .unwrap_or_else(|_| "This character".into()),
-        };
-        let question = format!(
-            "Save the changes to {name} in the officer library before leaving? \
-             Don't save discards them."
-        );
-        let editor = cx.weak_entity();
-        window.open_dialog(cx, move |dialog, _, _| {
-            let save = editor.clone();
-            let skip = editor.clone();
-            dialog
-                .title("Save changes?")
-                .child(body(question.clone()))
-                .overlay_closable(false)
-                .button_props(
-                    gpui_component::dialog::DialogButtonProps::default()
-                        .ok_text("Save")
-                        .cancel_text("Cancel"),
-                )
-                .footer(move |ok, cancel, window, cx| {
-                    let skip = skip.clone();
-                    vec![
-                        cancel(window, cx),
-                        Button::new("dont-save")
-                            .label("Don't save")
-                            .on_click(move |_, window, cx| {
-                                window.close_dialog(cx);
-                                let _ = skip.update(cx, |this, cx| {
-                                    this.discard_character_changes(window, cx);
-                                    this.go(leave, window, cx);
-                                });
-                            })
-                            .into_any_element(),
-                        ok(window, cx),
-                    ]
-                })
-                .on_ok(move |_, window, cx| {
-                    let _ = save.update(cx, |this, cx| {
-                        this.save_to_officer_library(index, cx);
-                        // Stay on the screen, with the reason, when the save failed.
-                        let failed = this
-                            .officer_notice
-                            .as_ref()
-                            .is_some_and(|(_, tone)| *tone == CINNABAR);
-                        if failed {
-                            return;
-                        }
-                        this.mark_character_unchanged();
-                        let notice = this.officer_notice.clone();
-                        this.go(leave, window, cx);
-                        // Show the saved message on the page left for.
-                        this.officer_notice = notice;
-                    });
-                    true
-                })
-        });
+        self.go(leave, window, cx);
     }
 
     fn go(&mut self, leave: Leave, window: &mut Window, cx: &mut Context<Self>) {
