@@ -7,7 +7,7 @@ use uuid::Uuid;
 
 use super::{
     CINNABAR, CLASSES, Catalog, CharacterTab, Editor, Gender, JADE, Page, body, caption, col,
-    control, dot, folders, matches_text, panel, row_ui, ui_length,
+    dot, folders, matches_text, panel, row_ui, ui_length,
 };
 use crate::config::{BASE_ART, DEFAULT_OFFICER_AGE, MAX_OFFICERS, Officer, app_dir};
 
@@ -427,12 +427,7 @@ impl Editor {
                     .gap_3()
                     .items_center()
                     .flex_wrap()
-                    .child(
-                        control("back-from-officer-library", false)
-                            .child("← Starting officers")
-                            .on_click(cx.listener(|s, _, window, cx| s.return_to_officers(window, cx))),
-                    )
-                    .child(self.heading("Officer library", 28.).flex_1())
+                    .child(self.heading("Officer Library", 28.).flex_1())
                     .child(caption(format!("{} / {MAX_OFFICERS} court slots", self.config.officer_count()))),
             )
             .child(body("Saved characters are available across projects. Add a copy to your court or make one your founder."))

@@ -190,6 +190,8 @@ enum Page {
     Relationships,
     Settlement,
     Review,
+    /// The officer library, shared by every project; opened from its own rail button.
+    Library,
 }
 
 impl Page {
@@ -941,7 +943,9 @@ impl Editor {
                 "Search a name, stat or bonus, e.g. reduced faction-wide army upkeep"
             } else if self.page == Page::Officers && self.court_view == CourtView::Historical {
                 "Search historical officers by name, faction or class"
-            } else if self.page == Page::Officers && self.court_view == CourtView::Library {
+            } else if self.page == Page::Library
+                || (self.page == Page::Officers && self.court_view == CourtView::Library)
+            {
                 "Search saved officers by name, class or title"
             } else {
                 "Search by name"
@@ -1720,6 +1724,30 @@ impl Editor {
                     })),
             )
             .child(div().flex_1())
+            // The officer library is shared by every project, so it sits apart from the
+            // project's own pages, at the bottom of the upper half.
+            .child(
+                col().px_3().pb_3().child(
+                    control("nav-officer-library", self.page == Page::Library)
+                        .h(ui_length(43.))
+                        .w_full()
+                        .justify_start()
+                        .gap_3()
+                        .px_3()
+                        .child(
+                            div()
+                                .w(ui_length(16.))
+                                .flex_shrink_0()
+                                .text_color(rgb(MUTED))
+                                .child("☰"),
+                        )
+                        .child("Officer Library")
+                        .on_click(cx.listener(|this, _, window, cx| {
+                            this.change_page(Page::Library, window, cx);
+                            this.open_officer_library(window, cx);
+                        })),
+                ),
+            )
             .child(
                 col()
                     .gap_2()
@@ -2134,6 +2162,7 @@ impl Editor {
 
     fn in_character_catalog(&self) -> bool {
         self.page == Page::Relationships
+            || self.page == Page::Library
             || (self.page == Page::Officers && self.court_view != CourtView::Roster)
             || (self.in_character_editor() && self.character_tab() != CharacterTab::Identity)
     }
@@ -4510,7 +4539,7 @@ impl Editor {
         let (message, tone) = self
             .officer_notice
             .as_ref()
-            .filter(|_| matches!(self.page, Page::Officers | Page::Founder))
+            .filter(|_| matches!(self.page, Page::Officers | Page::Founder | Page::Library))
             .map_or(
                 (message, if self.exported.is_some() { JADE } else { MUTED }),
                 |(message, tone)| (message.clone(), *tone),
@@ -4573,6 +4602,7 @@ impl Editor {
                     Page::Settlement => "Review pack →",
                     Page::Review if self.exporting => "Building pack…",
                     Page::Review => "Export mod pack ↗",
+                    Page::Library => "Starting officers →",
                 })
                 .on_click(cx.listener(
                     move |this, _, window, cx| match this.page {
@@ -4590,6 +4620,7 @@ impl Editor {
                         Page::Settlement => this.change_page(Page::Review, window, cx),
                         Page::Review if can_export => this.export(cx),
                         Page::Review => {}
+                        Page::Library => this.change_page(Page::Officers, window, cx),
                     },
                 )),
             )
@@ -4709,6 +4740,7 @@ impl Render for Editor {
             Page::Relationships => self.relationships(cx),
             Page::Settlement => self.settlement(window, cx),
             Page::Review => self.review(cx),
+            Page::Library => self.officer_library(cx),
         };
         let popup = self
             .popup

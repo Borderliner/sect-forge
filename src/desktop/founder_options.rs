@@ -769,13 +769,7 @@ impl Editor {
                         .flex_1()
                         .min_w(ui_length(150.)),
                     )
-                    .child(
-                        Button::new("open-officer-library")
-                            .label("Officer library")
-                            .on_click(cx.listener(|s, _, window, cx| {
-                                s.open_officer_library(window, cx);
-                            })),
-                    )
+
                     .child(
                         Button::new("add-historical-officer")
                             .label("Recruit historical")
