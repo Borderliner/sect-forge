@@ -304,6 +304,8 @@ struct Editor {
     /// The character on the character screen as last saved or opened, so Done knows
     /// whether there is anything to save.
     character_baseline: Option<(Option<usize>, String)>,
+    /// The project when that baseline was taken, so Don't save can put the character back.
+    character_snapshot: Option<Config>,
     /// While a saved officer from the library is on the character screen, the editor works
     /// on a stand-in project holding just that officer; this keeps the real project.
     library_edit: Option<(uuid::Uuid, Config)>,
@@ -599,6 +601,7 @@ impl Editor {
             popup_size: None,
             popup_history: Vec::new(),
             character_baseline: None,
+            character_snapshot: None,
             library_edit: None,
             popup_drag: None,
             workshop_scroll: ScrollHandle::new(),

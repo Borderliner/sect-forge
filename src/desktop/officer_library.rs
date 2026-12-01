@@ -543,6 +543,45 @@ impl Editor {
     /// Remembers the edited character as it is now, so Done only asks after changes.
     pub(super) fn mark_character_unchanged(&mut self) {
         self.character_baseline = self.character_state();
+        self.character_snapshot = Some(self.config.clone());
+    }
+
+    /// Puts the character on the character screen back as it was at the baseline.
+    fn discard_character_changes(&mut self, window: &mut Window, cx: &mut Context<Self>) {
+        let Some(saved) = self.character_snapshot.clone() else {
+            return;
+        };
+        match self.officer_editor.as_ref().map(|editor| editor.index) {
+            Some(index) => {
+                if let (Some(officer), Some(previous)) =
+                    (self.config.officers.get_mut(index), saved.officers.get(index))
+                {
+                    *officer = previous.clone();
+                }
+            }
+            None => {
+                // Only the founder's own fields, so edits on other pages are kept. A
+                // portrait can also rename the faction, so that comes back too.
+                let config = &mut self.config;
+                config.forename = saved.forename.clone();
+                config.surname = saved.surname.clone();
+                config.founder_age = saved.founder_age;
+                config.founder_title = saved.founder_title.clone();
+                config.legendary_founder = saved.legendary_founder;
+                config.founder_attributes = saved.founder_attributes.clone();
+                config.character = saved.character.clone();
+                config.sect_name = saved.sect_name.clone();
+                let faction = saved.faction_key.clone();
+                // Name boxes hold their own text; show the restored names.
+                self.set_name(super::NameField::Faction, saved.sect_name.clone(), window, cx);
+                let current = self.config.clone();
+                self.sync_founder_fields(&current, window, cx);
+                self.config.faction_key = faction;
+                self.restore_portrait_source(cx);
+            }
+        }
+        self.mark_character_unchanged();
+        self.edited(cx);
     }
 
     fn character_changed(&self) -> bool {
@@ -580,12 +619,12 @@ impl Editor {
         } else if has_parent {
             format!(
                 "Save the changes to {name} in the officer library before going back? \
-                 They stay in this project either way."
+                 Don't save discards them."
             )
         } else {
             format!(
-                "Save the changes to {name} in the officer library? They stay in this \
-                 project either way."
+                "Save the changes to {name} in the officer library? Don't save discards \
+                 them."
             )
         };
         let editor = cx.weak_entity();
@@ -610,7 +649,7 @@ impl Editor {
                             .on_click(move |_, window, cx| {
                                 window.close_dialog(cx);
                                 let _ = skip.update(cx, |this, cx| {
-                                    this.mark_character_unchanged();
+                                    this.discard_character_changes(window, cx);
                                     if has_parent {
                                         this.return_to_officers(window, cx);
                                     }
