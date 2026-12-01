@@ -389,6 +389,36 @@ impl Editor {
         self.report_officer_action(result, cx);
     }
 
+    /// Asks before deleting a saved officer from the library.
+    fn confirm_delete_saved_officer(&mut self, id: Uuid, window: &mut Window, cx: &mut Context<Self>) {
+        use gpui_component::WindowExt as _;
+        let name = self
+            .saved_officers
+            .get(id)
+            .map_or_else(|| "this officer".to_owned(), Officer::name);
+        let editor = cx.weak_entity();
+        window.open_dialog(cx, move |dialog, _, _| {
+            let editor = editor.clone();
+            dialog
+                .title("Delete saved officer?")
+                .child(body(format!(
+                    "Delete {name} from the officer library? This can't be undone. Copies \
+                     already in your projects are kept."
+                )))
+                .confirm()
+                .button_props(
+                    gpui_component::dialog::DialogButtonProps::default()
+                        .ok_text("Delete")
+                        .ok_variant(gpui_component::button::ButtonVariant::Danger)
+                        .cancel_text("Cancel"),
+                )
+                .on_ok(move |_, _, cx| {
+                    let _ = editor.update(cx, |this, cx| this.delete_saved_officer(id, cx));
+                    true
+                })
+        });
+    }
+
     fn delete_saved_officer(&mut self, id: Uuid, cx: &mut Context<Self>) {
         let result = (|| {
             let index = self
@@ -511,10 +541,10 @@ impl Editor {
                 }))
                 .into_any_element(),
             Button::new(SharedString::from(format!("delete-saved-{id}")))
-                .label("Delete saved copy")
-                .on_click(cx.listener(move |s, _, _, cx| {
+                .label("Delete")
+                .on_click(cx.listener(move |s, _, window, cx| {
                     cx.stop_propagation();
-                    s.delete_saved_officer(id, cx)
+                    s.confirm_delete_saved_officer(id, window, cx)
                 }))
                 .into_any_element(),
         ];
