@@ -265,19 +265,26 @@ impl SkillCard {
 
 impl Render for SkillCard {
     fn render(&mut self, _: &mut Window, cx: &mut Context<Self>) -> impl IntoElement {
-        // As in the game: the skill's card, then a card for each battle ability it grants.
-        let cards = col().gap_2();
-        let card = super::hover_card::frame().w(ui_length(380.)).gap_3();
         let Some(editor) = self.editor.upgrade() else {
-            return cards;
+            return col();
         };
-        let editor = editor.read(cx);
+        skill_details(editor.read(cx), &self.node, false)
+    }
+}
+
+/// The skill in a tree slot as the game shows it: the skill's card, then a card for each
+/// battle ability it grants. `wide` fills the container instead of a hover card's width.
+pub(super) fn skill_details(editor: &Editor, node_key: &str, wide: bool) -> Div {
+    let cards = col().gap_2();
+    let card = super::hover_card::frame().gap_3();
+    let card = if wide { card.w_full() } else { card.w(ui_length(380.)) };
+    {
         let Some((catalog, preset, saved)) = editor.current_skill_tree() else {
             return cards;
         };
         let Some(node) = preset
             .nodes(editor.attribute_mode)
-            .find(|node| node.key() == self.node)
+            .find(|node| node.key() == node_key)
         else {
             return cards;
         };
@@ -329,7 +336,7 @@ impl Render for SkillCard {
         )
         .children(effects.iter().map(|effect| {
             super::hover_card::effect_row(
-                &editor,
+                editor,
                 effect.icon.as_ref(),
                 &effect.label,
                 effect.scope.as_deref(),
@@ -350,13 +357,13 @@ impl Render for SkillCard {
         });
         cards
             .child(card)
-            .children(abilities.into_iter().map(|ability| ability_card(&editor, ability)))
+            .children(abilities.into_iter().map(|ability| ability_card(editor, ability, wide)))
     }
 }
 
 /// The game's ability card: icon, name and type, when it can be used, its stat changes,
 /// and its duration and cooldown.
-fn ability_card(editor: &Editor, ability: &crate::game::skills::Ability) -> Div {
+fn ability_card(editor: &Editor, ability: &crate::game::skills::Ability, wide: bool) -> Div {
     let icon = ability
         .icon
         .as_ref()
@@ -384,8 +391,8 @@ fn ability_card(editor: &Editor, ability: &crate::game::skills::Ability) -> Div 
     if let Some(uses) = ability.uses {
         timing.push((uses.to_string(), "Uses per battle".to_owned()));
     }
-    super::hover_card::frame()
-        .w(ui_length(380.))
+    let frame = super::hover_card::frame();
+    if wide { frame.w_full() } else { frame.w(ui_length(380.)) }
         .gap_3()
         .child(
             row_ui()

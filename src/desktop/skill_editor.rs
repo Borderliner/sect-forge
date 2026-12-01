@@ -231,6 +231,16 @@ impl Editor {
                 .get(key)
                 .map_or_else(|| key.to_owned(), |skill| skill.title.clone())
         };
+        let slot_names: Vec<(String, String)> = nodes
+            .iter()
+            .map(|node| {
+                let (tier, indent) = node.position();
+                let row = rows.iter().position(|r| *r == tier).unwrap_or_default() + 1;
+                let column = columns.iter().position(|c| *c == indent).unwrap_or_default() + 1;
+                let starting = if node.points() > 0 { " · starting skill" } else { "" };
+                (node.key().to_owned(), format!("Row {row}, column {column}{starting}"))
+            })
+            .collect();
         let slots: Vec<Choice> = nodes
             .iter()
             .map(|node| {
@@ -305,9 +315,10 @@ impl Editor {
         entries.sort_by_cached_key(|(key, skill)| (*key != current, skill.title.to_lowercase()));
         entries.dedup_by_key(|(key, _)| *key);
         let page = self.catalog_page(Catalog::Skills, entries.len());
-        let columns_count = if window.viewport_size().width < px(900. * self.text_size.factor()) {
+        // The selected skill panel takes about a third of the width.
+        let columns_count = if window.viewport_size().width < px(1150. * self.text_size.factor()) {
             1
-        } else if window.viewport_size().width >= px(1200. * self.text_size.factor()) {
+        } else if window.viewport_size().width >= px(1600. * self.text_size.factor()) {
             3
         } else {
             2
@@ -339,10 +350,84 @@ impl Editor {
             .when(entries.is_empty(), |grid| {
                 grid.child(body("No skills match this search and these filters."))
             });
+        // As in the portrait popup: the choices on the left, the slot's skill on the right.
+        let slot = slots_label(&slot_names, node.key());
         view.child(self.search_box())
             .child(self.pagination(Catalog::Skills, page, cx))
-            .child(self.catalog_results(Catalog::Skills, grid))
+            .child(
+                row_ui()
+                    .flex_1()
+                    .min_h_0()
+                    .gap_4()
+                    .child(self.catalog_results(Catalog::Skills, grid))
+                    .child(self.selected_skill_panel(&target, slot, catalog, cx)),
+            )
             .into_any_element()
+    }
+
+    /// The skill now in the chosen slot, shown in full beside the choices, with a way back
+    /// to the tree's original skill.
+    fn selected_skill_panel(
+        &self,
+        target: &SkillTarget,
+        slot: String,
+        catalog: &SkillCatalog,
+        cx: &mut Context<Self>,
+    ) -> Div {
+        let swapped = target.current != target.original;
+        let original = catalog
+            .skills
+            .get(&target.original)
+            .map_or_else(|| target.original.clone(), |skill| skill.title.clone());
+        let restore = {
+            let target = target.clone();
+            cx.listener(move |this, _, _, cx| {
+                if let Some(tree) = this.character_mut().skill_trees.get_mut(&target.mode) {
+                    tree.replacements.remove(&target.node);
+                }
+                this.edited(cx);
+            })
+        };
+        panel()
+            .w(relative(0.32))
+            .min_w(ui_length(300.))
+            .max_w(ui_length(440.))
+            .h_full()
+            .flex_shrink_0()
+            .p_0()
+            .overflow_hidden()
+            .child(
+                col()
+                    .id("selected-skill")
+                    .size_full()
+                    .overflow_y_scroll()
+                    .p_3()
+                    .gap_3()
+                    .child(
+                        col()
+                            .gap_1()
+                            .child(caption("SELECTED SKILL").text_color(rgb(GOLD)))
+                            .child(caption(slot)),
+                    )
+                    .child(super::skill_tree::skill_details(self, &target.node, true))
+                    .when(swapped, |panel| {
+                        panel.child(
+                            row_ui()
+                                .gap_2()
+                                .items_center()
+                                .flex_wrap()
+                                .child(caption(format!("Original skill: {original}")))
+                                .child(
+                                    Button::new("restore-original-skill")
+                                        .outline()
+                                        .small()
+                                        .compact()
+                                        .label("Restore original")
+                                        .on_click(restore),
+                                ),
+                        )
+                    }),
+            )
     }
 
     /// Kind, ability type and element filters, like the career filters.
@@ -555,6 +640,13 @@ impl Editor {
             .p_0()
             .h(px(height))
     }
+}
+
+fn slots_label(slots: &[(String, String)], node: &str) -> String {
+    slots
+        .iter()
+        .find(|(key, _)| key == node)
+        .map_or_else(String::new, |(_, label)| label.clone())
 }
 
 /// The battle ability types in the catalog, such as "Melee Attack", sorted.
