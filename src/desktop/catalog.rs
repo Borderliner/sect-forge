@@ -2,25 +2,29 @@ use std::ops::Range;
 
 use super::{Editor, caption, col};
 use crate::game::TraitCategory;
-use gpui::{Context, Div, prelude::*};
+use gpui::{Context, Div, SharedString, prelude::*};
 use gpui_component::{
     Sizable,
     button::Button,
     menu::{DropdownMenu, PopupMenuItem},
 };
 
-pub(super) fn filter_menu<T: Copy + Eq + 'static>(
+pub(super) fn filter_menu<T: Copy + Eq + 'static, L: Into<SharedString>>(
     title: &'static str,
-    choices: Vec<(T, &'static str)>,
+    choices: Vec<(T, L)>,
     selected: T,
     select: fn(&mut Editor, T),
     cx: &Context<Editor>,
 ) -> Div {
+    let choices: Vec<(T, SharedString)> = choices
+        .into_iter()
+        .map(|(value, label)| (value, label.into()))
+        .collect();
     let current = choices
         .iter()
         .find(|(value, _)| *value == selected)
-        .unwrap()
-        .1;
+        .map(|(_, label)| label.clone())
+        .unwrap_or_default();
     let editor = cx.weak_entity();
     col().gap_1().child(caption(title)).child(
         Button::new(title)
@@ -29,7 +33,8 @@ pub(super) fn filter_menu<T: Copy + Eq + 'static>(
             .label(current)
             .dropdown_caret(true)
             .dropdown_menu(move |mut menu, _, _| {
-                for &(value, label) in &choices {
+                for (value, label) in &choices {
+                    let (value, label) = (*value, label.clone());
                     let editor = editor.clone();
                     menu = menu.item(
                         PopupMenuItem::new(label)

@@ -53,6 +53,8 @@ pub(crate) struct Ability {
     pub cooldown: Option<f64>,
     /// Uses per battle, when limited.
     pub uses: Option<i64>,
+    /// Always on, rather than activated in battle.
+    pub passive: bool,
 }
 
 pub(crate) struct Node {
@@ -551,6 +553,7 @@ impl Game {
                     uses: special
                         .and_then(|s| s["num_uses"].as_i64())
                         .filter(|uses| *uses > 0),
+                    passive: special.and_then(|s| s["passive"].as_bool()).unwrap_or(false),
                 },
             );
         }

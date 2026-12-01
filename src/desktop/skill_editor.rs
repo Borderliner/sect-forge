@@ -2,16 +2,14 @@ use std::collections::BTreeMap;
 
 use gpui_component::{
     IndexPath,
+    button::ButtonVariants as _,
     select::{SearchableVec, Select, SelectEvent, SelectItem, SelectState},
 };
 
 use super::*;
 use crate::{
     config::SkillTree,
-    game::{
-        field,
-        skills::{Node, SkillCatalog},
-    },
+    game::skills::SkillCatalog,
     startpos::Mode,
 };
 
@@ -220,191 +218,480 @@ impl Editor {
             .skill_node
             .as_deref()
             .and_then(|key| nodes.iter().copied().find(|node| node.key() == key));
-        let mut details = panel().p_3().gap_2();
-        if let Some(node) = selected {
-            let current = node.chosen(saved);
-            let name = |key| {
-                catalog
-                    .skills
-                    .get(key)
-                    .map(|skill| skill.title.as_str())
-                    .unwrap_or(key)
-            };
-            let mut candidates: Vec<_> = catalog
-                .choices(preset, node, saved, mode)
-                .map(|(key, skill)| Choice {
-                    key: key.to_owned(),
-                    label: skill.title.clone(),
-                    search: format!("{key} {}", skill.description),
-                })
-                .collect();
-            let mut titles = BTreeMap::new();
-            for choice in &candidates {
-                *titles.entry(choice.label.clone()).or_insert(0) += 1;
-            }
-            for choice in &mut candidates {
-                if titles[&choice.label] > 1 {
-                    choice.label = format!("{} · {}", choice.label, skill_variant(&choice.key));
-                }
-            }
-            candidates.sort_by_cached_key(|choice| choice.label.to_lowercase());
-            let preset_key = preset.key().to_owned();
-            let node_key = node.key().to_owned();
-            let original = node.skill().to_owned();
-            let replacement = choose(
-                window,
-                cx,
-                format!(
-                    "{picker_id}-{}-{node_key}-{current}-{:?}",
-                    preset.key(),
-                    saved
-                ),
-                candidates,
-                current,
-                "Search replacement skills",
-                move |this, skill, cx| {
-                    let tree = this
-                        .character_mut()
-                        .skill_trees
-                        .entry(mode)
-                        .or_insert_with(|| SkillTree {
-                            preset: preset_key.clone(),
-                            replacements: BTreeMap::new(),
-                        });
-                    if skill == original {
-                        tree.replacements.remove(&node_key);
-                    } else {
-                        tree.replacements.insert(node_key.clone(), skill.into());
-                    }
-                    this.edited(cx);
-                },
-            );
-            let description = catalog
-                .skills
-                .get(current)
-                .map(|skill| skill.description.as_str())
-                .unwrap_or("");
-            let requirements = catalog
-                .links
-                .iter()
-                .filter(|link| field(link, "child_key") == node.key())
-                .filter_map(|link| {
-                    nodes
-                        .iter()
-                        .find(|n| n.key() == field(link, "parent_key"))
-                        .map(|n| name(n.chosen(saved)))
-                })
-                .collect::<Vec<_>>();
-            details = details.child(
-                row_ui()
-                    .items_center()
-                    .justify_between()
-                    .gap_3()
-                    .flex_wrap()
-                    .child(
-                        col()
-                            .gap_1()
-                            .flex_1()
-                            .min_w(ui_length(200.))
-                            .child(self.heading(name(current).to_owned(), 19.))
-                            .when(node.skill() != current, |details| {
-                                details.child(caption(format!(
-                                    "Original skill · {}",
-                                    name(node.skill())
-                                )))
-                            })
-                            .when(!description.is_empty(), |details| {
-                                details.child(caption(description.to_owned()))
-                            }),
-                    )
-                    .child(
-                        col()
-                            .gap_1()
-                            .w(ui_length(300.))
-                            .max_w_full()
-                            .child(caption("Replace this skill"))
-                            .child(replacement),
-                    ),
-            );
-            if !requirements.is_empty() {
-                details =
-                    details.child(caption(format!("Linked from {}", requirements.join(" · "))));
-            }
-        } else {
-            details = details.child(caption("Select a skill to preview it or choose a replacement. Starting skills are learned when the campaign opens."));
-        }
-        let mut columns = nodes.iter().map(|n| n.position().1).collect::<Vec<_>>();
+        // Which slot to change, named by its current skill and place in the tree.
+        let mut rows: Vec<f64> = nodes.iter().map(|n| n.position().0).collect();
+        rows.sort_by(f64::total_cmp);
+        rows.dedup();
+        let mut columns: Vec<f64> = nodes.iter().map(|n| n.position().1).collect();
         columns.sort_by(f64::total_cmp);
         columns.dedup();
-        let mut tiers = nodes.iter().map(|n| n.position().0).collect::<Vec<_>>();
-        tiers.sort_by(f64::total_cmp);
-        tiers.dedup();
-        let mut grid = col().gap_2().pb_2();
-        for tier in tiers {
-            grid = grid.child(row_ui().items_start().gap_2().children(columns.iter().map(
-                |&indent| {
-                    let mut cell = col().gap_1().flex_1().min_w_0();
-                    for node in nodes.iter().filter(|n| n.position() == (tier, indent)) {
-                        cell = cell.child(self.skill_tile(catalog, node, saved, selected, cx));
-                    }
-                    cell
-                },
-            )));
-        }
-        view.child(details)
+        let title = |key: &str| {
+            catalog
+                .skills
+                .get(key)
+                .map_or_else(|| key.to_owned(), |skill| skill.title.clone())
+        };
+        let slots: Vec<Choice> = nodes
+            .iter()
+            .map(|node| {
+                let (tier, indent) = node.position();
+                let row = rows.iter().position(|r| *r == tier).unwrap_or_default() + 1;
+                let column = columns.iter().position(|c| *c == indent).unwrap_or_default() + 1;
+                let name = title(node.chosen(saved));
+                let starting = if node.points() > 0 { " · starting" } else { "" };
+                Choice {
+                    key: node.key().to_owned(),
+                    label: format!("{name} · row {row}, column {column}{starting}"),
+                    search: name,
+                }
+            })
+            .collect();
+        let slot_picker = choose(
+            window,
+            cx,
+            format!(
+                "{picker_id}-slot-{}-{}-{}",
+                preset.key(),
+                self.skill_node.as_deref().unwrap_or(""),
+                saved.map_or(0, |tree| tree.replacements.len())
+            ),
+            slots,
+            self.skill_node.as_deref().unwrap_or(""),
+            "Choose the skill to change",
+            |this, key, cx| {
+                this.skill_node = Some(key.to_owned());
+                this.set_results_page(0);
+                cx.notify();
+            },
+        );
+        view = view.child(
+            row_ui()
+                .flex_shrink_0()
+                .flex_wrap()
+                .gap_3()
+                .items_end()
+                .child(
+                    col()
+                        .min_w(ui_length(320.))
+                        .flex_1()
+                        .gap_1()
+                        .child(caption("Skill to change"))
+                        .child(slot_picker),
+                )
+                .child(self.skill_filter_bar(catalog, cx)),
+        );
+        let Some(node) = selected else {
+            return view
+                .child(body(
+                    "Choose a skill to change above, or click a skill in the tree on the character sheet.",
+                ))
+                .into_any_element();
+        };
+        let current = node.chosen(saved);
+        let query = self.query(cx);
+        let filters = self.skill_filters.clone();
+        let mut entries: Vec<(&str, &crate::game::skills::Skill)> = catalog
+            .choices(preset, node, saved, mode)
+            .chain(
+                [current, node.skill()]
+                    .into_iter()
+                    .filter_map(|key| Some((key, catalog.skills.get(key)?))),
+            )
+            .filter(|(key, skill)| {
+                let ability = skill_ability(catalog, key);
+                filters.matches(key, ability) && skill_matches(&query, catalog, key, skill)
+            })
+            .collect();
+        entries.sort_by_cached_key(|(key, skill)| (*key != current, skill.title.to_lowercase()));
+        entries.dedup_by_key(|(key, _)| *key);
+        let page = self.catalog_page(Catalog::Skills, entries.len());
+        let columns_count = if window.viewport_size().width < px(900. * self.text_size.factor()) {
+            1
+        } else if window.viewport_size().width >= px(1200. * self.text_size.factor()) {
+            3
+        } else {
+            2
+        };
+        let target = SkillTarget {
+            preset: preset.key().to_owned(),
+            node: node.key().to_owned(),
+            original: node.skill().to_owned(),
+            current: current.to_owned(),
+            mode,
+        };
+        let grid = col()
+            .gap_2()
+            .when(columns_count > 1, |grid| {
+                grid.grid().grid_cols(columns_count).items_start()
+            })
+            .children(entries[page.range()].iter().enumerate().map(|(index, (key, skill))| {
+                if self.skill_cards.shows(index) {
+                    self.skill_card(catalog, key, skill, &target, cx)
+                } else {
+                    self.skill_placeholder(key, skill)
+                }
+            }))
+            .on_children_prepainted(self.skill_cards.track(
+                entries[page.range()].iter().map(|(key, _)| (*key).to_owned()).collect(),
+                |editor| &mut editor.skill_cards,
+                cx,
+            ))
+            .when(entries.is_empty(), |grid| {
+                grid.child(body("No skills match this search and these filters."))
+            });
+        view.child(self.search_box())
+            .child(self.pagination(Catalog::Skills, page, cx))
             .child(self.catalog_results(Catalog::Skills, grid))
             .into_any_element()
     }
 
-    fn skill_tile(
-        &self,
-        catalog: &SkillCatalog,
-        node: &Node,
-        project: Option<&SkillTree>,
-        selected: Option<&Node>,
-        cx: &mut Context<Self>,
-    ) -> impl IntoElement {
-        let key = node.key().to_owned();
-        let current = node.chosen(project);
-        let skill = catalog.skills.get(current);
-        let title = skill.map(|s| s.title.as_str()).unwrap_or(current);
-        let icon = skill
-            .and_then(|s| s.icon.as_ref())
-            .and_then(|(index, path)| self.catalog_art(*index, path));
-        let status = match (node.points(), node.skill() != current) {
-            (1.., false) => Some("Starting skill"),
-            (1.., true) => Some("Starting · replaced"),
-            (_, true) => Some("Replaced"),
-            (_, false) => None,
-        };
-        control(key.clone(), selected.is_some_and(|n| n.key() == key))
-            .min_h(ui_length(57.))
-            .h_auto()
-            .w_full()
-            .min_w_0()
-            .py_2()
-            .px_2()
-            .gap_2()
-            .when_some(icon, |tile, url| {
-                tile.child(
-                    img(url)
-                        .size(ui_length(24.))
-                        .flex_shrink_0()
-                        .object_fit(ObjectFit::Contain),
+    /// Kind, ability type and element filters, like the career filters.
+    fn skill_filter_bar(&self, catalog: &SkillCatalog, cx: &mut Context<Self>) -> Div {
+        let filters = &self.skill_filters;
+        let kinds = ability_types(catalog);
+        let selected_kind = filters
+            .ability_type
+            .as_ref()
+            .and_then(|kind| kinds.iter().position(|k| k == kind));
+        let mut kind_choices: Vec<(Option<usize>, SharedString)> =
+            vec![(None, "Any ability type".into())];
+        kind_choices.extend(
+            kinds
+                .iter()
+                .enumerate()
+                .map(|(i, kind)| (Some(i), kind.clone().into())),
+        );
+        row_ui()
+            .gap_3()
+            .items_end()
+            .flex_wrap()
+            .child(super::catalog::filter_menu(
+                "Kind",
+                vec![
+                    (None, "All skills"),
+                    (Some(SkillKind::Active), "Active abilities"),
+                    (Some(SkillKind::Passive), "Passive abilities"),
+                    (Some(SkillKind::Effects), "Effects only"),
+                ],
+                filters.kind,
+                |this, kind| this.skill_filters.kind = kind,
+                cx,
+            ))
+            .child(super::catalog::filter_menu(
+                "Ability type",
+                kind_choices,
+                selected_kind,
+                |this, index| {
+                    let kinds = this.skill_catalog().map(ability_types).unwrap_or_default();
+                    this.skill_filters.ability_type = index.and_then(|i| kinds.get(i).cloned());
+                },
+                cx,
+            ))
+            .child(super::catalog::filter_menu(
+                "Element",
+                vec![
+                    (None, "All elements"),
+                    (Some("wood"), "Wood"),
+                    (Some("fire"), "Fire"),
+                    (Some("earth"), "Earth"),
+                    (Some("metal"), "Metal"),
+                    (Some("water"), "Water"),
+                ],
+                filters.element,
+                |this, element| this.skill_filters.element = element,
+                cx,
+            ))
+            .when(*filters != SkillFilters::default(), |row| {
+                row.child(
+                    Button::new("clear-skill-filters")
+                        .ghost()
+                        .small()
+                        .label("Reset filters")
+                        .on_click(cx.listener(|this, _, _, cx| {
+                            this.skill_filters = SkillFilters::default();
+                            this.set_results_page(0);
+                            cx.notify();
+                        })),
                 )
             })
-            .child(
-                col()
-                    .flex_1()
-                    .min_w_0()
-                    .child(body(title.to_owned()).truncate())
-                    .when_some(status, |tile, status| {
-                        tile.child(caption(status).truncate())
-                    }),
-            )
-            .on_click(cx.listener(move |this, _, _, cx| {
-                this.skill_node = Some(key.clone());
-                cx.notify();
-            }))
     }
+
+    /// A skill as a card: icon, name and kind, its effects, ability details and description,
+    /// and a button that puts it in the chosen slot.
+    fn skill_card(
+        &self,
+        catalog: &SkillCatalog,
+        key: &str,
+        skill: &crate::game::skills::Skill,
+        target: &SkillTarget,
+        cx: &mut Context<Self>,
+    ) -> Stateful<Div> {
+        let icon = skill
+            .icon
+            .as_ref()
+            .and_then(|(index, path)| self.catalog_art(*index, path));
+        let ability = skill_ability(catalog, key);
+        let chosen = target.current == key;
+        let tags = match ability {
+            Some(ability) => {
+                let kind = if ability.passive { "Passive ability" } else { "Active ability" };
+                if ability.kind.is_empty() {
+                    kind.to_owned()
+                } else {
+                    format!("{kind} · {}", ability.kind)
+                }
+            }
+            None => "Effects".to_owned(),
+        };
+        // Several skills share a name; the class or attribute and variant tell them apart.
+        let tags = format!("{tags} · {}", skill_variant(key));
+        let select = {
+            let target = target.clone();
+            let key = key.to_owned();
+            cx.listener(move |this, _, _, cx| {
+                let tree = this
+                    .character_mut()
+                    .skill_trees
+                    .entry(target.mode)
+                    .or_insert_with(|| SkillTree {
+                        preset: target.preset.clone(),
+                        replacements: BTreeMap::new(),
+                    });
+                if key == target.original {
+                    tree.replacements.remove(&target.node);
+                } else {
+                    tree.replacements.insert(target.node.clone(), key.clone());
+                }
+                this.edited(cx);
+            })
+        };
+        panel()
+            .id(SharedString::from(format!("skill-choice-{key}")))
+            .min_w_0()
+            .px_3()
+            .py_2()
+            .gap_2()
+            .when(chosen, |card| card.border_color(rgb(GOLD)))
+            .child(
+                row_ui()
+                    .gap_3()
+                    .items_start()
+                    .child(div().size(ui_length(40.)).flex_shrink_0().child(picture(
+                        icon,
+                        "◇",
+                        ObjectFit::Contain,
+                    )))
+                    .child(
+                        col()
+                            .flex_1()
+                            .min_w_0()
+                            .gap_1()
+                            .child(
+                                body(skill.title.clone())
+                                    .font_weight(gpui::FontWeight::SEMIBOLD)
+                                    .text_color(rgb(PAPER)),
+                            )
+                            .child(caption(tags))
+                            .when(key == target.original && !chosen, |title| {
+                                title.child(caption("Original skill"))
+                            }),
+                    )
+                    .child(
+                        Button::new("select-skill")
+                            .outline()
+                            .small()
+                            .compact()
+                            .selected(chosen)
+                            .label(if chosen { "Selected" } else { "Select" })
+                            .on_click(select),
+                    ),
+            )
+            .children(catalog.effects_at(key, 1).iter().map(|effect| {
+                super::hover_card::effect_row(
+                    self,
+                    effect.icon.as_ref(),
+                    &effect.label,
+                    effect.scope.as_deref(),
+                )
+            }))
+            .when_some(ability, |card, ability| {
+                card.when(!ability.conditions.is_empty(), |card| {
+                    card.child(caption(format!(
+                        "Can use if: {}",
+                        ability.conditions.join(" · ")
+                    )))
+                })
+                .when(!ability.stats.is_empty(), |card| {
+                    card.child(caption(
+                        ability
+                            .stats
+                            .iter()
+                            .map(|(value, label)| format!("{value} {label}"))
+                            .collect::<Vec<_>>()
+                            .join(" · "),
+                    ))
+                })
+            })
+            .when(!skill.description.trim().is_empty(), |card| {
+                card.child(
+                    super::hover_card::description(&skill.description)
+                        .italic()
+                        .text_color(rgb(super::hover_card::FLAVOUR)),
+                )
+            })
+    }
+
+    /// An empty card with the measured (or estimated) height of a skill card out of view.
+    fn skill_placeholder(&self, key: &str, skill: &crate::game::skills::Skill) -> Stateful<Div> {
+        let height = self.skill_cards.height(key).unwrap_or_else(|| {
+            let factor = self.text_size.factor();
+            let width = self.skill_cards.width().unwrap_or(300. * factor);
+            let lines = super::lazy_cards::lines(&skill.description, width, factor);
+            (110. + lines * 20.) * factor
+        });
+        panel()
+            .id(SharedString::from(format!("skill-choice-{key}")))
+            .min_w_0()
+            .p_0()
+            .h(px(height))
+    }
+}
+
+/// The battle ability types in the catalog, such as "Melee Attack", sorted.
+fn ability_types(catalog: &SkillCatalog) -> Vec<String> {
+    let mut kinds: Vec<String> = catalog
+        .abilities
+        .values()
+        .map(|ability| ability.kind.clone())
+        .filter(|kind| !kind.is_empty())
+        .collect();
+    kinds.sort();
+    kinds.dedup();
+    kinds
+}
+
+/// Where a chosen skill goes.
+#[derive(Clone)]
+struct SkillTarget {
+    preset: String,
+    node: String,
+    original: String,
+    current: String,
+    mode: Mode,
+}
+
+#[derive(Clone, Copy, PartialEq, Eq)]
+pub(super) enum SkillKind {
+    Active,
+    Passive,
+    Effects,
+}
+
+/// The skill popup's filters.
+#[derive(Clone, Default, PartialEq, Eq)]
+pub(super) struct SkillFilters {
+    kind: Option<SkillKind>,
+    ability_type: Option<String>,
+    element: Option<&'static str>,
+}
+
+impl SkillFilters {
+    fn matches(&self, key: &str, ability: Option<&crate::game::skills::Ability>) -> bool {
+        let kind = match ability {
+            Some(ability) if ability.passive => SkillKind::Passive,
+            Some(_) => SkillKind::Active,
+            None => SkillKind::Effects,
+        };
+        self.kind.is_none_or(|wanted| wanted == kind)
+            && self
+                .ability_type
+                .as_ref()
+                .is_none_or(|wanted| ability.is_some_and(|a| &a.kind == wanted))
+            && self
+                .element
+                .is_none_or(|element| key.split('_').any(|part| part == element))
+    }
+}
+
+/// The battle ability a skill grants, if any.
+fn skill_ability<'a>(
+    catalog: &'a SkillCatalog,
+    key: &str,
+) -> Option<&'a crate::game::skills::Ability> {
+    catalog
+        .effects_at(key, 1)
+        .iter()
+        .find_map(|effect| catalog.abilities.get(effect.ability.as_ref()?))
+}
+
+/// Related words, so "heal", "healer" and "mending" all find healing skills, and
+/// "splash damage" finds splash attacks. Stems match the start of words.
+const SYNONYMS: &[&[&str]] = &[
+    &["heal", "mend", "restor", "recover", "replenish", "regenerat", "cure", "hit point", "health"],
+    &["damage", "attack", "power", "strike", "hit"],
+    &["splash", "area", "cleave", "sweep"],
+    &["speed", "movement", "fast", "quick", "haste", "march"],
+    &["morale", "rally", "inspir", "leadership", "fear", "scare", "terror"],
+    &["defen", "armour", "armor", "block", "evasion", "protect", "shield", "parry"],
+    &["ranged", "missile", "archer", "bow", "arrow", "projectile", "reload"],
+    &["charge", "impact"],
+    &["fire", "burn", "flame", "ignit"],
+    &["cooldown", "recharge"],
+];
+const STOP_WORDS: &[&str] = &[
+    "a", "an", "the", "that", "does", "do", "with", "for", "skill", "skills", "and", "of",
+];
+
+/// Whether every word of the search finds the skill: in its name, description,
+/// effects or ability details, directly or through a related word.
+fn skill_matches(
+    query: &str,
+    catalog: &SkillCatalog,
+    key: &str,
+    skill: &crate::game::skills::Skill,
+) -> bool {
+    let words: Vec<String> = query
+        .to_lowercase()
+        .split(|c: char| !c.is_alphanumeric())
+        .filter(|word| word.len() > 1 && !STOP_WORDS.contains(word))
+        .map(str::to_owned)
+        .collect();
+    if words.is_empty() {
+        return true;
+    }
+    let mut text = format!("{} {} {}", skill.title, skill.description, key.replace('_', " "));
+    for effect in catalog.effects_at(key, 1) {
+        text.push(' ');
+        text.push_str(&effect.label);
+        if let Some(scope) = &effect.scope {
+            text.push(' ');
+            text.push_str(scope);
+        }
+    }
+    if let Some(ability) = skill_ability(catalog, key) {
+        text.push(' ');
+        text.push_str(&ability.title);
+        text.push(' ');
+        text.push_str(&ability.kind);
+        for condition in &ability.conditions {
+            text.push(' ');
+            text.push_str(condition);
+        }
+        for (_, label) in &ability.stats {
+            text.push(' ');
+            text.push_str(label);
+        }
+    }
+    let text = text.to_lowercase();
+    words.iter().all(|word| {
+        let related = SYNONYMS.iter().find(|group| {
+            group.iter().any(|stem| {
+                (word.len() >= 3 && stem.starts_with(word.as_str())) || word.starts_with(stem)
+            })
+        });
+        match related {
+            Some(group) => group.iter().any(|stem| text.contains(stem)) || text.contains(word.as_str()),
+            None => text.contains(word.as_str()),
+        }
+    })
 }

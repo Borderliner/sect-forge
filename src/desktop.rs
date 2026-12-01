@@ -310,6 +310,8 @@ struct Editor {
     career_cards: lazy_cards::LazyCards,
     equipment_cards: lazy_cards::LazyCards,
     trait_cards: lazy_cards::LazyCards,
+    skill_cards: lazy_cards::LazyCards,
+    skill_filters: skill_editor::SkillFilters,
     /// Size of the selected portrait panel, so hover cards can match it.
     preview_size: Option<gpui::Size<Pixels>>,
     motion: usize,
@@ -590,6 +592,8 @@ impl Editor {
             career_cards: Default::default(),
             equipment_cards: Default::default(),
             trait_cards: Default::default(),
+            skill_cards: Default::default(),
+            skill_filters: Default::default(),
             preview_size: None,
             motion: 0,
             fields,
@@ -3347,6 +3351,7 @@ impl Editor {
         self.career_cards.reset();
         self.equipment_cards.reset();
         self.trait_cards.reset();
+        self.skill_cards.reset();
         self.results_page = index;
         self.results_scroll.set_offset(point(px(0.), px(0.)));
         self.career_scroll.set_offset(point(px(0.), px(0.)));
