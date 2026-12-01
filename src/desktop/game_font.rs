@@ -3,7 +3,6 @@ use std::{cell::RefCell, collections::HashMap, path::Path, sync::Arc};
 use gpui::RenderImage;
 use image::{Frame, RgbaImage};
 
-use super::PAPER;
 use crate::game;
 
 const GLYPH_MAP: usize = 32;
