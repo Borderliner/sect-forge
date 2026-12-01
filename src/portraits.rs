@@ -1167,7 +1167,7 @@ mod tests {
         );
         add(
             &mut source,
-            "ui/characters/Wen_Pin/composites/large_panel/norm/norm.png",
+            "ui/characters/Wen_Pin/stills/halfbody_large/Wen_Pin.png",
             &composite,
         )?;
         let rows = catalog(&game, Some(&source))?;
@@ -1188,6 +1188,16 @@ mod tests {
         )?;
         assert!(!chosen.is_male);
         assert_eq!(chosen.key, "officer_portrait");
+        let panel = raw(
+            &output,
+            "ui/characters/officer_portrait/composites/faces/officer_portrait/large_panel/norm/noanim.png",
+        )?;
+        let panel = artwork::decode(&panel).unwrap();
+        let (left, top, width, height) = artwork::visible_bounds(&panel).unwrap();
+        assert_eq!(panel.height(), 920);
+        assert_eq!(top, 0);
+        assert!(height < panel.height());
+        assert!(panel.width() - left - width >= 96);
         Ok(())
     }
 

@@ -90,7 +90,16 @@ pub(super) fn write(
             original.clone()
         } else {
             let image = image::DynamicImage::ImageRgba8(figure.clone());
-            png(&image.thumbnail(bound / 2 + 120, bound).into_rgba8())?
+            let sprite = image.thumbnail(bound / 2 + 120, bound).into_rgba8();
+            if panel == "large_panel" {
+                // The sidebar also uses this composite and clips it at the tabs.
+                // Pad below the figure and to its right to clear the tabs and rank badge.
+                let mut canvas = RgbaImage::new(sprite.width() + 96, bound);
+                imageops::replace(&mut canvas, &sprite, 0, 0);
+                png(&canvas)?
+            } else {
+                png(&sprite)?
+            }
         };
         for mood in ["norm", "happy", "angry"] {
             let composite = standalone_composite(&neutral, mood)?;
