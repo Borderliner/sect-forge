@@ -112,6 +112,14 @@ pub struct CharacterBuild {
     pub starting_career: Option<String>,
 }
 
+impl CharacterBuild {
+    pub fn resolve_pack_paths(&mut self) {
+        if let Some(pack) = &mut self.portrait_pack {
+            *pack = crate::game::resolve_pack_path(pack);
+        }
+    }
+}
+
 impl Default for CharacterBuild {
     fn default() -> Self {
         Self {
@@ -564,6 +572,15 @@ impl Config {
         Ok(())
     }
 
+    /// Points portrait packs saved on another system (such as Windows `C:\\` paths) at the
+    /// matching files on this machine.
+    pub fn resolve_pack_paths(&mut self) {
+        self.character.resolve_pack_paths();
+        for officer in &mut self.officers {
+            officer.character.resolve_pack_paths();
+        }
+    }
+
     pub fn validated(mut self) -> Result<Self> {
         ensure!(
             (MIN_FOUNDER_AGE..=MAX_FOUNDER_AGE).contains(&self.founder_age),
@@ -770,10 +787,12 @@ pub(crate) static LEGACY_EQUIPMENT: LazyLock<BTreeMap<String, LegacyEquipment>> 
     });
 
 pub(crate) fn app_dir() -> PathBuf {
-    std::env::var_os("LOCALAPPDATA")
-        .map(PathBuf::from)
-        .unwrap_or_else(std::env::temp_dir)
-        .join("SectForge")
+    #[cfg(target_os = "macos")]
+    let base = std::env::var_os("HOME")
+        .map(|home| PathBuf::from(home).join("Library/Application Support"));
+    #[cfg(not(target_os = "macos"))]
+    let base = std::env::var_os("LOCALAPPDATA").map(PathBuf::from);
+    base.unwrap_or_else(std::env::temp_dir).join("SectForge")
 }
 
 pub fn output_dir() -> PathBuf {

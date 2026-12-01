@@ -83,6 +83,7 @@ impl SavedOfficers {
             }
             let mut officer: Officer = serde_json::from_slice(&fs::read(&path)?)
                 .with_context(|| format!("Read {}", path.display()))?;
+            officer.character.resolve_pack_paths();
             officer
                 .validate()
                 .with_context(|| format!("Read {}", path.display()))?;

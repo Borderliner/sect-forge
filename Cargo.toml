@@ -46,6 +46,10 @@ xmltree = "0.11"
 [target.'cfg(windows)'.dependencies]
 windows-sys = { version = "0.61.2", optional = true, features = ["Win32_Networking_WinHttp"] }
 
+[target.'cfg(target_os = "macos")'.dependencies]
+# Core Text rendering needs font-kit on macOS; runtime shaders avoid requiring Xcode's Metal Toolchain.
+gpui = { version = "=0.2.2", optional = true, default-features = false, features = ["font-kit", "runtime_shaders"] }
+
 [build-dependencies]
 embed-resource = "=3.0.12"
 
