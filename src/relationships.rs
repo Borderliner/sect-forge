@@ -4,7 +4,9 @@ use anyhow::{Context, Result, ensure};
 use rpfm_lib::files::pack::Pack;
 use serde::{Deserialize, Serialize};
 
-use crate::game::historical_officers::{self, RecruitCatalog};
+use crate::game::historical_officers::{
+    self, CAMPAIGN_ADULT_AGE, EARLY_RECRUIT_AGE, RecruitCatalog,
+};
 use crate::{
     caab::{Document, Edit},
     config::{CAMPAIGN, Config, Officer},
@@ -374,18 +376,23 @@ impl Roster {
         out.join("   ")
     }
 
-    pub(crate) fn recruit_status(&self, key: &str) -> String {
+    pub(crate) fn recruit_status(&self, key: &str, start_as_adult: bool) -> String {
         if let Some(active) = self.people.get(key) {
-            let age = active
-                .age
-                .map(|n| format!(" · age {n}"))
-                .unwrap_or_default();
             let faction = if active.faction.is_empty() {
                 "In the campaign"
             } else {
                 &active.faction
             };
-            return format!("{faction}{age}");
+            return match active.age {
+                Some(age) if age < CAMPAIGN_ADULT_AGE && start_as_adult => {
+                    format!("{faction} · age {age} → {EARLY_RECRUIT_AGE} on turn one")
+                }
+                Some(age) if age < CAMPAIGN_ADULT_AGE => {
+                    format!("{faction} · age {age} · deployable after coming of age")
+                }
+                Some(age) => format!("{faction} · age {age}"),
+                None => faction.to_owned(),
+            };
         }
         if let Some(year) = self
             .recruits

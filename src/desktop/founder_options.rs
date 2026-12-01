@@ -692,7 +692,15 @@ impl Editor {
                         })))
                     .child(self.heading("Recruit historical officers", 28.).flex_1())
                     .child(caption(format!("{} / {MAX_OFFICERS} places filled", self.config.officer_count()))))
-                .child(body("Serving officers transfer to your court. Absent and deceased characters are summoned as adults. Living children keep their age."));
+                .child(body("Serving officers transfer to your court. Absent and deceased characters are summoned as adults."))
+                .child(self.toggle(
+                    "adult-historical-recruits",
+                    "Start underage recruits as adults",
+                    "Selected historical children start at age 18 and can serve on turn one.",
+                    self.config.adult_historical_recruits,
+                    |s, _| s.config.adult_historical_recruits = !s.config.adult_historical_recruits,
+                    cx,
+                ));
             if self.library.is_none() {
                 return picker.child(self.game_notice(cx)).into_any_element();
             }
@@ -721,7 +729,7 @@ impl Editor {
                         .find(|c| c.0 == candidate.subtype)
                         .map(|c| c.1)
                         .unwrap_or(candidate.subtype.trim_start_matches("3k_general_"));
-                    let status = roster.recruit_status(key);
+                    let status = roster.recruit_status(key, self.config.adult_historical_recruits);
                     super::matches_text(&query, &[&candidate.name, key, &status, class])
                         .then_some((key, &candidate.name, class, status))
                 })
@@ -852,7 +860,9 @@ impl Editor {
                     .map(|r| r.name.clone())
                     .unwrap_or_else(|| crate::relationships::display_key(key));
                 let status = match (roster, person) {
-                    (Some(r), Some(_)) => r.recruit_status(key),
+                    (Some(r), Some(_)) => {
+                        r.recruit_status(key, self.config.adult_historical_recruits)
+                    }
                     (Some(_), None) => "Unavailable in the selected campaign".into(),
                     _ => "Historical officer".into(),
                 };

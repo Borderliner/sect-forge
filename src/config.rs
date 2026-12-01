@@ -295,6 +295,8 @@ pub struct Config {
     pub officers: Vec<Officer>,
     #[serde(default, skip_serializing_if = "BTreeSet::is_empty")]
     pub historical_officers: BTreeSet<String>,
+    #[serde(default, skip_serializing_if = "std::ops::Not::not")]
+    pub adult_historical_recruits: bool,
     #[serde(default, skip_serializing_if = "Vec::is_empty")]
     pub relationships: Vec<crate::relationships::Relationship>,
     pub primary_colour: String,
@@ -358,6 +360,7 @@ impl Default for Config {
             },
             officers: Vec::new(),
             historical_officers: BTreeSet::new(),
+            adult_historical_recruits: false,
             relationships: Vec::new(),
             primary_colour: "A34434".into(),
             secondary_colour: "D3AD6C".into(),

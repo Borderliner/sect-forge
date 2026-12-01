@@ -204,6 +204,8 @@ pub fn build(game: &Game, config: Config, output: &Path, report: impl Fn(&str)) 
                 format!("Apply {}’s {} campaign playstyle", warlord.name, mode.key())
             })?;
         }
+        let generated = officers::bring_historical_recruits_of_age(generated, &config, &key)
+            .with_context(|| format!("Set historical recruits' ages in {}", mode.key()))?;
         let generated = crate::relationships::prepare_startpos(
             generated,
             &config.relationships,

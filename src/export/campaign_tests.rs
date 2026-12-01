@@ -245,6 +245,7 @@ fn export_against_installed_campaigns() -> Result<()> {
     let game = Game::open(&game::discover_game().context("Three Kingdoms installation")?)?;
     let out = tempfile::tempdir()?;
     let sample: Config = serde_json::from_str(include_str!("../../configs/white_lotus.json"))?;
+    assert!(!sample.adult_historical_recruits);
     const SPEAR: &str = "3k_ironic_ancillary_weapon_pang_de_spear_unique";
     const PROGRESSION: &str = "script/campaign/_shared/3k_campaign_progression_extended.lua";
     const LIU_BEI: &str = "3k_main_template_historical_liu_bei_hero_earth";
@@ -253,6 +254,8 @@ fn export_against_installed_campaigns() -> Result<()> {
     const GUAN_YU: &str = "3k_main_template_historical_guan_yu_hero_wood";
     const DENG_AI: &str = "3k_main_template_historical_deng_ai_hero_metal";
     const LIU_CHENG: &str = "3k_dlc04_template_historical_liu_cheng_hero_earth";
+    const CAO_PI: &str = "3k_main_template_historical_cao_pi_hero_earth";
+    const SUN_QUAN: &str = "3k_main_template_historical_sun_quan_hero_earth";
     let workshop = game::workshop_packs();
     for (trom_compat, expanded_compat) in [(false, false), (true, false), (false, true)] {
         let overlays = if trom_compat {
@@ -267,8 +270,14 @@ fn export_against_installed_campaigns() -> Result<()> {
         assert_eq!(roster.recruits[EMPRESS_HE].name, "Empress He");
         assert!(!roster.people.contains_key(EMPRESS_HE));
         assert!(roster.people.contains_key(GUAN_YU));
-        assert!(roster.recruit_status(DENG_AI).contains("197"));
-        assert!(roster.recruit_status(LIU_CHENG).contains("Inactive"));
+        assert!(roster.recruit_status(DENG_AI, false).contains("197"));
+        assert!(roster.recruit_status(LIU_CHENG, false).contains("Inactive"));
+        assert!(
+            roster
+                .recruit_status(CAO_PI, true)
+                .contains("18 on turn one")
+        );
+        assert!(roster.recruit_status(CAO_PI, false).contains("age 3"));
         let liu = roster
             .people
             .get(LIU_BEI)
@@ -278,9 +287,10 @@ fn export_against_installed_campaigns() -> Result<()> {
         // 190 - 49 coincides with a donor identifier.
         let mut config = Config {
             founder_age: 49,
-            historical_officers: [EMPRESS_HE, GUAN_YU, DENG_AI, LIU_CHENG]
+            historical_officers: [EMPRESS_HE, GUAN_YU, DENG_AI, LIU_CHENG, CAO_PI]
                 .map(str::to_owned)
                 .into(),
+            adult_historical_recruits: true,
             officers: vec![crate::config::Officer {
                 surname: "He".into(),
                 forename: "Qing".into(),
@@ -444,6 +454,30 @@ fn export_against_installed_campaigns() -> Result<()> {
                 &format!("campaigns/{CAMPAIGN}/startpos_{}.esf", mode.key()),
             )?;
             let (_, world) = trom::campaign_documents(&bytes)?;
+            let family = world.find(&world.root, "FAMILY_MEMBER");
+            for (template, expected_year, adult) in [(CAO_PI, 172, 0x12), (SUN_QUAN, 182, 0x13)] {
+                let character = world.record("PERSISTENT_CHARACTER", 10, template)?;
+                assert_eq!(
+                    world.number(&character.fields()[7].fields()[0]),
+                    Some(expected_year),
+                    "{template} in {mode:?}"
+                );
+                let id = world.id(&character.fields()[0])?;
+                let record = family
+                    .iter()
+                    .find(|member| world.number(&member.fields()[1]) == Some(id))
+                    .with_context(|| format!("Missing family record for {template}"))?
+                    .fields();
+                let date = record
+                    .iter()
+                    .rposition(|node| world.name(node) == "DATE")
+                    .context("Missing family dates")?;
+                assert_eq!(
+                    world.raw(&record[date + 2]),
+                    [adult],
+                    "{template} in {mode:?}"
+                );
+            }
             let owned = world.one(&world.root, "ALL_OWNED_CEOS")?;
             let founder = world.record("PERSISTENT_CHARACTER", 10, &format!("{key}_leader"))?;
             let founder_id = world.id(&founder.fields()[0])?;
