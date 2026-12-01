@@ -15,7 +15,7 @@ use gpui::{
     Entity, Hsla, ObjectFit, PathPromptOptions, Pixels, Point, Render, RenderImage, Rgba,
     ScrollHandle, ScrollWheelEvent, SharedString, Stateful, StyledImage as _, Subscription,
     TitlebarOptions, Window, WindowBounds, WindowOptions, div, ease_in_out, img, linear_color_stop,
-    linear_gradient, point, prelude::*, px, relative, rgb, rgba, size,
+    anchored, deferred, linear_gradient, point, prelude::*, px, relative, rgb, rgba, size,
 };
 use gpui_component::{
     Disableable, Root, Selectable, Sizable, Theme, ThemeMode,
@@ -2245,18 +2245,25 @@ impl Editor {
         let matches = gallery.tiles(&self.portrait_filters, &query, selected);
         let page = self.catalog_page(Catalog::Portraits, matches.len());
         let visible = &matches[page.range()];
+        // The side panel keeps the selected portrait for comparison; hovering enlarges tiles in place.
         let preview = self
-            .hovered_portrait
-            .and_then(|index| visible.get(index).copied())
-            .or_else(|| self.inspecting.as_ref().and_then(|key| gallery.find(key)))
+            .inspecting
+            .as_ref()
+            .and_then(|key| gallery.find(key))
             .map(|item| (item, gallery, Some(item.key.as_str()) == selected))
             .or_else(|| {
                 self.assigned_portrait(self.character())
                     .map(|(item, gallery)| (item, gallery, true))
             });
+        let armour = self
+            .character()
+            .starting_ancillaries
+            .get("armour")
+            .map(String::as_str);
         let portraits = visible
             .iter()
-            .map(|&item| {
+            .enumerate()
+            .map(|(index, &item)| {
                 let key = item.key.clone();
                 let label = item.label.clone();
                 let current = Some(item.key.as_str()) == selected;
@@ -2315,7 +2322,13 @@ impl Editor {
                             cx.notify();
                         }
                     }));
-                col().w(ui_length(138.)).child(tile)
+                let hover = (self.hovered_portrait == Some(index)).then(|| {
+                    self.portrait_hover_card(item, gallery, current, armour)
+                });
+                col()
+                    .w(ui_length(138.))
+                    .child(tile)
+                    .when_some(hover, |cell, card| cell.child(card))
             })
             .collect::<Vec<_>>();
         let previous_hover = self.hovered_portrait;
@@ -2411,6 +2424,85 @@ impl Editor {
             .into_any_element()
     }
 
+    /// An enlarged copy of a hovered portrait tile, drawn above the grid at the tile's place.
+    fn portrait_hover_card(
+        &self,
+        item: &Portrait,
+        gallery: &Gallery,
+        current: bool,
+        armour: Option<&str>,
+    ) -> impl IntoElement {
+        let factor = self.text_size.factor();
+        // Tiles are sized in rems, which follow the text size setting.
+        let tile_width = 138. * factor;
+        let tile_height = 110. + 50. * factor;
+        let width = 270.;
+        let image_height = 320.;
+        let height = image_height + 52. * factor;
+        let status = if current {
+            "Selected"
+        } else if item.can_export && gallery.complete(item) {
+            "Click to select"
+        } else {
+            gallery.detail(item)
+        };
+        let details = [Some(item.gender), item.class(), Some(status)]
+            .into_iter()
+            .flatten()
+            .collect::<Vec<_>>()
+            .join(" · ");
+        deferred(
+            anchored()
+                .position_mode(gpui::AnchoredPositionMode::Local)
+                .position(point(
+                    px((tile_width - width) / 2.),
+                    px((tile_height - height) / 2.),
+                ))
+                .snap_to_window_with_margin(px(8.))
+                .child(
+                    col()
+                        .w(px(width))
+                        .bg(rgb(CARD))
+                        .border_1()
+                        .border_color(rgb(if current { GOLD } else { 0x806742 }))
+                        .rounded(px(7.))
+                        .shadow_lg()
+                        .overflow_hidden()
+                        .child(
+                            div()
+                                .w_full()
+                                .h(px(image_height))
+                                .bg(rgb(INK))
+                                .flex()
+                                .child(picture(
+                                    gallery.image(item, armour),
+                                    "◇",
+                                    ObjectFit::Contain,
+                                )),
+                        )
+                        .child(
+                            col()
+                                .px_3()
+                                .py_2()
+                                .gap_1()
+                                .child(
+                                    div()
+                                        .truncate()
+                                        .text_size(ui_length(14.))
+                                        .text_color(rgb(PAPER))
+                                        .child(item.label.clone()),
+                                )
+                                .child(caption(details).text_color(rgb(if current {
+                                    GOLD
+                                } else {
+                                    MUTED
+                                }))),
+                        ),
+                ),
+        )
+        .with_priority(1)
+    }
+
     fn portrait_preview(
         &self,
         preview: Option<(&Portrait, &Gallery, bool)>,
@@ -2430,7 +2522,7 @@ impl Editor {
                 .items_center()
                 .justify_center()
                 .p_3()
-                .child(body("Hover over a portrait to preview it."));
+                .child(body("Select a portrait to preview it here."));
         };
         let armour = self
             .character()
