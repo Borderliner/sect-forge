@@ -15,6 +15,7 @@ use crate::config::{BASE_ART, DEFAULT_OFFICER_AGE, MAX_OFFICERS, Officer, app_di
 pub(super) enum CourtView {
     Roster,
     Historical,
+    HistoricalTemplate,
     Library,
 }
 
@@ -335,7 +336,7 @@ impl Editor {
         self.report_officer_action(result, cx);
     }
 
-    fn report_officer_action(&mut self, result: Result<String>, cx: &mut Context<Self>) {
+    pub(super) fn report_officer_action(&mut self, result: Result<String>, cx: &mut Context<Self>) {
         self.officer_notice = Some(match result {
             Ok(message) => (message, JADE),
             Err(error) => (format!("{error:#}"), CINNABAR),

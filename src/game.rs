@@ -27,6 +27,8 @@ pub(crate) mod attributes;
 pub(crate) mod career_search;
 mod careers;
 mod ceo;
+#[cfg(any(feature = "desktop", test))]
+pub(crate) mod historical_builds;
 pub(crate) mod historical_officers;
 pub(crate) mod skills;
 pub use careers::Career;

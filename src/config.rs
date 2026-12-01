@@ -123,6 +123,8 @@ pub struct SkillTree {
     pub preset: String,
     #[serde(default, skip_serializing_if = "BTreeMap::is_empty")]
     pub replacements: BTreeMap<String, String>,
+    #[serde(default, skip_serializing_if = "BTreeMap::is_empty")]
+    pub starting_points: BTreeMap<String, u8>,
 }
 
 impl Default for CharacterBuild {
@@ -182,6 +184,8 @@ pub struct Officer {
     pub female: bool,
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub age: Option<u8>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub starting_rank: Option<u8>,
 }
 
 impl std::ops::Deref for Officer {
@@ -207,6 +211,11 @@ impl Officer {
     }
 
     pub(crate) fn validate(&mut self) -> Result<()> {
+        ensure!(
+            self.starting_rank
+                .is_none_or(|rank| (1..=10).contains(&rank)),
+            "Officer starting rank must be between 1 and 10."
+        );
         ensure!(
             self.age
                 .is_none_or(|age| (MIN_FOUNDER_AGE..=MAX_FOUNDER_AGE).contains(&age)),
@@ -421,6 +430,7 @@ impl CharacterBuild {
                         .replacements
                         .iter()
                         .all(|(node, skill)| TRAIT.is_match(node) && TRAIT.is_match(skill))
+                    && tree.starting_points.keys().all(|node| TRAIT.is_match(node))
             }),
             "Invalid skill tree, node, or skill key."
         );
@@ -541,6 +551,7 @@ impl Config {
             attributes: self.founder_attributes.clone(),
             female,
             age: Some(self.founder_age),
+            starting_rank: None,
         }
     }
 
@@ -872,6 +883,7 @@ mod tests {
         let mut config = Config::default();
         let old = config.founder_as_officer(false);
         let officer = Officer {
+            starting_rank: None,
             forename: "Yue".into(),
             female: true,
             age: None,

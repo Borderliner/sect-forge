@@ -43,6 +43,12 @@ impl Node {
         self.row["points_on_creation"].as_i64().unwrap_or_default()
     }
 
+    pub fn starting_points(&self, project: Option<&SkillTree>) -> i64 {
+        project
+            .and_then(|tree| tree.starting_points.get(self.key()))
+            .map_or_else(|| self.points(), |points| i64::from(*points))
+    }
+
     pub fn visible(&self) -> bool {
         self.row["visible_in_ui"].as_bool() == Some(true)
     }
@@ -85,7 +91,7 @@ impl Preset {
         project: &'a SkillTree,
     ) -> impl Iterator<Item = (&'a Node, &'a str)> {
         self.nodes(mode)
-            .filter(|node| node.points() > 0)
+            .filter(|node| node.starting_points(Some(project)) > 0)
             .map(move |node| (node, node.chosen(Some(project))))
     }
 }
@@ -235,7 +241,7 @@ impl Game {
             } else if let Some(officer) = donor {
                 officer.name.clone()
             } else {
-                continue;
+                words(key.trim_start_matches("3k_main_skillset_"))
             };
             let Some(mut nodes) = nodes.remove(key) else {
                 continue;
@@ -310,13 +316,14 @@ impl SkillCatalog {
             .filter(|other| other.key() != node.key())
             .map(|other| other.chosen(project))
             .collect();
+        let points = node.starting_points(project);
         self.available_skills[mode.index()]
             .iter()
             .filter_map(move |key| {
                 let skill = self.skills.get(key)?;
                 (!used.contains(key.as_str())
-                    && skill.levels >= node.points()
-                    && (node.points() == 0 || skill.rank == 0))
+                    && skill.levels >= points
+                    && (points == 0 || skill.rank == 0))
                     .then_some((key.as_str(), skill))
             })
     }
@@ -329,6 +336,26 @@ impl SkillCatalog {
                 mode.label()
             )
         })?;
+        for key in project.starting_points.keys() {
+            let node = preset
+                .nodes(mode)
+                .find(|node| node.key() == key)
+                .with_context(|| {
+                    format!(
+                        "Starting skill slot {key} is unavailable in {}.",
+                        mode.label()
+                    )
+                })?;
+            let skill = self
+                .skills
+                .get(node.chosen(Some(project)))
+                .context("Unknown starting skill")?;
+            ensure!(
+                node.starting_points(Some(project)) <= skill.levels,
+                "The starting skill {} has too many points.",
+                skill.title
+            );
+        }
         for (key, skill) in &project.replacements {
             let node = preset
                 .nodes(mode)

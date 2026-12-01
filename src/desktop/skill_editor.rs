@@ -147,6 +147,7 @@ impl Editor {
                         SkillTree {
                             preset: key.into(),
                             replacements: BTreeMap::new(),
+                            starting_points: BTreeMap::new(),
                         },
                     );
                 }
@@ -268,6 +269,7 @@ impl Editor {
                         .skill_trees
                         .entry(mode)
                         .or_insert_with(|| SkillTree {
+                            starting_points: BTreeMap::new(),
                             preset: preset_key.clone(),
                             replacements: BTreeMap::new(),
                         });
@@ -371,7 +373,7 @@ impl Editor {
         let icon = skill
             .and_then(|s| s.icon.as_ref())
             .and_then(|(index, path)| self.catalog_art(*index, path));
-        let status = match (node.points(), node.skill() != current) {
+        let status = match (node.starting_points(project), node.skill() != current) {
             (1.., false) => Some("Starting skill"),
             (1.., true) => Some("Starting · replaced"),
             (_, true) => Some("Replaced"),

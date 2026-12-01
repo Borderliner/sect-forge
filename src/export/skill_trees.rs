@@ -57,6 +57,11 @@ impl SkillTrees {
                 set(&mut row, "key", id.as_str());
                 set(&mut row, "character_skill_node_set_key", key.as_str());
                 set(&mut row, "character_skill_key", node.chosen(Some(project)));
+                set(
+                    &mut row,
+                    "points_on_creation",
+                    node.starting_points(Some(project)),
+                );
                 ids.insert(node.key(), id);
                 self.nodes.push(row);
             }
@@ -122,7 +127,7 @@ pub(super) fn patch_founder(
         row.extend(integer(tier as u32));
         row.push(0x0a); // CAAB 32-bit float
         row.extend((indent as f32).to_le_bytes());
-        row.extend(integer(u32::try_from(node.points())?));
+        row.extend(integer(u32::try_from(node.starting_points(Some(project)))?));
         learned.push(row);
     }
     let learned = edit.array_like(block, &learned)?;

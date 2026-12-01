@@ -6,6 +6,153 @@ const BLUE_BLADE: &str = "3k_main_ancillary_weapon_the_blue_blade";
 const ZHAO_ARMOUR: &str = "3k_main_ancillary_armour_zhao_yuns_armour_unique";
 const EMPRESS_ARMOUR: &str = "3k_dlc04_ancillary_armour_empress_hes_armour_unique";
 
+#[test]
+#[ignore = "requires installed Three Kingdoms, TROM 5.2 and 190 Expanded packs"]
+fn copy_installed_historical_officer_builds() -> Result<()> {
+    use crate::game::skills;
+    const ZHAO: &str = "3k_main_template_historical_zhao_yun_hero_metal";
+    const EMPRESS: &str = "3k_dlc04_template_historical_empress_he_fire";
+    const LU_BU: &str = "3k_main_template_historical_lu_bu_hero_fire";
+    let game = Game::open(&game::discover_game().context("Three Kingdoms installation")?)?;
+    let output = tempfile::tempdir()?;
+    let sample: Config = serde_json::from_str(include_str!("../../configs/white_lotus.json"))?;
+    let workshop = game::workshop_packs();
+    for (trom, expanded, rank) in [(false, false, 3), (true, false, 3), (false, true, 2)] {
+        let paths = if trom {
+            Some(crate::trom::packs(&workshop)?)
+        } else if expanded {
+            Some(crate::expanded::packs(&workshop)?)
+        } else {
+            None
+        };
+        let overlays = paths
+            .map(|[a, b]| -> Result<_> { Ok([game::open_pack(&a)?, game::open_pack(&b)?]) })
+            .transpose()?;
+        let overlays = overlays.as_ref().map(|[a, b]| [a, b]);
+        let ceos = game.campaign_ceos(overlays)?;
+        let equipment = ceos.equipment()?;
+        let traits = ceos.traits()?;
+        let attributes = ceos.attributes()?;
+        let skills = game.skill_trees(overlays.as_slice().as_flattened())?;
+        let builds = ceos.historical_builds(&equipment, &skills)?;
+        let mut config = Config {
+            sect_name: format!("Template Test {trom} {expanded}"),
+            trom_compat: trom,
+            expanded_compat: expanded,
+            ..sample.clone()
+        };
+        if expanded {
+            config.start_region = "ironic_region_lelang_capital".into();
+        }
+        for (index, key) in [ZHAO, EMPRESS, LU_BU].into_iter().enumerate() {
+            let mode = if trom {
+                Mode::Historical
+            } else {
+                Mode::Romance
+            };
+            let (mut copy, omitted) = builds.officer(
+                key,
+                mode,
+                &attributes,
+                &equipment,
+                &traits,
+                config.character_family(),
+            )?;
+            eprintln!(
+                "{key} {trom} {expanded}: {} / {:?} / {:?} / omitted {omitted:?}",
+                copy.art_set, copy.starting_ancillaries, copy.starting_traits
+            );
+            assert_eq!(copy.attributes.len(), Attribute::ALL.len(), "{key}");
+            assert_eq!(copy.skill_trees.len(), 2, "{key}");
+            if key == ZHAO {
+                assert_eq!(copy.starting_rank, Some(rank));
+                assert_eq!(copy.starting_ancillaries["armour"], ZHAO_ARMOUR);
+                assert_eq!(
+                    copy.starting_career.as_deref(),
+                    Some("3k_main_ceo_career_historical_zhao_yun")
+                );
+                assert!(copy.legendary && !copy.female && !copy.starting_traits.is_empty());
+                assert_eq!(builds.source(key, mode), Some("190 opening build"));
+                for mode in Mode::ALL {
+                    let tree = &copy.skill_trees[&mode];
+                    let preset = skills.resolve(tree, mode)?;
+                    assert_eq!(tree.preset, "3k_main_skillset_historical_zhao_yun");
+                    assert!(preset.starting(mode, tree).count() >= 3);
+                }
+            } else if key == EMPRESS {
+                assert!(copy.female);
+                assert_eq!(copy.art_set, "3k_dlc04_art_set_historical_empress_he_fire");
+                assert!(
+                    copy.starting_ancillaries
+                        .get("armour")
+                        .is_some_and(|key| key == EMPRESS_ARMOUR)
+                        || omitted.contains(&equipment[EMPRESS_ARMOUR].title)
+                );
+                assert_eq!(builds.source(key, mode), Some("Historical template"));
+            } else {
+                assert_eq!(
+                    copy.starting_ancillaries["weapon"],
+                    "3k_main_ancillary_weapon_trident_halberd"
+                );
+            }
+            copy.surname = "Cao".into();
+            copy.forename = ["Ming", "Lan", "Zhi"][index].into();
+            copy.validate()?;
+            config.officers.push(copy);
+        }
+        let faction = config.key();
+        let pack = game::open_pack(&build(&game, config.clone(), output.path(), |_| {})?)?;
+        let modes = game::rows_at(&pack, &db_path(CLASS_TABLE, &format!("{faction}_officers")))?;
+        let nodes = game::rows_at(&pack, &db_path(skills::NODES, &faction))?;
+        let rules = String::from_utf8(raw(
+            &pack,
+            &format!("script/campaign/mod/{faction}_rules.lua"),
+        )?)?;
+        for (index, officer) in config.officers.iter().enumerate() {
+            let key = Officer::key(&faction, index);
+            assert!(rules.contains(&key));
+            for value in officer.starting_ancillaries.values() {
+                assert!(rules.contains(value));
+            }
+            for mode in Mode::ALL {
+                let tree_key = super::skill_trees::tree_key(&key, mode);
+                let row = modes
+                    .iter()
+                    .find(|row| {
+                        field(row, "character_generation_template") == key
+                            && field(row, "game_mode") == mode.key()
+                    })
+                    .context("Missing copy's mode row")?;
+                assert_eq!(field(row, "skill_set_override"), tree_key);
+                assert_eq!(
+                    row["min_rank"].as_u64(),
+                    officer.starting_rank.map(|rank| u64::from(rank - 1))
+                );
+                let tree = &officer.skill_trees[&mode];
+                let preset = skills.resolve(tree, mode)?;
+                for (node, skill) in preset.starting(mode, tree) {
+                    assert!(
+                        nodes
+                            .iter()
+                            .any(|row| field(row, "character_skill_node_set_key") == tree_key
+                                && field(row, "character_skill_key") == skill
+                                && row["points_on_creation"].as_i64()
+                                    == Some(node.starting_points(Some(tree))))
+                    );
+                }
+            }
+        }
+        for mode in Mode::ALL {
+            let (_, world) = trom::campaign_documents(&raw(
+                &pack,
+                &format!("campaigns/{CAMPAIGN}/startpos_{}.esf", mode.key()),
+            )?)?;
+            assert!(world.record("PERSISTENT_CHARACTER", 10, ZHAO).is_ok());
+        }
+    }
+    Ok(())
+}
+
 fn check_character_catalog(
     game: &Game,
     overlays: &[PathBuf],
@@ -299,6 +446,7 @@ fn export_against_installed_campaigns() -> Result<()> {
                 .into(),
             adult_historical_recruits: true,
             officers: vec![crate::config::Officer {
+                starting_rank: None,
                 surname: "He".into(),
                 forename: "Qing".into(),
                 title: String::new(),
@@ -374,6 +522,7 @@ fn export_against_installed_campaigns() -> Result<()> {
             config.character.skill_trees.insert(
                 mode,
                 SkillTree {
+                    starting_points: BTreeMap::new(),
                     preset: zhao.key().into(),
                     replacements: BTreeMap::from([(starting.key().into(), replacement.into())]),
                 },
@@ -381,6 +530,7 @@ fn export_against_installed_campaigns() -> Result<()> {
             config.officers[0].skill_trees.insert(
                 mode,
                 SkillTree {
+                    starting_points: BTreeMap::new(),
                     preset: "3k_main_skillset_historical_liu_bei".into(),
                     replacements: BTreeMap::new(),
                 },

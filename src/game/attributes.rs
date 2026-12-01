@@ -48,11 +48,11 @@ fn add(to: &mut Points, values: &Points) {
 }
 
 #[derive(Default, Clone)]
-struct StartingCeos {
-    career: Option<String>,
-    traits: Vec<String>,
-    gear: BTreeMap<String, String>,
-    other: Vec<String>,
+pub(super) struct StartingCeos {
+    pub(super) career: Option<String>,
+    pub(super) traits: Vec<String>,
+    pub(super) gear: BTreeMap<String, String>,
+    pub(super) other: Vec<String>,
     rolled_traits: bool,
 }
 
@@ -270,7 +270,11 @@ fn skill_modifiers(
     Ok(skill_effects)
 }
 
-fn starting_ceos(doc: &Document, data: &[Node], definitions: &Definitions) -> Result<StartingCeos> {
+pub(super) fn starting_ceos(
+    doc: &Document,
+    data: &[Node],
+    definitions: &Definitions,
+) -> Result<StartingCeos> {
     let mut defaults = StartingCeos::default();
     for stage in data
         .iter()
@@ -401,6 +405,21 @@ impl CampaignCeos<'_> {
 }
 
 impl AttributeCatalog {
+    #[cfg(any(feature = "desktop", test))]
+    pub(super) fn template_values(&self, set: &str, mode: Mode) -> BTreeMap<Attribute, u16> {
+        use crate::config::{MAX_ATTRIBUTE, MIN_ATTRIBUTE};
+        Attribute::ALL
+            .into_iter()
+            .filter_map(|attribute| {
+                let base = self
+                    .campaign
+                    .get(&(set.into(), attribute.db_key(mode.key()).into()))?;
+                let value = base.value.clamp(MIN_ATTRIBUTE.into(), MAX_ATTRIBUTE.into());
+                Some((attribute, value as u16))
+            })
+            .collect()
+    }
+
     fn template(
         &self,
         element: &str,
@@ -500,7 +519,10 @@ impl AttributeCatalog {
             let preset = catalog.resolve(tree, mode)?;
             let mut points = Points::default();
             for (node, skill) in preset.starting(mode, tree) {
-                if let Some(bonus) = self.skill_effects.get(&(skill.into(), node.points())) {
+                if let Some(bonus) = self
+                    .skill_effects
+                    .get(&(skill.into(), node.starting_points(Some(tree))))
+                {
                     add(&mut points, &bonus[mode.index()]);
                 }
             }

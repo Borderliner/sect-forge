@@ -157,18 +157,31 @@ struct CharacterCatalog {
     traits: Result<Vec<Trait>, String>,
     equipment: Result<EquipmentCatalog, String>,
     skills: Result<game::skills::SkillCatalog, String>,
+    historical: Result<game::historical_builds::HistoricalBuilds, String>,
 }
 
 impl CharacterCatalog {
     fn read(game: &Game, packs: Option<[&Pack; 2]>) -> Result<Self> {
         let data = game.campaign_ceos(packs)?;
+        let equipment = data.equipment().map_err(|e| format!("{e:#}"));
+        let skills = game
+            .skill_trees(packs.as_slice().as_flattened())
+            .map_err(|e| format!("{e:#}"));
+        let historical = equipment
+            .as_ref()
+            .and_then(|equipment| {
+                skills
+                    .as_ref()
+                    .map(|skills| data.historical_builds(equipment, skills))
+            })
+            .map_err(Clone::clone)
+            .and_then(|result| result.map_err(|e| format!("{e:#}")));
         Ok(Self {
             attributes: data.attributes().map_err(|e| format!("{e:#}")),
             traits: data.traits().map_err(|e| format!("{e:#}")),
-            equipment: data.equipment().map_err(|e| format!("{e:#}")),
-            skills: game
-                .skill_trees(packs.as_slice().as_flattened())
-                .map_err(|e| format!("{e:#}")),
+            equipment,
+            skills,
+            historical,
         })
     }
 }
@@ -837,16 +850,19 @@ impl Editor {
         self.set_results_page(0);
         self.inspecting = None;
         self.workspace_scroll.set_offset(point(px(0.), px(0.)));
-        let placeholder =
-            if self.in_character_editor() && self.character_tab() == CharacterTab::Career {
-                "Search a name, stat or bonus, e.g. reduced faction-wide army upkeep"
-            } else if self.page == Page::Officers && self.court_view == CourtView::Historical {
-                "Search historical officers by name, faction or class"
-            } else if self.page == Page::Officers && self.court_view == CourtView::Library {
-                "Search saved officers by name, class or title"
-            } else {
-                "Search by name"
-            };
+        let placeholder = if self.in_character_editor()
+            && self.character_tab() == CharacterTab::Career
+        {
+            "Search a name, stat or bonus, e.g. reduced faction-wide army upkeep"
+        } else if self.page == Page::Officers && self.court_view == CourtView::HistoricalTemplate {
+            "Search historical officers by name or class"
+        } else if self.page == Page::Officers && self.court_view == CourtView::Historical {
+            "Search historical officers by name, faction or class"
+        } else if self.page == Page::Officers && self.court_view == CourtView::Library {
+            "Search saved officers by name, class or title"
+        } else {
+            "Search by name"
+        };
         self.search.update(cx, |input, cx| {
             input.set_placeholder(placeholder, window, cx);
             input.set_value("", window, cx);
