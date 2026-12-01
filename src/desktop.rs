@@ -209,6 +209,7 @@ enum Popup {
 
 #[derive(Clone, Copy, PartialEq, Eq)]
 enum CharacterTab {
+    /// No tab open below the character sheet. Personal details are edited in a popup.
     Identity,
     Loadout,
 }
@@ -2036,7 +2037,6 @@ impl Editor {
 
     fn character_editor(&self, window: &mut Window, cx: &mut Context<Self>) -> AnyElement {
         let tabs = [
-            (CharacterTab::Identity, "Personal details"),
             (CharacterTab::Loadout, "Equipment"),
         ];
         let officer = self.officer_editor.as_ref();
@@ -2075,10 +2075,13 @@ impl Editor {
                     control(title, selected_tab == tab)
                         .child(title)
                         .on_click(cx.listener(move |this, _, window, cx| {
-                            match this.officer_editor.as_mut() {
-                                Some(editor) => editor.tab = tab,
-                                None => this.founder_tab = tab,
-                            }
+                            // Clicking the open tab again hides it.
+                            let next = if this.character_tab() == tab {
+                                CharacterTab::Identity
+                            } else {
+                                tab
+                            };
+                            this.set_character_tab(next);
                             this.clear_search(window, cx);
                             this.motion += 1;
                             cx.notify();
@@ -2089,11 +2092,8 @@ impl Editor {
         // the same inputs and lists never appear twice.
         .child(match (selected_tab, self.popup.is_some()) {
             (_, true) => div().into_any_element(),
-            (CharacterTab::Identity, false) => match officer {
-                Some(e) => self.officer_details(e, cx),
-                None => self.founder_identity(cx),
-            }
-            .into_any_element(),
+            // Personal details open in a popup from beside the name; nothing shows below.
+            (CharacterTab::Identity, false) => div().into_any_element(),
             (CharacterTab::Loadout, false) => self.equipment(window, cx),
         })
         .into_any_element()
