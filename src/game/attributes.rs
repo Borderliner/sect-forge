@@ -85,8 +85,7 @@ impl StartingCeos {
 struct Template {
     attribute_set: String,
     defaults: StartingCeos,
-    founder_skills: Points,
-    officer_skills: Points,
+    skills: Points,
 }
 
 #[derive(Clone, Copy, Default)]
@@ -336,12 +335,11 @@ impl CampaignCeos<'_> {
         let initial = sections(doc, "INITAL_CEO_TABLE_POPULATE")?;
         let mode_table = "character_generation_template_game_mode_details";
         let donors = rows(retail, mode_table)?;
-        let retail_skills = rows(retail, "character_skill_nodes")?;
         let campaign_skills = source.effective("character_skill_nodes", &["key"])?;
         let skill_effects = skill_modifiers(&source, &mappings)?;
-        let starting_skills = |skill_set: &str, mode: Mode, nodes: &[Row]| {
+        let starting_skills = |skill_set: &str, mode: Mode| {
             let mut points = Points::default();
-            for r in nodes.iter().filter(|r| {
+            for r in campaign_skills.iter().filter(|r| {
                 field(r, "character_skill_node_set_key") == skill_set
                     && (field(r, "game_mode").is_empty() || field(r, "game_mode") == mode.key())
             }) {
@@ -379,8 +377,9 @@ impl CampaignCeos<'_> {
                         Template {
                             attribute_set: field(r, "attribute_set").into(),
                             defaults,
-                            founder_skills: starting_skills(skill_set, mode, &retail_skills),
-                            officer_skills: starting_skills(skill_set, mode, &campaign_skills),
+                            // The game evaluates the campaign's opening skill nodes even for
+                            // the founder copied from the retail startpos.
+                            skills: starting_skills(skill_set, mode),
                         },
                     );
                 }
@@ -495,14 +494,13 @@ impl AttributeCatalog {
             self.starting_bases(element, officer_gender, legendary, overrides, mode)?;
         let mut preview = StartingAttributes {
             base: bases.map(|base| base.value as f64),
+            skills: template.skills,
             ..Default::default()
         };
         let founder;
         let defaults = if officer_gender.is_some() {
-            preview.skills = template.officer_skills;
             &template.defaults
         } else {
-            preview.skills = template.founder_skills;
             founder = StartingCeos::founder(element)?;
             &founder
         };

@@ -90,6 +90,13 @@ fn check_character_catalog(
                 let legendary = stats.preview(&build, gender, true, &base, mode, &items)?;
                 assert_eq!(legendary_reference.map(|v| v as f64), legendary.base);
                 assert!(initial.total.iter().all(|v| v.is_finite() && *v >= 5.));
+                if trom && class == "3k_general_wood" && gender.is_none() {
+                    let expected = match mode {
+                        Mode::Romance => [52., 37., 83., 52., 50.],
+                        Mode::Historical => [52., 33., 83., 52., 58.],
+                    };
+                    assert_eq!(initial.total, expected, "TROM {mode:?} founder");
+                }
                 if !trom && !expanded && class == "3k_general_wood" {
                     assert_eq!(initial.rolled_traits, gender.is_some());
                     assert_eq!(reference, [40, 30, 50, 45, 35]);
@@ -438,6 +445,53 @@ fn export_against_installed_campaigns() -> Result<()> {
             )?;
             let (_, world) = trom::campaign_documents(&bytes)?;
             let owned = world.one(&world.root, "ALL_OWNED_CEOS")?;
+            let founder = world.record("PERSISTENT_CHARACTER", 10, &format!("{key}_leader"))?;
+            let founder_id = world.id(&founder.fields()[0])?;
+            let manager = &world
+                .one(&world.root, "CHARACTERS_CONNECTED_CEO_MANAGEMENT")?
+                .groups
+                .iter()
+                .find(|r| world.number(&r[0]) == Some(founder_id))
+                .context("Founder equipment manager")?[1];
+            let manager_id =
+                world.id(&world.one(manager, "CONNECTED_CEO_MANAGEMENT")?.fields()[0])?;
+            let slots = world
+                .find(manager, "CEO_EQUIPMENT_SLOT")
+                .into_iter()
+                .map(|slot| world.id(&slot.fields()[0]))
+                .collect::<Result<std::collections::BTreeSet<_>>>()?;
+            let mut equipped = std::collections::BTreeSet::new();
+            let mut equipped_keys = std::collections::BTreeSet::new();
+            for item in owned
+                .groups
+                .iter()
+                .filter(|item| world.number(&item[1].fields()[1]) == Some(manager_id))
+            {
+                let fields = item[1].fields();
+                let slot = world.id(&fields[5])?;
+                if slot != 0 {
+                    let name = world.text(&item[0]).context("Founder CEO key")?;
+                    assert!(
+                        slots.contains(&slot),
+                        "{name} uses a slot outside the founder's manager"
+                    );
+                    assert!(
+                        equipped.insert(slot),
+                        "Founder slot {slot} has two equipped CEOs"
+                    );
+                    equipped_keys.insert(name);
+                }
+            }
+            for item in [
+                "3k_main_ancillary_mount_brown_horse",
+                "3k_main_ancillary_weapon_two_handed_spear_common",
+                "3k_main_ancillary_armour_medium_armour_wood_and_fire_common",
+            ] {
+                assert!(
+                    equipped_keys.contains(item),
+                    "{item} is missing from the founder's starting kit"
+                );
+            }
             let faction = world.record("FACTION", 1, &key)?;
             let faction_id = world.id(&faction.fields()[0])?;
             let managers = world.one(&world.root, "FACTIONS_CONNECTED_CEO_MANAGEMENT")?;
