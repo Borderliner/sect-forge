@@ -153,7 +153,9 @@ impl Editor {
                                     .text_color(rgb(PAPER)),
                             )
                             .child(self.legendary_radio(legendary, cx))
-                            .child(self.class_picker(cx)),
+                            .child(self.class_picker(cx))
+                            // Breathing room between the class buttons and the name.
+                            .pb_3(),
                     )
                     .child(
                         row_ui()
