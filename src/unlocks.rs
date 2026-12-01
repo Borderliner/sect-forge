@@ -19,7 +19,12 @@ impl<'a> Sources<'a> {
     pub fn new(game: &'a Pack, overlays: impl IntoIterator<Item = &'a Pack>) -> Self {
         Self {
             game,
-            overlays: overlays.into_iter().collect(),
+            // Enabled mods are already merged into the game's data by the game's own rules;
+            // applying one again on top would override mods that should win.
+            overlays: overlays
+                .into_iter()
+                .filter(|overlay| !crate::game::mods::already_merged(game, overlay))
+                .collect(),
         }
     }
 

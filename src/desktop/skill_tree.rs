@@ -387,7 +387,7 @@ fn ability_card(editor: &Editor, ability: &crate::game::skills::Ability) -> Div 
         timing.push((format!("{duration}s"), "Duration".to_owned()));
     }
     if let Some(cooldown) = ability.cooldown {
-        timing.push((format!("{cooldown}s"), "Base cooldown".to_owned()));
+        timing.push((format!("{cooldown}s"), "Cooldown".to_owned()));
     }
     if let Some(uses) = ability.uses {
         timing.push((uses.to_string(), "Uses per battle".to_owned()));

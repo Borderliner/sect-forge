@@ -47,7 +47,7 @@ pub(crate) struct Ability {
     /// Stat changes while active: the value as shown, and the stat's name.
     pub stats: Vec<(String, String)>,
     pub duration: Option<f64>,
-    /// The base cooldown, before the character's own bonuses.
+    /// The cooldown, after the enabled mods but before the character's own bonuses.
     pub cooldown: Option<f64>,
     /// Uses per battle, when limited.
     pub uses: Option<i64>,

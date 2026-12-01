@@ -27,6 +27,7 @@ pub(crate) mod attributes;
 pub(crate) mod career_search;
 mod careers;
 mod ceo;
+pub mod mods;
 pub(crate) mod historical_officers;
 pub(crate) mod skills;
 pub use careers::Career;
@@ -220,10 +221,16 @@ impl Game {
         }
         Ok(loc)
     }
+    /// Opens the game with the mods enabled in its launcher applied, as the game does.
     pub fn open(path: &Path) -> Result<Self> {
-        let pack = Pack::read_and_merge_ca_packs(info(), path)
+        let mut pack = Pack::read_and_merge_ca_packs(info(), path)
             .with_context(|| format!("Read the Three Kingdoms game files in {}", path.display()))?;
         let local_en = path.join("data/local_en.pack");
+        let enabled = mods::enabled_mods(path);
+        if !enabled.is_empty() {
+            mods::apply(&mut pack, &local_en, &enabled)
+                .context("Apply the mods enabled in the game launcher")?;
+        }
         let loc = match localization(&pack, CEO_LOC) {
             Ok(loc) => loc,
             Err(_) => localization(&open_pack(&local_en)?, CEO_LOC)
