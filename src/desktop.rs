@@ -2096,9 +2096,12 @@ impl Editor {
             .and_then(|(portrait, gallery)| gallery.image(portrait, armour));
         let has_art = art.is_some();
         let factor = self.text_size.factor();
+        // Stretches to the full height of the character sheet beside it.
         control("character-portrait", self.character_tab() == CharacterTab::Portrait)
-            .w(px(84. * factor))
-            .h(px(104. * factor))
+            .w(px(150. * factor))
+            .h_auto()
+            .min_h(px(150. * factor))
+            .flex_shrink_0()
             .p_0()
             .flex_col()
             .overflow_hidden()

@@ -96,35 +96,45 @@ impl Editor {
                 .and_then(|careers| careers.iter().find(|career| &career.key == key))
                 .map_or_else(|| "Unavailable career".to_owned(), |career| career.title.clone())
         });
+        // The portrait stretches to the sheet's height; traits sit beside the stats.
         row_ui()
             .flex_shrink_0()
-            .gap_5()
-            .items_start()
-            .flex_wrap()
+            .gap_4()
             .child(self.character_portrait_button(cx))
             .child(
                 col()
                     .flex_1()
-                    .min_w(ui_length(280.))
-                    .max_w(ui_length(520.))
+                    .min_w_0()
                     .gap_1()
                     .child(
                         caption(role.to_uppercase())
-                            .text_size(ui_length(13.))
+                            .text_size(ui_length(12.))
                             .text_color(rgb(PAPER)),
                     )
-                    .child(self.heading(name.to_uppercase(), 34.))
+                    .child(self.heading(name.to_uppercase(), 28.))
                     .child(
                         body(career.map_or_else(
                             || "CLASS DEFAULT BACKGROUND".to_owned(),
                             |title| title.to_uppercase(),
                         ))
+                        .text_size(ui_length(12.))
                         .font_weight(FontWeight::SEMIBOLD)
                         .text_color(rgb(PAPER)),
                     )
-                    .child(self.attribute_bars(cx)),
+                    .child(
+                        row_ui()
+                            .gap_5()
+                            .items_start()
+                            .child(
+                                div()
+                                    .flex_1()
+                                    .min_w(ui_length(240.))
+                                    .max_w(ui_length(440.))
+                                    .child(self.attribute_bars(cx)),
+                            )
+                            .child(self.trait_column(cx)),
+                    ),
             )
-            .child(self.trait_column(cx))
     }
 
     /// Attribute rows in the game's order, each with its element badge, bar and value.
@@ -133,7 +143,6 @@ impl Editor {
         // The game lists Expertise, Resolve, Cunning, Instinct, then Authority.
         const ORDER: [usize; 5] = [1, 2, 4, 3, 0];
         const GLYPHS: [&str; 5] = ["土", "金", "木", "火", "水"];
-        const SCALE: f64 = 150.;
         let modes = row_ui().gap_1().children(
             [(Mode::Romance, "Romance"), (Mode::Historical, "Records")].map(|(mode, label)| {
                 control(format!("attributes-{label}"), self.attribute_mode == mode)
@@ -147,7 +156,7 @@ impl Editor {
                     }))
             }),
         );
-        let block = col().pt_2().gap_1();
+        let block = col().pt_1().gap_0();
         let preview = match self.current_attributes() {
             Ok(preview) => preview,
             Err(why) => {
@@ -181,13 +190,18 @@ impl Editor {
                 lines,
                 format!("{value}"),
             );
+            // A thin bar shows up to 100. Points above 100 draw as a thicker bar on top,
+            // from the left, as the game does.
+            let base = (value.min(100.) / 100.).clamp(0., 1.) as f32;
+            let extra = ((value - 100.) / 100.).clamp(0., 1.) as f32;
             row_ui()
                 .id(SharedString::from(format!("attribute-bar-{i}")))
+                .h(ui_length(20.))
                 .gap_2()
                 .items_center()
                 .child(
                     div()
-                        .size(ui_length(26.))
+                        .size(ui_length(18.))
                         .flex_shrink_0()
                         .rounded_full()
                         .border_1()
@@ -196,45 +210,54 @@ impl Editor {
                         .flex()
                         .items_center()
                         .justify_center()
-                        .text_size(ui_length(13.))
+                        .text_size(ui_length(10.))
                         .text_color(rgb(0xffffff))
                         .child(GLYPHS[i]),
                 )
                 .child(
-                    col()
+                    caption(label)
+                        .w(ui_length(74.))
+                        .flex_shrink_0()
+                        .text_size(ui_length(10.))
+                        .text_color(rgb(PAPER)),
+                )
+                .child(
+                    div()
+                        .relative()
                         .flex_1()
-                        .min_w_0()
+                        .h(px(8.))
                         .child(
-                            caption(label)
-                                .text_size(ui_length(11.))
-                                .text_color(rgb(PAPER)),
+                            div()
+                                .absolute()
+                                .left_0()
+                                .right_0()
+                                .top(px(2.5))
+                                .h(px(3.))
+                                .bg(rgb(0x4a4d47))
+                                .child(div().h_full().w(relative(base)).bg(rgb(colour))),
                         )
-                        .child(
-                            row_ui()
-                                .items_center()
-                                .gap_2()
-                                .child(
-                                    div()
-                                        .flex_1()
-                                        .h(px(5.))
-                                        .rounded(px(2.))
-                                        .bg(rgb(0x4a4d47))
-                                        .child(
-                                            div()
-                                                .h_full()
-                                                .rounded(px(2.))
-                                                .w(relative((value / SCALE).clamp(0., 1.) as f32))
-                                                .bg(rgb(colour)),
-                                        ),
-                                )
-                                .child(
-                                    body(format!("{value}"))
-                                        .w(ui_length(34.))
-                                        .flex_shrink_0()
-                                        .text_color(rgb(PAPER))
-                                        .font_weight(FontWeight::BOLD),
-                                ),
-                        ),
+                        .when(extra > 0., |bar| {
+                            bar.child(
+                                div()
+                                    .absolute()
+                                    .left_0()
+                                    .top_0()
+                                    .h_full()
+                                    .w(relative(extra))
+                                    .rounded(px(1.))
+                                    .border_1()
+                                    .border_color(rgb(PAPER))
+                                    .bg(rgb(colour)),
+                            )
+                        }),
+                )
+                .child(
+                    body(format!("{value}"))
+                        .w(ui_length(30.))
+                        .flex_shrink_0()
+                        .text_size(ui_length(12.))
+                        .text_color(rgb(if value > 100. { GOLD } else { PAPER }))
+                        .font_weight(FontWeight::BOLD),
                 )
                 .tooltip(card.builder())
         });
@@ -271,9 +294,10 @@ impl Editor {
             .and_then(|catalog| catalog.traits.as_ref().ok());
         let editor = cx.weak_entity();
         col()
-            .w(ui_length(240.))
-            .gap_2()
-            .child(caption("TRAITS:").text_size(ui_length(13.)).text_color(rgb(PAPER)))
+            .w(ui_length(210.))
+            .flex_shrink_0()
+            .gap_1()
+            .child(caption("TRAITS:").text_size(ui_length(12.)).text_color(rgb(PAPER)))
             .when(picks.is_empty(), |column| {
                 column.child(caption("Campaign defaults"))
             })
@@ -287,13 +311,14 @@ impl Editor {
                     .id(SharedString::from(format!("sheet-trait-{key}")))
                     .gap_3()
                     .items_center()
-                    .child(div().size(ui_length(38.)).flex_shrink_0().child(picture(
+                    .child(div().size(ui_length(30.)).flex_shrink_0().child(picture(
                         icon,
                         "◇",
                         ObjectFit::Contain,
                     )))
                     .child(
                         body(title.to_uppercase())
+                            .text_size(ui_length(12.))
                             .font_weight(FontWeight::SEMIBOLD)
                             .text_color(rgb(PAPER)),
                     )
