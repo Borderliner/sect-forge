@@ -2718,6 +2718,7 @@ fn handle_tooltip_mouse_move(
         None,
         CancelShow,
         ScheduleShow,
+        Hide,
     }
 
     let action = match active_tooltip.borrow().as_ref() {
@@ -2737,6 +2738,18 @@ fn handle_tooltip_mouse_move(
                 Action::CancelShow
             }
         }
+        // Sect Forge: hide a plain tooltip as soon as the pointer leaves its element,
+        // rather than waiting for the next redraw.
+        Some(ActiveTooltip::Visible {
+            is_hoverable: false,
+            ..
+        }) => {
+            if check_is_hovered(window) {
+                Action::None
+            } else {
+                Action::Hide
+            }
+        }
         // These are handled in check_visible_and_update.
         Some(ActiveTooltip::Visible { .. }) | Some(ActiveTooltip::WaitingForHide { .. }) => {
             Action::None
@@ -2745,6 +2758,7 @@ fn handle_tooltip_mouse_move(
 
     match action {
         Action::None => {}
+        Action::Hide => clear_active_tooltip(active_tooltip, window),
         Action::CancelShow => {
             // Cancel waiting to show tooltip when it is no longer hovered.
             active_tooltip.borrow_mut().take();

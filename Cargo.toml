@@ -63,7 +63,7 @@ opt-level = 0
 [profile.dev.package.liblzma-sys]
 opt-level = 3
 
-# A copy of gpui 0.2.2 whose only change is showing tooltips without a delay
-# (vendor/gpui/src/elements/div.rs, TOOLTIP_SHOW_DELAY).
+# A copy of gpui 0.2.2 that shows tooltips without a delay and hides them as soon as
+# the pointer leaves (vendor/gpui/src/elements/div.rs, marked "Sect Forge").
 [patch.crates-io]
 gpui = { path = "vendor/gpui" }
