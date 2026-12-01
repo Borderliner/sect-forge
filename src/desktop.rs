@@ -195,10 +195,16 @@ impl Page {
     ];
 }
 
+/// Catalogs that open in a popup over the character editor.
+#[derive(Clone, Copy, PartialEq, Eq)]
+enum Popup {
+    Career,
+    Portrait,
+}
+
 #[derive(Clone, Copy, PartialEq, Eq)]
 enum CharacterTab {
     Identity,
-    Portrait,
     Traits,
     Loadout,
 }
@@ -263,12 +269,12 @@ struct Editor {
     workspace_scroll: ScrollHandle,
     results_scroll: ScrollHandle,
     career_scroll: ScrollHandle,
-    /// Open while choosing a career; holds the tab to return to afterwards.
-    career_popup: Option<CharacterTab>,
-    /// The career popup's size once the user has resized it, and the drag in progress
+    /// The open catalog popup, with the tab to return to afterwards.
+    popup: Option<(Popup, CharacterTab)>,
+    /// The popup's size once the user has resized it, and the drag in progress
     /// (pointer and size when it started).
-    career_popup_size: Option<gpui::Size<Pixels>>,
-    career_popup_drag: Option<(Point<Pixels>, gpui::Size<Pixels>)>,
+    popup_size: Option<gpui::Size<Pixels>>,
+    popup_drag: Option<(Point<Pixels>, gpui::Size<Pixels>)>,
     workshop_scroll: ScrollHandle,
     scale_factor: f32,
     app_icon: Option<Arc<RenderImage>>,
@@ -535,9 +541,9 @@ impl Editor {
             workspace_scroll: ScrollHandle::new(),
             results_scroll: ScrollHandle::new(),
             career_scroll: ScrollHandle::new(),
-            career_popup: None,
-            career_popup_size: None,
-            career_popup_drag: None,
+            popup: None,
+            popup_size: None,
+            popup_drag: None,
             workshop_scroll: ScrollHandle::new(),
             scale_factor: window.scale_factor(),
             app_icon: None,
@@ -870,7 +876,7 @@ impl Editor {
         self.inspecting = None;
         self.workspace_scroll.set_offset(point(px(0.), px(0.)));
         let placeholder =
-            if self.in_character_editor() && self.career_popup.is_some() {
+            if self.in_character_editor() && matches!(self.popup, Some((Popup::Career, _))) {
                 "Search a name, stat or bonus, e.g. reduced faction-wide army upkeep"
             } else if self.page == Page::Officers && self.court_view == CourtView::Historical {
                 "Search historical officers by name, faction or class"
@@ -2027,7 +2033,6 @@ impl Editor {
     fn character_editor(&self, window: &mut Window, cx: &mut Context<Self>) -> AnyElement {
         let tabs = [
             (CharacterTab::Identity, "Personal details"),
-            (CharacterTab::Portrait, "Portrait"),
             (CharacterTab::Traits, "Traits"),
             (CharacterTab::Loadout, "Equipment"),
         ];
@@ -2088,7 +2093,6 @@ impl Editor {
                 None => self.founder_identity(cx),
             }
             .into_any_element(),
-            CharacterTab::Portrait => self.portraits(cx),
             CharacterTab::Traits => self.traits(window, cx),
             CharacterTab::Loadout => self.equipment(window, cx),
         })
@@ -2109,7 +2113,10 @@ impl Editor {
         let factor = self.text_size.factor();
         // Stretches to the height of the character sheet beside it. The artwork is
         // positioned absolutely so its natural size never makes the header taller.
-        control("character-portrait", self.character_tab() == CharacterTab::Portrait)
+        control(
+            "character-portrait",
+            matches!(self.popup, Some((Popup::Portrait, _))),
+        )
             .relative()
             .w(px(130. * factor))
             .h_auto()
@@ -2140,10 +2147,7 @@ impl Editor {
                 gpui_component::tooltip::Tooltip::new("Change portrait").build(window, cx)
             })
             .on_click(cx.listener(|this, _, window, cx| {
-                match this.officer_editor.as_mut() {
-                    Some(editor) => editor.tab = CharacterTab::Portrait,
-                    None => this.founder_tab = CharacterTab::Portrait,
-                }
+                this.open_popup(Popup::Portrait, window, cx);
                 this.clear_search(window, cx);
                 this.motion += 1;
                 cx.notify();
@@ -3282,27 +3286,31 @@ impl Editor {
         }
     }
 
-    /// Opens the career browser in a popup. The page behind shows Personal details, so
-    /// the popup's search box and list have no twin on the page.
-    fn open_career_popup(&mut self, window: &mut Window, cx: &mut Context<Self>) {
-        if self.career_popup.is_none() {
-            self.career_popup = Some(self.character_tab());
-            self.set_character_tab(CharacterTab::Identity);
-        }
+    /// Opens a catalog (careers or portraits) in a popup. The page behind shows Personal
+    /// details, so the popup's search box and list have no twin on the page.
+    fn open_popup(&mut self, kind: Popup, window: &mut Window, cx: &mut Context<Self>) {
+        let back = match self.popup {
+            Some((_, tab)) => tab,
+            None => self.character_tab(),
+        };
+        self.popup = Some((kind, back));
+        self.set_character_tab(CharacterTab::Identity);
+        self.set_results_page(0);
         self.clear_search(window, cx);
         cx.notify();
     }
 
-    fn close_career_popup(&mut self, window: &mut Window, cx: &mut Context<Self>) {
-        if let Some(tab) = self.career_popup.take() {
+    fn close_popup(&mut self, window: &mut Window, cx: &mut Context<Self>) {
+        if let Some((_, tab)) = self.popup.take() {
             self.set_character_tab(tab);
         }
+        self.popup_drag = None;
         self.clear_search(window, cx);
         cx.notify();
     }
 
-    /// The career popup's size: what the user dragged it to, or 90% × 88% of the window.
-    fn career_popup_size(&self, window: &Window) -> gpui::Size<Pixels> {
+    /// The popup's size: what the user dragged it to, or 90% × 88% of the window.
+    fn popup_size(&self, window: &Window) -> gpui::Size<Pixels> {
         let viewport = window.viewport_size();
         let limit = |wanted: gpui::Size<Pixels>| {
             size(
@@ -3310,7 +3318,7 @@ impl Editor {
                 wanted.height.clamp(px(360.), (viewport.height - px(24.)).max(px(360.))),
             )
         };
-        limit(self.career_popup_size.unwrap_or_else(|| {
+        limit(self.popup_size.unwrap_or_else(|| {
             size(
                 (viewport.width * 0.9).min(px(1500.)),
                 viewport.height * 0.88,
@@ -3318,9 +3326,18 @@ impl Editor {
         }))
     }
 
-    fn career_popup_view(&self, window: &mut Window, cx: &mut Context<Self>) -> Stateful<Div> {
-        let popup = self.career_popup_size(window);
-        let dragging = self.career_popup_drag.is_some();
+    fn popup_view(
+        &self,
+        kind: Popup,
+        window: &mut Window,
+        cx: &mut Context<Self>,
+    ) -> Stateful<Div> {
+        let popup = self.popup_size(window);
+        let dragging = self.popup_drag.is_some();
+        let (title, content) = match kind {
+            Popup::Career => ("Career", self.career_picker(window, cx)),
+            Popup::Portrait => ("Portrait", self.portraits(cx)),
+        };
         div()
             .id("career-popup")
             .absolute()
@@ -3333,9 +3350,9 @@ impl Editor {
             .when(dragging, |backdrop| backdrop.cursor_nwse_resize())
             // The panel stays centred, so it grows on both sides: twice the pointer's travel.
             .on_mouse_move(cx.listener(|this, event: &gpui::MouseMoveEvent, _, cx| {
-                if let Some((start, from)) = this.career_popup_drag {
+                if let Some((start, from)) = this.popup_drag {
                     let delta = event.position - start;
-                    this.career_popup_size =
+                    this.popup_size =
                         Some(size(from.width + delta.x * 2., from.height + delta.y * 2.));
                     cx.notify();
                 }
@@ -3343,7 +3360,7 @@ impl Editor {
             .on_mouse_up(
                 gpui::MouseButton::Left,
                 cx.listener(|this, _, _, cx| {
-                    if this.career_popup_drag.take().is_some() {
+                    if this.popup_drag.take().is_some() {
                         cx.stop_propagation();
                         cx.notify();
                     }
@@ -3352,13 +3369,13 @@ impl Editor {
             .on_mouse_up_out(
                 gpui::MouseButton::Left,
                 cx.listener(|this, _, _, cx| {
-                    if this.career_popup_drag.take().is_some() {
+                    if this.popup_drag.take().is_some() {
                         cx.notify();
                     }
                 }),
             )
             // The resize grip stops its mouse-down, so a resize never counts as a click here.
-            .on_click(cx.listener(|this, _, window, cx| this.close_career_popup(window, cx)))
+            .on_click(cx.listener(|this, _, window, cx| this.close_popup(window, cx)))
             .child(
                 col()
                     .id("career-popup-panel")
@@ -3378,17 +3395,17 @@ impl Editor {
                         row_ui()
                             .justify_between()
                             .items_center()
-                            .child(self.heading("Career", 24.))
+                            .child(self.heading(title, 24.))
                             .child(
                                 control("career-popup-done", true)
                                     .child("Done")
                                     .on_click(cx.listener(|this, _, window, cx| {
                                         cx.stop_propagation();
-                                        this.close_career_popup(window, cx);
+                                        this.close_popup(window, cx);
                                     })),
                             ),
                     )
-                    .child(self.career_picker(window, cx))
+                    .child(content)
                     .child(
                         // Drag the bottom-right corner to resize the popup.
                         div()
@@ -3409,7 +3426,7 @@ impl Editor {
                                 gpui::MouseButton::Left,
                                 cx.listener(move |this, event: &gpui::MouseDownEvent, _, cx| {
                                     cx.stop_propagation();
-                                    this.career_popup_drag = Some((event.position, popup));
+                                    this.popup_drag = Some((event.position, popup));
                                     cx.notify();
                                 }),
                             ),
@@ -4376,8 +4393,10 @@ impl Render for Editor {
             Page::Settlement => self.settlement(window, cx),
             Page::Review => self.review(cx),
         };
-        let career_popup = (self.career_popup.is_some() && self.in_character_editor())
-            .then(|| self.career_popup_view(window, cx));
+        let popup = self
+            .popup
+            .filter(|_| self.in_character_editor())
+            .map(|(kind, _)| self.popup_view(kind, window, cx));
         row_ui()
             .tab_group()
             .relative()
@@ -4456,7 +4475,7 @@ impl Render for Editor {
                     })
                     .child(self.footer(cx)),
             )
-            .children(career_popup)
+            .children(popup)
             // Confirmation dialogs, such as the one shown before changing class.
             .children(Root::render_dialog_layer(window, cx))
     }

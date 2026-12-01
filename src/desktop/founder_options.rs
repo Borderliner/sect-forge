@@ -955,9 +955,7 @@ impl Editor {
             .on_click(cx.listener(move |s, _, window, cx| {
                 cx.stop_propagation();
                 s.edit_officer(index, window, cx);
-                if let Some(editor) = s.officer_editor.as_mut() {
-                    editor.tab = CharacterTab::Portrait;
-                }
+                s.open_popup(super::Popup::Portrait, window, cx);
                 cx.notify();
             }))
     }

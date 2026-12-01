@@ -164,7 +164,7 @@ impl Editor {
                                     .text_size(ui_length(11.))
                                     .child("Edit")
                                     .on_click(cx.listener(|this, _, window, cx| {
-                                        this.open_career_popup(window, cx)
+                                        this.open_popup(super::Popup::Career, window, cx)
                                     })),
                             ),
                     )
