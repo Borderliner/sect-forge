@@ -44,6 +44,7 @@ mod folders;
 mod founder_options;
 mod game_font;
 mod hover_card;
+mod lazy_cards;
 mod map_portraits;
 mod portrait_picker;
 use portrait_picker::{Gallery, PortraitFilters};
@@ -70,8 +71,6 @@ const PORTRAIT_TILE: f32 = 176.;
 const PORTRAIT_IMAGE: f32 = 150.;
 /// Portrait tiles that load artwork before the grid has been laid out.
 const PORTRAIT_WINDOW: usize = 60;
-/// Career cards that render in full before the list has been laid out.
-const CAREER_WINDOW: usize = 30;
 const INK: u32 = 0x101210;
 const RAIL: u32 = 0x151814;
 const CARD: u32 = 0x1b201a;
@@ -283,11 +282,9 @@ struct Editor {
     /// Portrait tiles in or near view. Only these load artwork, so the unpaged grid
     /// doesn't compose every portrait at once.
     portrait_window: std::ops::Range<usize>,
-    /// Career cards in or near view render in full; the rest are sized placeholders.
-    career_window: std::ops::Range<usize>,
-    /// Measured career card heights at `career_card_width`, so placeholders keep their size.
-    career_heights: HashMap<String, f32>,
-    career_card_width: f32,
+    /// Career and equipment cards render in full only near the visible area.
+    career_cards: lazy_cards::LazyCards,
+    equipment_cards: lazy_cards::LazyCards,
     /// Size of the selected portrait panel, so hover cards can match it.
     preview_size: Option<gpui::Size<Pixels>>,
     motion: usize,
@@ -550,9 +547,8 @@ impl Editor {
             hover_geometry: None,
             hovered_tile: None,
             portrait_window: 0..PORTRAIT_WINDOW,
-            career_window: 0..CAREER_WINDOW,
-            career_heights: HashMap::new(),
-            career_card_width: 0.,
+            career_cards: Default::default(),
+            equipment_cards: Default::default(),
             preview_size: None,
             motion: 0,
             fields,
@@ -3050,6 +3046,13 @@ impl Editor {
             .collect::<Vec<_>>();
         entries.sort_by_cached_key(|(_, item)| (!item.fits(element), item.title.to_lowercase()));
         let page = self.catalog_page(Catalog::Equipment, entries.len());
+        let columns = if window.viewport_size().width < px(900. * self.text_size.factor()) {
+            1
+        } else if window.viewport_size().width >= px(1200. * self.text_size.factor()) {
+            3
+        } else {
+            2
+        };
         self.catalog_column()
             .gap_2()
             .child(self.equipped_loadout(
@@ -3073,101 +3076,30 @@ impl Editor {
                     col()
                         .gap_2()
                         .children(self.equipped_set_summaries(catalog, &worn, cx))
-                        .children(entries[page.range()].iter().map(|(key, item)| {
-                            let current = worn.get(slot) == Some(*key);
-                            let key = (*key).clone();
-                            let unavailable = item.unavailable.or_else(|| {
-                                (!item.fits(element))
-                                    .then_some("Requires a different character class")
-                            });
-                            let icon = self.catalog_art(item.icon_source, &item.icon);
-                            let (rarity, tone) = RARITIES
-                                .iter()
-                                .find(|(raw, _, _)| *raw == item.rarity)
-                                .map_or(("Unknown", MUTED), |(_, label, tone)| (*label, *tone));
-                            control(format!("equipment-{key}"), current)
-                                .when(unavailable.is_some(), |row| {
-                                    row.tab_index(-1).cursor_default()
+                        .child(
+                            col()
+                                .gap_2()
+                                .when(columns > 1, |grid| {
+                                    grid.grid().grid_cols(columns).items_start()
                                 })
-                                .w_full()
-                                .h_auto()
-                                .min_h(px(62.))
-                                .py_2()
-                                .items_start()
-                                .justify_start()
-                                .gap_4()
-                                .child(div().size(px(44.)).flex_shrink_0().child(picture(
-                                    icon,
-                                    "◇",
-                                    ObjectFit::Contain,
-                                )))
-                                .child(
-                                    col()
-                                        .flex_1()
-                                        .min_w_0()
-                                        .items_start()
-                                        .gap_1()
-                                        .child(
-                                            row_ui()
-                                                .gap_2()
-                                                .items_center()
-                                                .flex_wrap()
-                                                .child(item.title.clone())
-                                                .child(caption(rarity).text_color(rgb(tone)))
-                                                .when_some(item.weapon_type, |line, kind| {
-                                                    line.child(caption(kind.label()))
-                                                })
-                                                .when_some(
-                                                    item.modes.campaign_restriction(),
-                                                    |line, label| line.child(caption(label)),
-                                                )
-                                                .when(!item.removable, |line| {
-                                                    line.child(
-                                                        caption("Locked when equipped")
-                                                            .text_color(rgb(GOLD)),
-                                                    )
-                                                }),
-                                        )
-                                        .when_some(
-                                            item.armour_model_note(self.equipment_filters.mode),
-                                            |entry, note| {
-                                                entry.child(body(note).text_color(rgb(JADE)))
-                                            },
-                                        )
-                                        .child(equipment_stat_lines(
-                                            item,
-                                            self.equipment_filters.mode,
-                                        ))
-                                        .children(
-                                            item.sets
-                                                .iter()
-                                                .map(|set| equipment_set_lines(set, &worn)),
-                                        )
-                                        .when(!item.description.is_empty(), |element| {
-                                            element.child(body(item.description.clone()).w_full())
-                                        })
-                                        .when_some(unavailable, |element, reason| {
-                                            element.child(caption(reason).text_color(rgb(MUTED)))
-                                        }),
-                                )
-                                .when(unavailable.is_none(), |row| {
-                                    row.child(
-                                        div()
-                                            .flex_shrink_0()
-                                            .text_color(rgb(GOLD))
-                                            .text_size(ui_length(16.))
-                                            .child(if current { "✓" } else { "+" }),
-                                    )
-                                    .on_click(cx.listener(
-                                        move |this, _, _, cx| {
-                                            this.character_mut()
-                                                .starting_ancillaries
-                                                .insert(slot.into(), key.clone());
-                                            this.edited(cx);
-                                        },
-                                    ))
-                                })
-                        }))
+                                .children(entries[page.range()].iter().enumerate().map(
+                                    |(index, (key, item))| {
+                                        if self.equipment_cards.shows(index) {
+                                            self.equipment_card(key, item, &worn, element, cx)
+                                        } else {
+                                            self.equipment_placeholder(key, item)
+                                        }
+                                    },
+                                ))
+                                .on_children_prepainted(self.equipment_cards.track(
+                                    entries[page.range()]
+                                        .iter()
+                                        .map(|(key, _)| (*key).clone())
+                                        .collect(),
+                                    |editor| &mut editor.equipment_cards,
+                                    cx,
+                                )),
+                        )
                         .when(entries.is_empty(), |element| {
                             element
                                 .child(notice("No equipment matches the current filters.", MUTED))
@@ -3177,11 +3109,128 @@ impl Editor {
             .into_any_element()
     }
 
+    /// An equipment card, laid out like the career cards. Only its Select button equips it.
+    fn equipment_card(
+        &self,
+        key: &str,
+        item: &game::Equipment,
+        worn: &std::collections::BTreeMap<String, String>,
+        element: &str,
+        cx: &mut Context<Self>,
+    ) -> Stateful<Div> {
+        let slot = self.slot;
+        let current = worn.get(slot).map(String::as_str) == Some(key);
+        let unavailable = item.unavailable.or_else(|| {
+            (!item.fits(element)).then_some("Requires a different character class")
+        });
+        let icon = self.catalog_art(item.icon_source, &item.icon);
+        let (rarity, tone) = RARITIES
+            .iter()
+            .find(|(raw, _, _)| *raw == item.rarity)
+            .map_or(("Unknown", MUTED), |(_, label, tone)| (*label, *tone));
+        let select_key = key.to_owned();
+        panel()
+            .id(SharedString::from(format!("equipment-{key}")))
+            .min_w_0()
+            .px_3()
+            .py_2()
+            .gap_2()
+            .when(current, |card| card.border_color(rgb(GOLD)))
+            .child(
+                row_ui()
+                    .min_w_0()
+                    .gap_3()
+                    .items_start()
+                    .child(div().size(px(44.)).flex_shrink_0().child(picture(
+                        icon,
+                        "◇",
+                        ObjectFit::Contain,
+                    )))
+                    .child(
+                        col()
+                            .flex_1()
+                            .min_w_0()
+                            .gap_1()
+                            .child(
+                                body(item.title.clone())
+                                    .text_color(rgb(PAPER))
+                                    .font_weight(gpui::FontWeight::SEMIBOLD),
+                            )
+                            .child(
+                                row_ui()
+                                    .gap_2()
+                                    .flex_wrap()
+                                    .child(caption(rarity).text_color(rgb(tone)))
+                                    .when_some(item.weapon_type, |line, kind| {
+                                        line.child(caption(kind.label()))
+                                    })
+                                    .when_some(item.modes.campaign_restriction(), |line, label| {
+                                        line.child(caption(label))
+                                    })
+                                    .when(!item.removable, |line| {
+                                        line.child(
+                                            caption("Locked when equipped").text_color(rgb(GOLD)),
+                                        )
+                                    }),
+                            ),
+                    )
+                    .child(
+                        Button::new("select-equipment")
+                            .outline()
+                            .small()
+                            .compact()
+                            .selected(current)
+                            .disabled(unavailable.is_some())
+                            .label(if current { "Selected" } else { "Select" })
+                            .on_click(cx.listener(move |this, _, _, cx| {
+                                this.character_mut()
+                                    .starting_ancillaries
+                                    .insert(slot.into(), select_key.clone());
+                                this.edited(cx);
+                            })),
+                    ),
+            )
+            .when_some(item.armour_model_note(self.equipment_filters.mode), |card, note| {
+                card.child(body(note).text_color(rgb(JADE)))
+            })
+            .child(equipment_stat_lines(item, self.equipment_filters.mode))
+            .children(item.sets.iter().map(|set| equipment_set_lines(set, worn)))
+            .when(!item.description.is_empty(), |card| {
+                card.child(body(item.description.clone()).w_full())
+            })
+            .when_some(unavailable, |card, reason| {
+                card.child(caption(reason).text_color(rgb(MUTED)))
+            })
+    }
+
+    /// An empty card with the measured (or estimated) height of an equipment card.
+    fn equipment_placeholder(&self, key: &str, item: &game::Equipment) -> Stateful<Div> {
+        let height = self.equipment_cards.height(key).unwrap_or_else(|| {
+            let factor = self.text_size.factor();
+            let width = self.equipment_cards.width().unwrap_or(300. * factor);
+            let lines = |text: &str| lazy_cards::lines(text, width, factor);
+            let stats = item.stats.battle.len() + item.stats.effects.len();
+            let description = if item.description.is_empty() {
+                0.
+            } else {
+                lines(&item.description) * 20.
+            };
+            (64. + (stats as f32 / 3.).ceil() * 24. + item.sets.len() as f32 * 60. + description)
+                * factor
+        });
+        panel()
+            .id(SharedString::from(format!("equipment-{key}")))
+            .min_w_0()
+            .p_0()
+            .h(px(height))
+    }
+
     fn set_results_page(&mut self, index: usize) {
         self.hovered_portrait = None;
         self.hovered_tile = None;
         self.portrait_window = 0..PORTRAIT_WINDOW;
-        self.career_window = 0..CAREER_WINDOW;
+        self.career_cards.reset();
+        self.equipment_cards.reset();
         self.results_page = index;
         self.results_scroll.set_offset(point(px(0.), px(0.)));
     }
