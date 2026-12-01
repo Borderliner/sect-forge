@@ -63,7 +63,8 @@ opt-level = 0
 [profile.dev.package.liblzma-sys]
 opt-level = 3
 
-# A copy of gpui 0.2.2 that shows tooltips without a delay and hides them as soon as
-# the pointer leaves (vendor/gpui/src/elements/div.rs, marked "Sect Forge").
+# A copy of gpui 0.2.2 that shows tooltips without a delay, hides them as soon as
+# the pointer leaves, and receives middle-button drags on macOS (changes marked
+# "Sect Forge" in vendor/gpui).
 [patch.crates-io]
 gpui = { path = "vendor/gpui" }
