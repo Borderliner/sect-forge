@@ -4,6 +4,9 @@ use crate::portraits::words;
 use crate::startpos::Mode;
 use gpui::FontWeight;
 
+/// Height of the "ATTRIBUTES" and "TRAITS:" title rows, so they line up side by side.
+const TITLE_HEIGHT: f32 = 24.;
+
 /// In-game attribute bar and badge colours, in `Attribute::ALL` order
 /// (Authority, Expertise, Resolve, Instinct, Cunning).
 const BAR_COLOURS: [u32; 5] = [0xb8902e, 0x6c6c9c, 0x6b8f3a, 0xa83c2c, 0x2f6ea6];
@@ -183,7 +186,14 @@ impl Editor {
             Ok(preview) => preview,
             Err(why) => {
                 return block
-                    .child(row_ui().justify_between().child(caption("ATTRIBUTES")).child(modes))
+                    .child(
+                        row_ui()
+                            .h(ui_length(TITLE_HEIGHT))
+                            .justify_between()
+                            .items_center()
+                            .child(caption("ATTRIBUTES").text_size(ui_length(12.)).text_color(rgb(PAPER)))
+                            .child(modes),
+                    )
                     .child(caption(why));
             }
         };
@@ -290,6 +300,7 @@ impl Editor {
         block
             .child(
                 row_ui()
+                    .h(ui_length(TITLE_HEIGHT))
                     .justify_between()
                     .items_center()
                     .gap_2()
@@ -297,7 +308,11 @@ impl Editor {
                         row_ui()
                             .gap_2()
                             .items_center()
-                            .child(caption("ATTRIBUTES"))
+                            .child(
+                                caption("ATTRIBUTES")
+                                    .text_size(ui_length(12.))
+                                    .text_color(rgb(PAPER)),
+                            )
                             .child(
                                 caption(format!("Total {total}"))
                                     .text_color(rgb(GOLD)),
@@ -358,11 +373,18 @@ impl Editor {
             .ok()
             .and_then(|catalog| catalog.traits.as_ref().ok());
         let editor = cx.weak_entity();
+        // Same top padding and title height as the attributes block, so the titles line up.
         col()
             .w(ui_length(210.))
             .flex_shrink_0()
+            .pt_1()
             .gap_1()
-            .child(caption("TRAITS:").text_size(ui_length(12.)).text_color(rgb(PAPER)))
+            .child(
+                row_ui()
+                    .h(ui_length(TITLE_HEIGHT))
+                    .items_center()
+                    .child(caption("TRAITS:").text_size(ui_length(12.)).text_color(rgb(PAPER))),
+            )
             .when(picks.is_empty(), |column| {
                 column.child(caption("Campaign defaults"))
             })
