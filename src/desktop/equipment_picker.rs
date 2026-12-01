@@ -1,7 +1,7 @@
 use super::{catalog::filter_menu, ui_length};
 use std::collections::{BTreeMap, BTreeSet};
 
-use gpui::{Context, Div, ObjectFit, div, prelude::*, px, rgb};
+use gpui::{Context, Div, ObjectFit, WeakEntity, Window, div, prelude::*, px, rgb};
 
 use crate::{
     config::{CLASSES, SLOTS},
@@ -9,7 +9,8 @@ use crate::{
 };
 
 use super::{
-    Editor, GOLD, JADE, MUTED, PAPER, RARITIES, body, caption, col, control, panel, picture, row_ui,
+    CARD, Editor, GOLD, JADE, LINE, MUTED, PAPER, RARITIES, body, caption, col, control, panel,
+    picture, row_ui,
 };
 
 #[derive(Clone, Copy, Default, PartialEq, Eq)]
@@ -218,6 +219,14 @@ impl Editor {
                                             })),
                                     ),
                             )
+                            .when_some(selected.filter(|_| item.is_some()), |tile, key| {
+                                let tooltip = EquipmentTooltip {
+                                    editor: cx.entity().downgrade(),
+                                    key: key.clone(),
+                                    worn: worn.clone(),
+                                };
+                                tile.tooltip(move |_, cx| cx.new(|_| tooltip.clone()).into())
+                            })
                             .on_click(cx.listener(move |this, _, window, cx| {
                                 this.slot = slot;
                                 this.clear_search(window, cx);
@@ -411,6 +420,84 @@ impl Editor {
                         })),
                 )
             })
+    }
+}
+
+/// Hover card with an equipped item's stats, set bonuses and description.
+#[derive(Clone)]
+struct EquipmentTooltip {
+    editor: WeakEntity<Editor>,
+    key: String,
+    worn: BTreeMap<String, String>,
+}
+
+impl Render for EquipmentTooltip {
+    fn render(&mut self, _: &mut Window, cx: &mut Context<Self>) -> impl IntoElement {
+        let card = col()
+            .max_w(ui_length(380.))
+            .p_3()
+            .gap_2()
+            .bg(rgb(CARD))
+            .border_1()
+            .border_color(rgb(LINE))
+            .rounded(px(6.))
+            .shadow_lg();
+        let Some(editor) = self.editor.upgrade() else {
+            return card;
+        };
+        let editor = editor.read(cx);
+        let Some(item) = editor
+            .equipment_catalog()
+            .ok()
+            .and_then(|catalog| catalog.get(&self.key))
+        else {
+            return card;
+        };
+        let rarity = RARITIES.iter().find(|(key, ..)| *key == item.rarity);
+        card.child(
+            row_ui()
+                .gap_2()
+                .items_center()
+                .child(div().flex_shrink_0().size(px(40.)).child(picture(
+                    editor.catalog_art(item.icon_source, &item.icon),
+                    "◇",
+                    ObjectFit::Contain,
+                )))
+                .child(
+                    col()
+                        .min_w_0()
+                        .gap_1()
+                        .child(
+                            body(item.title.clone())
+                                .font_weight(gpui::FontWeight::SEMIBOLD)
+                                .text_color(rgb(PAPER)),
+                        )
+                        .child(
+                            row_ui()
+                                .gap_2()
+                                .flex_wrap()
+                                .child(caption(slot_title(item.slot)))
+                                .when_some(item.weapon_type, |line, kind| {
+                                    line.child(caption(kind.label()))
+                                })
+                                .when_some(rarity, |line, (_, rarity, tone)| {
+                                    line.child(caption(*rarity).text_color(rgb(*tone)))
+                                }),
+                        ),
+                ),
+        )
+        .child(super::equipment_stat_lines(item, None))
+        .when_some(item.armour_model_note(None), |card, note| {
+            card.child(body(note).text_color(rgb(JADE)))
+        })
+        .children(
+            item.sets
+                .iter()
+                .map(|set| super::equipment_set_lines(set, &self.worn)),
+        )
+        .when(!item.description.is_empty(), |card| {
+            card.child(body(item.description.clone()))
+        })
     }
 }
 
