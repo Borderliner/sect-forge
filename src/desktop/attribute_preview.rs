@@ -132,18 +132,7 @@ impl Editor {
                     .child(self.sheet_portrait(cx)),
             )
             .child(self.equipment_column(cx))
-            // Bottom right of the sheet: level with the last equipment button (the column's
-            // bottom padding) and the right edge of the details above.
-            .child(
-                div().absolute().right_0().bottom_1().child(
-                    gpui_component::button::Button::new("save-to-library")
-                        .label("Save to officer library")
-                        .on_click(cx.listener(|this, _, _, cx| {
-                            let index = this.officer_editor.as_ref().map(|editor| editor.index);
-                            this.save_to_officer_library(index, cx)
-                        })),
-                ),
-            )
+
             // Room for the rest of the portrait beside the equipment column.
             .child(div().flex_shrink_0().w(px(
                 (PORTRAIT_LEFT + PORTRAIT_WIDTH - SLOT_COLUMN_WIDTH) * factor,

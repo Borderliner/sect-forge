@@ -2053,21 +2053,31 @@ impl Editor {
         } else {
             col().gap_5()
         };
-        if officer.is_some() {
-            view = view
-                .child(
-                    row_ui().child(
-                        control("back-to-officers", false)
-                            .child("← Starting officers")
-                            .on_click(cx.listener(|s, _, window, cx| {
-                                s.return_to_officers(window, cx);
-                            })),
+        // Top left: back to the officer list (for officers) and saving to the library.
+        let index = officer.map(|editor| editor.index);
+        view = view
+            .child(
+                row_ui()
+                    .gap_2()
+                    .items_center()
+                    .when(officer.is_some(), |row| {
+                        row.child(
+                            control("back-to-officers", false)
+                                .child("← Starting officers")
+                                .on_click(cx.listener(|s, _, window, cx| {
+                                    s.return_to_officers(window, cx);
+                                })),
+                        )
+                    })
+                    .child(
+                        Button::new("save-to-library")
+                            .label("Save to officer library")
+                            .on_click(
+                                cx.listener(move |s, _, _, cx| s.save_to_officer_library(index, cx)),
+                            ),
                     ),
-                )
-                .child(self.character_sheet(cx));
-        } else {
-            view = view.child(self.character_sheet(cx));
-        }
+            )
+            .child(self.character_sheet(cx));
         // Personal details, career, portrait, traits and equipment all open in popups from
         // the character sheet, so nothing shows below it.
         view.into_any_element()
