@@ -2115,14 +2115,6 @@ impl Editor {
                     .child(Input::new(&self.founder_title).w_full())
                     .child(body("Shown on campaign selection and loading screens.")),
             )
-            .child(self.toggle(
-                "legendary-founder",
-                "Legendary founder",
-                "Marks the founder as unique and boosts their default primary attribute. The game grants the Legendary badge at a current attribute of 100 or more.",
-                self.config.legendary_founder,
-                |editor, _| editor.config.legendary_founder = !editor.config.legendary_founder,
-                cx,
-            ))
 
             .child(
                 col()

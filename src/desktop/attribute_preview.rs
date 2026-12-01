@@ -150,6 +150,7 @@ impl Editor {
                                     .text_size(ui_length(12.))
                                     .text_color(rgb(PAPER)),
                             )
+                            .child(self.legendary_radio(legendary, cx))
                             .child(self.class_picker(cx)),
                     )
                     .child(
@@ -262,6 +263,38 @@ impl Editor {
             .on_click(cx.listener(|this, _, window, cx| {
                 this.open_popup(super::Popup::Portrait, window, cx);
             }))
+    }
+
+    /// Toggles legendary status. Hovering explains what it does.
+    fn legendary_radio(&self, legendary: bool, cx: &mut Context<Self>) -> Stateful<Div> {
+        let who = if self.officer_editor.is_some() {
+            "this officer"
+        } else {
+            "the founder"
+        };
+        let description = format!(
+            "Marks {who} as unique and boosts their default primary attribute. The game \
+             grants the Legendary badge at a current attribute of 100 or more."
+        );
+        let editor = cx.weak_entity();
+        div()
+            .id("legendary-toggle")
+            .child(
+                gpui_component::radio::Radio::new("legendary-radio")
+                    .label("Legendary")
+                    .checked(legendary)
+                    .on_click(move |checked, _, cx| {
+                        let checked = *checked;
+                        let _ = editor.update(cx, |this, cx| {
+                            match this.officer_editor.as_ref().map(|e| e.index) {
+                                Some(index) => this.config.officers[index].legendary = checked,
+                                None => this.config.legendary_founder = checked,
+                            }
+                            this.edited(cx);
+                        });
+                    }),
+            )
+            .tooltip(super::hover_card::Note::new(description).builder())
     }
 
     /// The character's equipment, one round button per slot in the game's order. Each shows

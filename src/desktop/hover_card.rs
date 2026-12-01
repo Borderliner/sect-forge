@@ -220,3 +220,27 @@ impl Render for Breakdown {
             )
     }
 }
+
+/// A short wrapped explanation, such as what a setting does.
+#[derive(Clone)]
+pub(super) struct Note {
+    text: String,
+}
+
+impl Note {
+    pub(super) fn new(text: String) -> Self {
+        Self { text }
+    }
+
+    pub(super) fn builder(self) -> impl Fn(&mut Window, &mut gpui::App) -> gpui::AnyView {
+        move |_, cx| cx.new(|_| self.clone()).into()
+    }
+}
+
+impl Render for Note {
+    fn render(&mut self, _: &mut Window, _: &mut Context<Self>) -> impl IntoElement {
+        frame()
+            .w(ui_length(280.))
+            .child(description(&self.text).text_color(rgb(PAPER)))
+    }
+}
