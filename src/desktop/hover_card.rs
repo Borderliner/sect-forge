@@ -3,9 +3,63 @@
 use gpui::{Context, Div, ObjectFit, WeakEntity, Window, div, prelude::*, px, rgb};
 
 use super::{
-    CARD, Editor, GOLD, LINE, PAPER, TRAIT_CATEGORIES, body, caption, col, picture, row_ui,
+    CARD, Editor, GOLD, LINE, PAPER, body, caption, col, picture, row_ui,
     ui_length,
 };
+
+/// Flavour text colour, like the game's gold italics.
+pub(super) const FLAVOUR: u32 = 0xc8a85a;
+
+pub(super) fn divider() -> Div {
+    div().h(px(1.)).w_full().bg(rgb(LINE))
+}
+
+/// Effect lines as the game's tooltips draw them: each effect's icon, its text, and the
+/// condition it applies under on a second line.
+pub(super) fn game_effect_lines<'a>(
+    editor: &Editor,
+    lines: impl IntoIterator<Item = &'a crate::game::EffectLine>,
+) -> Div {
+    col().gap_2().children(lines.into_iter().map(|line| {
+        effect_row(
+            editor,
+            line.icon.as_ref(),
+            &line.label,
+            line.scope.as_deref(),
+        )
+    }))
+}
+
+/// One effect: its icon, its text, and its scope underneath.
+pub(super) fn effect_row(
+    editor: &Editor,
+    icon: Option<&(usize, String)>,
+    label: &str,
+    scope: Option<&str>,
+) -> Div {
+    row_ui()
+        .gap_3()
+        .items_center()
+        .child(
+            div()
+                .size(ui_length(30.))
+                .flex_shrink_0()
+                .child(picture(
+                    icon.and_then(|(index, path)| editor.catalog_art(*index, path)),
+                    "•",
+                    ObjectFit::Contain,
+                )),
+        )
+        .child(
+            col()
+                .flex_1()
+                .min_w_0()
+                .child(description(label).text_color(rgb(PAPER)))
+                .when_some(scope, |text, scope| {
+                    text.child(description(scope).text_color(rgb(super::MUTED)))
+                }),
+        )
+}
 
 /// The frame shared by every hover card. Tooltips are laid out at their minimum content
 /// size, so the card needs a definite width for long text to wrap to a consistent height.
@@ -118,50 +172,56 @@ impl Render for HoverCard {
                 else {
                     return card;
                 };
-                let category = TRAIT_CATEGORIES
-                    .iter()
-                    .find(|(category, ..)| Some(*category) == item.category);
                 let icon = item
                     .icon
                     .as_deref()
                     .and_then(|path| editor.catalog_art(item.icon_source, path));
-                card.child(
-                    row_ui()
-                        .gap_2()
-                        .items_center()
-                        .child(div().flex_shrink_0().size(px(40.)).child(picture(
-                            icon,
-                            "◇",
-                            ObjectFit::Contain,
-                        )))
-                        .child(
-                            col()
-                                .min_w_0()
-                                .gap_1()
-                                .child(
-                                    body(item.title.clone())
-                                        .font_weight(gpui::FontWeight::SEMIBOLD)
-                                        .text_color(rgb(PAPER)),
-                                )
-                                .child(
-                                    row_ui()
-                                        .gap_2()
-                                        .flex_wrap()
-                                        .child(caption(if item.physical {
-                                            "Physical"
-                                        } else {
-                                            "Personality"
-                                        }))
-                                        .when_some(category, |line, (_, label, tone)| {
-                                            line.child(caption(*label).text_color(rgb(*tone)))
-                                        }),
-                                ),
-                        ),
-                )
-                .when(!item.description.is_empty(), |card| {
-                    card.child(description(&item.description))
-                })
-                .child(effect_lines(item.effects.iter().map(String::as_str)))
+                // As in the game: icon and name, each effect with its icon and scope, the
+                // opinions the trait brings, then the description.
+                card.w(ui_length(400.))
+                    .gap_3()
+                    .child(
+                        row_ui()
+                            .gap_3()
+                            .items_center()
+                            .child(div().flex_shrink_0().size(ui_length(48.)).child(picture(
+                                icon,
+                                "◇",
+                                ObjectFit::Contain,
+                            )))
+                            .child(
+                                body(item.title.to_uppercase())
+                                    .text_size(ui_length(16.))
+                                    .font_weight(gpui::FontWeight::BOLD)
+                                    .text_color(rgb(PAPER)),
+                            ),
+                    )
+                    .child(game_effect_lines(editor, &item.lines))
+                    .when(!item.opinions.is_empty(), |card| {
+                        card.child(divider()).child(col().gap_1().children(
+                            item.opinions.iter().map(|(title, liked)| {
+                                row_ui()
+                                    .gap_2()
+                                    .items_center()
+                                    .child(
+                                        div()
+                                            .w(ui_length(18.))
+                                            .flex_shrink_0()
+                                            .text_color(rgb(if *liked { 0x6fbf5a } else { 0xd05a4e }))
+                                            .font_weight(gpui::FontWeight::BOLD)
+                                            .child(if *liked { "✓" } else { "✗" }),
+                                    )
+                                    .child(body(title.clone()).text_color(rgb(PAPER)))
+                            }),
+                        ))
+                    })
+                    .when(!item.description.is_empty(), |card| {
+                        card.child(divider()).child(
+                            description(&item.description)
+                                .italic()
+                                .text_color(rgb(FLAVOUR)),
+                        )
+                    })
             }
         }
     }

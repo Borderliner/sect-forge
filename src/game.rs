@@ -27,6 +27,7 @@ pub(crate) mod attributes;
 pub(crate) mod career_search;
 mod careers;
 mod ceo;
+pub use ceo::EffectLine;
 pub mod mods;
 pub(crate) mod historical_officers;
 pub(crate) mod skills;

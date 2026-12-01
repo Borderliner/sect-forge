@@ -29,6 +29,8 @@ pub(crate) struct Skill {
 /// One line of a skill's effects, as the game's skill tooltip lists them.
 pub(crate) struct SkillEffect {
     pub label: String,
+    /// The condition the effect applies under, in the game's words: "(own retinue)".
+    pub scope: Option<String>,
     /// Pack index and path of the effect's icon.
     pub icon: Option<(usize, String)>,
     /// The battle ability this effect grants, if any.
@@ -332,6 +334,13 @@ impl Game {
             .map(|row| (field(&row, "effect").to_owned(), field(&row, "unit_ability").to_owned()))
             .collect();
         let mut labels = self.effect_labels();
+        for path in [super::ceo::SCOPE_LOC, super::ceo::REPLACEMENT_LOC] {
+            labels.extend(
+                localization(&self.pack, path)
+                    .or_else(|_| localization(&open_pack(&self.local_en)?, path))
+                    .unwrap_or_default(),
+            );
+        }
         for pack in overlays {
             let mut files: Vec<_> = pack
                 .files()
@@ -343,7 +352,11 @@ impl Game {
                 labels.extend(
                     localization(pack, path)?
                         .into_iter()
-                        .filter(|(key, _)| key.starts_with("effects_description_")),
+                        .filter(|(key, _)| {
+                            key.starts_with("effects_description_")
+                                || key.starts_with("campaign_effect_scopes_")
+                                || key.starts_with("ui_text_replacements_")
+                        }),
                 );
             }
         }
@@ -370,15 +383,17 @@ impl Game {
                 continue;
             };
             let value = row["value"].as_f64().unwrap_or_default() as f32;
-            let Some(label) = super::ceo::format_effect(template, value, field(&row, "effect_scope"))
+            let Some(line) =
+                super::ceo::effect_line(template, value, field(&row, "effect_scope"), &labels, None)
             else {
                 continue;
             };
+            let (label, scope) = (line.label, line.scope);
             let level = row["level"].as_i64().unwrap_or(1);
             let lines = effects
                 .entry((field(&row, "character_skill_key").to_owned(), level))
                 .or_default();
-            if !lines.iter().any(|line| line.label == label) {
+            if !lines.iter().any(|line| line.label == label && line.scope == scope) {
                 let (icon, priority) = icons.get(effect).cloned().unwrap_or((None, 0));
                 let ability = enables.get(effect).cloned();
                 // As in the game, an ability line shows the ability's own icon.
@@ -389,6 +404,7 @@ impl Game {
                     .or(icon);
                 lines.push(SkillEffect {
                     label,
+                    scope,
                     icon,
                     ability,
                     priority,

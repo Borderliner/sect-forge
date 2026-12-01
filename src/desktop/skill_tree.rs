@@ -318,31 +318,14 @@ impl Render for SkillCard {
                         .when_some(status, |title, status| title.child(caption(status))),
                 ),
         )
-        .children(
-            effects
-                .iter()
-                .map(|effect| {
-                    row_ui()
-                        .gap_3()
-                        .items_center()
-                        .child(
-                            div()
-                                .size(ui_length(28.))
-                                .flex_shrink_0()
-                                .child(picture(
-                                    effect
-                                        .icon
-                                        .as_ref()
-                                        .and_then(|(index, path)| editor.catalog_art(*index, path)),
-                                    "•",
-                                    ObjectFit::Contain,
-                                )),
-                        )
-                        .child(
-                            super::hover_card::description(&effect.label).text_color(rgb(PAPER)),
-                        )
-                }),
-        )
+        .children(effects.iter().map(|effect| {
+            super::hover_card::effect_row(
+                &editor,
+                effect.icon.as_ref(),
+                &effect.label,
+                effect.scope.as_deref(),
+            )
+        }))
         .when(!skill.description.trim().is_empty(), |card| {
             card.child(
                 div()
