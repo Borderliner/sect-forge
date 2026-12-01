@@ -52,6 +52,7 @@ mod name_generator;
 mod officer_library;
 mod relationship_editor;
 mod skill_editor;
+mod skill_tree;
 mod text_size;
 use text_size::{TextSize, ui_length};
 #[cfg(windows)]

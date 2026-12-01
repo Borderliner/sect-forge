@@ -26,6 +26,13 @@ pub(crate) struct Skill {
     levels: i64,
 }
 
+/// One line of a skill's effects, as the game's skill tooltip lists them.
+pub(crate) struct SkillEffect {
+    pub label: String,
+    /// Pack index and path of the effect's icon.
+    pub icon: Option<(usize, String)>,
+}
+
 pub(crate) struct Node {
     pub row: Row,
 }
@@ -93,6 +100,8 @@ impl Preset {
 pub(crate) struct SkillCatalog {
     presets: Vec<Preset>,
     pub skills: BTreeMap<String, Skill>,
+    /// Effects of each skill at each level.
+    pub effects: BTreeMap<(String, i64), Vec<SkillEffect>>,
     pub links: Vec<Row>,
     available_skills: [BTreeSet<String>; 2],
     defaults: BTreeMap<(String, &'static str), String>,
@@ -267,13 +276,84 @@ impl Game {
             }
         }
         let links = source.effective(LINKS, &["parent_key", "child_key"])?;
+        let effects = self.skill_effects(&source, overlays)?;
         Ok(SkillCatalog {
             presets,
             skills,
+            effects,
             links,
             available_skills,
             defaults,
         })
+    }
+}
+
+impl Game {
+    /// Readable effect lines, with icons, for every skill level.
+    fn skill_effects(
+        &self,
+        source: &Sources,
+        overlays: &[&Pack],
+    ) -> Result<BTreeMap<(String, i64), Vec<SkillEffect>>> {
+        let mut labels = self.effect_labels();
+        for pack in overlays {
+            let mut files: Vec<_> = pack
+                .files()
+                .keys()
+                .filter(|p| p.ends_with(".loc"))
+                .collect();
+            files.sort_unstable();
+            for path in files {
+                labels.extend(
+                    localization(pack, path)?
+                        .into_iter()
+                        .filter(|(key, _)| key.starts_with("effects_description_")),
+                );
+            }
+        }
+        let packs: Vec<&Pack> = std::iter::once(self.pack.as_ref())
+            .chain(overlays.iter().copied())
+            .collect();
+        let icons: BTreeMap<String, Option<(usize, String)>> = source
+            .effective("effects", &["effect"])?
+            .into_iter()
+            .map(|row| {
+                let path = format!("ui/campaign ui/effect_bundles/{}", field(&row, "icon"));
+                let icon = packs
+                    .iter()
+                    .enumerate()
+                    .filter(|(_, pack)| pack.file(&path, false).is_some())
+                    .last()
+                    .map(|(index, _)| (index, path));
+                (field(&row, "effect").to_owned(), icon)
+            })
+            .collect();
+        let mut effects = BTreeMap::<(String, i64), Vec<SkillEffect>>::new();
+        for row in source.effective(
+            "character_skill_level_to_effects_junctions",
+            &["character_skill_key", "level", "effect_key"],
+        )? {
+            let effect = field(&row, "effect_key");
+            let Some(template) = labels.get(&format!("effects_description_{effect}")) else {
+                continue;
+            };
+            let value = row["value"].as_f64().unwrap_or_default() as f32;
+            let Some(label) = super::ceo::format_effect(template, value, field(&row, "effect_scope"))
+            else {
+                continue;
+            };
+            let level = row["level"].as_i64().unwrap_or(1);
+            let lines = effects
+                .entry((field(&row, "character_skill_key").to_owned(), level))
+                .or_default();
+            if !lines.iter().any(|line| line.label == label) {
+                lines.push(SkillEffect {
+                    label,
+                    icon: icons.get(effect).cloned().flatten(),
+                });
+            }
+        }
+        Ok(effects)
     }
 }
 
@@ -292,6 +372,14 @@ impl SkillCatalog {
                 .get(&(subtype.into(), mode.key()))
                 .is_some_and(|key| key == p.key())
         })
+    }
+
+    /// A skill's effects at a level, falling back to its first level.
+    pub fn effects_at(&self, skill: &str, level: i64) -> &[SkillEffect] {
+        self.effects
+            .get(&(skill.to_owned(), level.max(1)))
+            .or_else(|| self.effects.get(&(skill.to_owned(), 1)))
+            .map_or(&[], Vec::as_slice)
     }
 
     pub fn preset(&self, key: &str, mode: Mode) -> Option<&Preset> {

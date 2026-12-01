@@ -203,7 +203,7 @@ pub(super) fn map_ceo_effects<'a, T: PartialEq>(
     result
 }
 
-fn format_effect(template: &str, value: f32, scope: &str) -> Option<String> {
+pub(super) fn format_effect(template: &str, value: f32, scope: &str) -> Option<String> {
     let template = template.trim();
     if template.is_empty() || template.starts_with("[HIDDEN]") {
         return None;
