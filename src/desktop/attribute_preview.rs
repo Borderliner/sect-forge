@@ -4,25 +4,54 @@ use crate::portraits::words;
 use crate::startpos::Mode;
 use gpui::FontWeight;
 
+/// Attribute colours in `Attribute::ALL` order, matching each attribute's class.
+pub(super) const ATTRIBUTE_COLOURS: [u32; 5] = [
+    CLASSES[2].3,
+    CLASSES[3].3,
+    CLASSES[0].3,
+    CLASSES[1].3,
+    CLASSES[4].3,
+];
+
 impl Editor {
     fn current_attributes(&self) -> Result<StartingAttributes, String> {
-        let catalog = self.character_catalog()?;
-        let stats = catalog.attributes.as_ref().map_err(String::as_str)?;
-        let items = catalog.equipment.as_ref().map_err(String::as_str)?;
-        let (gender, legendary, overrides) = match &self.officer_editor {
-            Some(editor) => {
-                let officer = &self.config.officers[editor.index];
-                (Some(officer.female), officer.legendary, &officer.attributes)
-            }
-            None => (
+        match &self.officer_editor {
+            Some(editor) => self.officer_attributes(&self.config.officers[editor.index]),
+            None => self.attributes_for(
+                self.character(),
                 None,
                 self.config.legendary_founder,
                 &self.config.founder_attributes,
             ),
-        };
+        }
+    }
+
+    /// Starting attributes of a starting officer, as the editor previews them.
+    pub(super) fn officer_attributes(
+        &self,
+        officer: &crate::config::Officer,
+    ) -> Result<StartingAttributes, String> {
+        self.attributes_for(
+            &officer.character,
+            Some(officer.female),
+            officer.legendary,
+            &officer.attributes,
+        )
+    }
+
+    fn attributes_for(
+        &self,
+        character: &crate::config::CharacterBuild,
+        gender: Option<bool>,
+        legendary: bool,
+        overrides: &std::collections::BTreeMap<Attribute, u16>,
+    ) -> Result<StartingAttributes, String> {
+        let catalog = self.character_catalog()?;
+        let stats = catalog.attributes.as_ref().map_err(String::as_str)?;
+        let items = catalog.equipment.as_ref().map_err(String::as_str)?;
         stats
             .preview(
-                self.character(),
+                character,
                 gender,
                 legendary,
                 overrides,
@@ -70,13 +99,7 @@ impl Editor {
                     }))
             }),
         );
-        let colours = [
-            CLASSES[2].3,
-            CLASSES[3].3,
-            CLASSES[0].3,
-            CLASSES[1].3,
-            CLASSES[4].3,
-        ];
+        let colours = ATTRIBUTE_COLOURS;
         let mut panel = panel.child(
             row_ui()
                 .items_center()

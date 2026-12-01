@@ -704,11 +704,17 @@ impl Editor {
                 packs.push((id, registry[&id].clone()));
             }
         }
-        let needed = [
+        // Officers' packs too, so the starting officers list can show their portraits.
+        let mut needed = vec![
             self.source.clone(),
             self.config.portrait_pack.clone(),
             self.character().portrait_pack.clone(),
         ];
+        for officer in &self.config.officers {
+            if !needed.contains(&officer.portrait_pack) {
+                needed.push(officer.portrait_pack.clone());
+            }
+        }
         self.galleries.retain(|path, gallery| {
             if needed.contains(path) {
                 return true;

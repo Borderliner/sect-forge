@@ -863,23 +863,38 @@ impl Editor {
                     .unwrap_or(&CLASSES[0]);
                 panel().child(
                     row_ui()
-                        .gap_3()
-                        .items_center()
+                        .gap_4()
+                        .items_start()
                         .flex_wrap()
-                        .child(dot(class.3, 9.))
                         .child(
                             col()
-                                .flex_1()
-                                .min_w(ui_length(150.))
-                                .child(caption(format!("{} {}", o.surname, o.forename)))
-                                .child(body(format!(
-                                    "{} · {} traits · {} equipped",
-                                    class.1,
+                                .gap_2()
+                                .w(ui_length(170.))
+                                .child(self.officer_portrait(index, o, cx))
+                                .child(
+                                    body(format!("{} {}", o.surname, o.forename))
+                                        .text_color(rgb(PAPER))
+                                        .font_weight(gpui::FontWeight::SEMIBOLD),
+                                )
+                                .child(
+                                    row_ui()
+                                        .gap_2()
+                                        .items_center()
+                                        .child(dot(class.3, 9.))
+                                        .child(caption(class.1)),
+                                )
+                                .child(caption(format!(
+                                    "{} traits · {} equipped",
                                     o.starting_traits.len(),
                                     o.starting_ancillaries.len()
                                 ))),
                         )
+                        .child(self.officer_stats(o))
                         .child(
+                            col()
+                                .gap_2()
+                                .items_start()
+                                .child(
                             control(format!("edit-officer-{index}"), false)
                                 .child("Edit character")
                                 .on_click(cx.listener(move |s, _, window, cx| {
@@ -915,9 +930,99 @@ impl Editor {
                                     s.edited(cx);
                                 })),
                         ),
+                        ),
                 )
             }))
             .into_any_element()
+    }
+
+    /// An officer's portrait. Clicking it opens their Portrait tab.
+    fn officer_portrait(
+        &self,
+        index: usize,
+        officer: &Officer,
+        cx: &mut Context<Self>,
+    ) -> Stateful<Div> {
+        let armour = officer
+            .starting_ancillaries
+            .get("armour")
+            .map(String::as_str);
+        let art = self
+            .assigned_portrait(&officer.character)
+            .and_then(|(portrait, gallery)| gallery.image(portrait, armour));
+        let factor = self.text_size.factor();
+        control(format!("officer-portrait-{index}"), false)
+            .w(px(120. * factor))
+            .h(px(150. * factor))
+            .p_0()
+            .flex_col()
+            .overflow_hidden()
+            .bg(rgb(super::INK))
+            .child(match art {
+                Some(art) => gpui::div().size_full().flex().child(super::picture(
+                    Some(art),
+                    "◇",
+                    gpui::ObjectFit::Contain,
+                )),
+                None => col()
+                    .size_full()
+                    .items_center()
+                    .justify_center()
+                    .gap_1()
+                    .child(caption("◇"))
+                    .child(caption(if officer.art_set.is_empty() {
+                        "Campaign default"
+                    } else {
+                        "Loading portrait"
+                    })),
+            })
+            .on_click(cx.listener(move |s, _, window, cx| {
+                s.edit_officer(index, window, cx);
+                if let Some(editor) = s.officer_editor.as_mut() {
+                    editor.tab = CharacterTab::Portrait;
+                }
+                cx.notify();
+            }))
+    }
+
+    /// The officer's starting attributes and their total.
+    fn officer_stats(&self, officer: &Officer) -> Div {
+        let stats = col().flex_1().min_w(ui_length(220.)).gap_1();
+        let preview = match self.officer_attributes(officer) {
+            Ok(preview) => preview,
+            Err(why) => return stats.child(caption("Starting attributes")).child(caption(why)),
+        };
+        let total: f64 = preview.total.iter().sum();
+        stats
+            .child(caption("Starting attributes"))
+            .children(Attribute::ALL.into_iter().enumerate().map(|(i, attribute)| {
+                row_ui()
+                    .justify_between()
+                    .gap_3()
+                    .child(
+                        caption(words(attribute.db_key("romance")))
+                            .text_color(rgb(super::attribute_preview::ATTRIBUTE_COLOURS[i])),
+                    )
+                    .child(
+                        body(format!("{}", preview.total[i]))
+                            .text_color(rgb(PAPER))
+                            .font_weight(gpui::FontWeight::BOLD),
+                    )
+            }))
+            .child(
+                row_ui()
+                    .justify_between()
+                    .gap_3()
+                    .pt_1()
+                    .border_t_1()
+                    .border_color(rgb(super::LINE))
+                    .child(caption("Total"))
+                    .child(
+                        body(format!("{total}"))
+                            .text_color(rgb(GOLD))
+                            .font_weight(gpui::FontWeight::BOLD),
+                    ),
+            )
     }
 
     fn remove_historical_officer(&mut self, key: &str) {
