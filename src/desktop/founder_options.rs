@@ -834,7 +834,10 @@ impl Editor {
                                     age: Some(DEFAULT_OFFICER_AGE),
                                     attributes: Default::default(),
                                     legendary: false,
-                                    character: Default::default(),
+                                    character: crate::config::CharacterBuild {
+                                        library_id: Some(uuid::Uuid::new_v4()),
+                                        ..Default::default()
+                                    },
                                 });
                                 s.edit_officer(i, window, cx);
                                 s.edited(cx);

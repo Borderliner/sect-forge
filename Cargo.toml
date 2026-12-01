@@ -1,6 +1,6 @@
 [package]
 name = "sect-forge"
-version = "0.35.1"
+version = "0.35.2"
 edition = "2024"
 default-run = "sect-forge"
 
@@ -40,7 +40,7 @@ sha2 = "0.10"
 steamlocate = "2.1"
 tempfile = "3"
 unicode-normalization = "0.1"
-uuid = { version = "1", features = ["v5"] }
+uuid = { version = "1", features = ["serde", "v4", "v5"] }
 xmltree = "0.11"
 
 [target.'cfg(windows)'.dependencies]

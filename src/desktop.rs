@@ -335,6 +335,7 @@ impl Editor {
                 &defaults.sect_name,
             ),
             character: crate::config::CharacterBuild {
+                library_id: Some(uuid::Uuid::new_v4()),
                 art_set: "3k_main_art_set_historical_zhao_yun_general".into(),
                 ..Default::default()
             },

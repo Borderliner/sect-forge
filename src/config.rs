@@ -9,6 +9,7 @@ use regex::Regex;
 use serde::{Deserialize, Serialize};
 use sha2::{Digest, Sha256};
 use unicode_normalization::UnicodeNormalization;
+use uuid::Uuid;
 
 pub const BASE_KEY: &str = "sects_white_lotus";
 pub const BASE_ART: &str = "3k_main_art_set_generic_male_48_general_wood";
@@ -96,6 +97,8 @@ impl Attribute {
 #[derive(Clone, Debug, PartialEq, Eq, Deserialize, Serialize)]
 #[serde(rename_all = "camelCase")]
 pub struct CharacterBuild {
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub library_id: Option<Uuid>,
     #[serde(default)]
     pub art_set: String,
     #[serde(default)]
@@ -115,6 +118,7 @@ pub struct CharacterBuild {
 impl Default for CharacterBuild {
     fn default() -> Self {
         Self {
+            library_id: None,
             art_set: String::new(),
             portrait_pack: None,
             portrait_model: None,
