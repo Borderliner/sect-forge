@@ -610,7 +610,6 @@ impl Editor {
                             }))
                     })),
             )
-            .child(self.class_picker(cx))
             .child(self.toggle(
                 "legendary-officer",
                 "Legendary officer",

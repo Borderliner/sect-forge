@@ -118,9 +118,16 @@ impl Editor {
                     .min_w_0()
                     .gap_1()
                     .child(
-                        caption(role.to_uppercase())
-                            .text_size(ui_length(12.))
-                            .text_color(rgb(PAPER)),
+                        row_ui()
+                            .gap_3()
+                            .items_center()
+                            .flex_wrap()
+                            .child(
+                                caption(role.to_uppercase())
+                                    .text_size(ui_length(12.))
+                                    .text_color(rgb(PAPER)),
+                            )
+                            .child(self.class_picker(cx)),
                     )
                     .child(self.heading(name.to_uppercase(), 28.))
                     .child(

@@ -2200,7 +2200,6 @@ impl Editor {
                             .child(self.age_step_button(1, cx)),
                     ),
             )
-            .child(self.class_picker(cx))
             .child(
                 row_ui().child(
                     Button::new("save-founder-to-library")
@@ -2210,24 +2209,26 @@ impl Editor {
             )
     }
 
+    /// Compact class buttons for the character sheet header, beside the class title.
     fn class_picker(&self, cx: &mut Context<Self>) -> Div {
-        col().gap_2().child(caption("Character class")).child(
-            row_ui()
-                .gap_2()
-                .flex_wrap()
-                .children(CLASSES.map(|(class, name, _, tone)| {
-                    control(class, self.character().subtype == class)
-                        .gap_2()
-                        .child(dot(tone, 8.))
-                        .child(name)
-                        .on_click(cx.listener(move |this, _, _, cx| {
-                            this.character_mut().subtype = class.into();
-                            this.remove_incompatible_equipment();
-                            this.set_results_page(0);
-                            this.edited(cx);
-                        }))
-                })),
-        )
+        row_ui()
+            .gap_1()
+            .flex_wrap()
+            .children(CLASSES.map(|(class, name, _, tone)| {
+                control(class, self.character().subtype == class)
+                    .h(ui_length(22.))
+                    .px_2()
+                    .gap_1()
+                    .text_size(ui_length(11.))
+                    .child(dot(tone, 7.))
+                    .child(name)
+                    .on_click(cx.listener(move |this, _, _, cx| {
+                        this.character_mut().subtype = class.into();
+                        this.remove_incompatible_equipment();
+                        this.set_results_page(0);
+                        this.edited(cx);
+                    }))
+            }))
     }
 
     fn age_step_button(&self, step: i8, cx: &mut Context<Self>) -> Button {
