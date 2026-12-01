@@ -18,7 +18,7 @@ use gpui::{
     canvas, linear_gradient, point, prelude::*, px, relative, rgb, rgba, size,
 };
 use gpui_component::{
-    Disableable, Root, Selectable, Sizable, Theme, ThemeMode,
+    Disableable, Root, WindowExt as _, Selectable, Sizable, Theme, ThemeMode,
     button::Button,
     color_picker::{ColorPicker, ColorPickerEvent, ColorPickerState},
     input::{Input, InputEvent, InputState},
@@ -2222,11 +2222,36 @@ impl Editor {
                     .text_size(ui_length(11.))
                     .child(dot(tone, 7.))
                     .child(name)
-                    .on_click(cx.listener(move |this, _, _, cx| {
-                        this.character_mut().subtype = class.into();
-                        this.remove_incompatible_equipment();
-                        this.set_results_page(0);
-                        this.edited(cx);
+                    .on_click(cx.listener(move |this, _, window, cx| {
+                        if this.character().subtype == class {
+                            return;
+                        }
+                        // Changing class drops equipment the new class can't use, so ask first.
+                        let editor = cx.weak_entity();
+                        window.open_dialog(cx, move |dialog, _, _| {
+                            let editor = editor.clone();
+                            dialog
+                                .title("Change class?")
+                                .child(body(
+                                    "Changing class will also remove some equipped items not \
+                                     available for the new class. Proceed?",
+                                ))
+                                .confirm()
+                                .button_props(
+                                    gpui_component::dialog::DialogButtonProps::default()
+                                        .ok_text("Proceed")
+                                        .cancel_text("Cancel"),
+                                )
+                                .on_ok(move |_, _, cx| {
+                                    let _ = editor.update(cx, |this, cx| {
+                                        this.character_mut().subtype = class.into();
+                                        this.remove_incompatible_equipment();
+                                        this.set_results_page(0);
+                                        this.edited(cx);
+                                    });
+                                    true
+                                })
+                        });
                     }))
             }))
     }
@@ -4268,6 +4293,8 @@ impl Render for Editor {
                     })
                     .child(self.footer(cx)),
             )
+            // Confirmation dialogs, such as the one shown before changing class.
+            .children(Root::render_dialog_layer(window, cx))
     }
 }
 
