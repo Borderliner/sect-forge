@@ -95,12 +95,15 @@ impl Editor {
             role.push_str("Legendary ");
         }
         role.push_str(class);
-        let career = character.starting_career.as_ref().map(|key| {
+        let found = character.starting_career.as_ref().and_then(|key| {
             self.available_careers()
                 .and_then(|careers| careers.as_ref().ok())
                 .and_then(|careers| careers.iter().find(|career| &career.key == key))
-                .map_or_else(|| "Unavailable career".to_owned(), |career| career.title.clone())
         });
+        let career = character.starting_career.as_ref().map(|_| {
+            found.map_or_else(|| "Unavailable career".to_owned(), |career| career.title.clone())
+        });
+        let career_key = found.map(|career| career.key.clone());
         // The portrait stretches to the sheet's height; traits sit beside the stats.
         row_ui()
             .flex_shrink_0()
@@ -118,13 +121,27 @@ impl Editor {
                     )
                     .child(self.heading(name.to_uppercase(), 28.))
                     .child(
-                        body(career.map_or_else(
-                            || "CLASS DEFAULT BACKGROUND".to_owned(),
-                            |title| title.to_uppercase(),
-                        ))
-                        .text_size(ui_length(12.))
-                        .font_weight(FontWeight::SEMIBOLD)
-                        .text_color(rgb(PAPER)),
+                        // Hovering the career shows its details, as on the Career page.
+                        div()
+                            .id("sheet-career")
+                            .child(
+                                body(career.map_or_else(
+                                    || "CLASS DEFAULT BACKGROUND".to_owned(),
+                                    |title| title.to_uppercase(),
+                                ))
+                                .text_size(ui_length(12.))
+                                .font_weight(FontWeight::SEMIBOLD)
+                                .text_color(rgb(PAPER)),
+                            )
+                            .when_some(career_key, |text, key| {
+                                text.tooltip(
+                                    super::hover_card::HoverCard::new(
+                                        cx.weak_entity(),
+                                        super::hover_card::Subject::Career(key),
+                                    )
+                                    .builder(),
+                                )
+                            }),
                     )
                     .child(
                         row_ui()
