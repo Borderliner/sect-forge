@@ -232,7 +232,7 @@ impl ComposedAssets {
             };
             imageops::overlay(&mut image, &outfit, 0, 0);
         }
-        let Some(image) = raster::crop(&image) else {
+        let Some(image) = raster::trim(&image) else {
             return Ok(None);
         };
         let mut output = Cursor::new(Vec::new());
@@ -713,7 +713,7 @@ mod tests {
         assert_eq!(image("layered", Some("bad_coat"))?, assembled);
         assert_eq!(
             image("complete", Some("green_coat"))?,
-            raster::crop(&raster::decode(&dress).unwrap()).unwrap()
+            raster::trim(&raster::decode(&dress).unwrap()).unwrap()
         );
         assert_eq!(gallery.tiles(&PortraitFilters::default(), "", None).len(), 2);
         assert!(
