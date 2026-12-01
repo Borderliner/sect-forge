@@ -183,7 +183,9 @@ impl Editor {
         let topic = effect_picker.read(cx).selected_value().map(String::as_str);
         let filters = self.career_filters;
         let filtered = topic.is_some() || filters != Default::default();
-        let entries = filters.results(careers, &query, topic);
+        let mut entries = filters.results(careers, &query, topic);
+        // The chosen career leads the list, as the chosen skill does in the skill popup.
+        entries.sort_by_key(|entry| Some(entry.career.key.as_str()) != selected);
         let page = self.catalog_page(Catalog::Careers, entries.len());
         let grid = self.career_view == CatalogView::Grid;
         // The selected career panel takes about a third of the width.

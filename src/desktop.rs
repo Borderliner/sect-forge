@@ -3188,7 +3188,15 @@ impl Editor {
                         .any(|set| matches_text(&query, &[&set.title])))
             })
             .collect::<Vec<_>>();
-        entries.sort_by_cached_key(|(_, item)| (!item.fits(element), item.title.to_lowercase()));
+        // The equipped item leads the list, as the chosen skill does in the skill popup.
+        let equipped = worn.get(slot).map(String::as_str);
+        entries.sort_by_cached_key(|(key, item)| {
+            (
+                Some(key.as_str()) != equipped,
+                !item.fits(element),
+                item.title.to_lowercase(),
+            )
+        });
         let page = self.catalog_page(Catalog::Equipment, entries.len());
         // The selected item panel takes about a third of the width.
         let columns = if window.viewport_size().width < px(1150. * self.text_size.factor()) {
