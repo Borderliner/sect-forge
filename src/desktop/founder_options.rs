@@ -969,13 +969,14 @@ impl Editor {
             .assigned_portrait(&officer.character)
             .and_then(|(portrait, gallery)| gallery.image(portrait, armour));
         let factor = self.text_size.factor();
-        control(format!("officer-portrait-{index}"), false)
+        // No frame, like the character sheet's portrait.
+        gpui::div()
+            .id(SharedString::from(format!("officer-portrait-{index}")))
             .w(px(120. * factor))
             .h(px(150. * factor))
-            .p_0()
+            .flex()
             .flex_col()
-            .overflow_hidden()
-            .bg(rgb(super::INK))
+            .cursor_pointer()
             .child(match art {
                 Some(art) => gpui::div().size_full().flex().child(super::picture(
                     Some(art),
