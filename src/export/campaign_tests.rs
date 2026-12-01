@@ -75,7 +75,7 @@ fn copy_installed_historical_officer_builds() -> Result<()> {
                 assert_eq!(builds.source(key, mode), Some("190 opening build"));
                 for mode in Mode::ALL {
                     let tree = &copy.skill_trees[&mode];
-                    let preset = skills.resolve(tree, mode)?;
+                    let preset = skills.resolve(tree, mode, copy.starting_rank.unwrap_or(1))?;
                     assert_eq!(tree.preset, "3k_main_skillset_historical_zhao_yun");
                     assert!(preset.starting(mode, tree).count() >= 3);
                 }
@@ -129,7 +129,7 @@ fn copy_installed_historical_officer_builds() -> Result<()> {
                     officer.starting_rank.map(|rank| u64::from(rank - 1))
                 );
                 let tree = &officer.skill_trees[&mode];
-                let preset = skills.resolve(tree, mode)?;
+                let preset = skills.resolve(tree, mode, officer.starting_rank.unwrap_or(1))?;
                 for (node, skill) in preset.starting(mode, tree) {
                     assert!(
                         nodes
@@ -516,7 +516,7 @@ fn export_against_installed_campaigns() -> Result<()> {
                 .find(|n| n.visible() && n.points() > 0)
                 .context("Zhao Yun's starting node")?;
             let (replacement, _) = skill_catalog
-                .choices(zhao, starting, None, mode)
+                .choices(zhao, starting, None, mode, 1)
                 .find(|(key, _)| *key != starting.skill())
                 .context("Replacement starting skill")?;
             config.character.skill_trees.insert(
@@ -527,12 +527,29 @@ fn export_against_installed_campaigns() -> Result<()> {
                     replacements: BTreeMap::from([(starting.key().into(), replacement.into())]),
                 },
             );
+            let liu = skill_catalog
+                .preset("3k_main_skillset_historical_liu_bei", mode)
+                .context("Liu Bei's skill tree")?;
+            let linked: std::collections::BTreeSet<_> = liu
+                .links(mode)
+                .map(|link| field(link, "child_key"))
+                .collect();
+            let (officer_node, officer_skill) = liu
+                .nodes(mode)
+                .filter(|node| node.visible() && node.points() == 0 && linked.contains(node.key()))
+                .find_map(|node| {
+                    skill_catalog
+                        .choices(liu, node, None, mode, 1)
+                        .find(|(key, _)| *key != node.skill())
+                        .map(|(key, _)| (node.key(), key))
+                })
+                .context("Liu Bei's learnable replacement")?;
             config.officers[0].skill_trees.insert(
                 mode,
                 SkillTree {
                     starting_points: BTreeMap::new(),
                     preset: "3k_main_skillset_historical_liu_bei".into(),
-                    replacements: BTreeMap::new(),
+                    replacements: BTreeMap::from([(officer_node.into(), officer_skill.into())]),
                 },
             );
         }
@@ -666,7 +683,7 @@ fn export_against_installed_campaigns() -> Result<()> {
             let founder = world.record("PERSISTENT_CHARACTER", 10, &format!("{key}_leader"))?;
             let founder_tree = super::skill_trees::tree_key(&format!("{key}_leader"), mode);
             let officer_tree = super::skill_trees::tree_key(&officer_key, mode);
-            let preset = skill_catalog.resolve(&config.skill_trees[&mode], mode)?;
+            let preset = skill_catalog.resolve(&config.skill_trees[&mode], mode, 1)?;
             let saved = world.one(founder, "CAMPAIGN_SKILLS")?;
             assert_eq!(world.text(&saved.fields()[1]), Some(founder_tree.as_str()));
             let learned = world.one(saved, "CAMPAIGN_SKILLS_BLOCK")?;
@@ -684,6 +701,28 @@ fn export_against_installed_campaigns() -> Result<()> {
             let sets = game::rows_at(&pack, &db_path(skills::SETS, &key))?;
             let nodes = game::rows_at(&pack, &db_path(skills::NODES, &key))?;
             let links = game::rows_at(&pack, &db_path(skills::LINKS, &key))?;
+            let project = &config.officers[0].skill_trees[&mode];
+            let preset = skill_catalog.resolve(project, mode, 1)?;
+            let (node_key, chosen_skill) = project.replacements.first_key_value().unwrap();
+            let index = preset
+                .nodes(mode)
+                .position(|n| n.key() == node_key)
+                .unwrap();
+            let replaced_key = format!("{officer_tree}_{index}");
+            assert!(nodes.iter().any(|r| field(r, "key") == replaced_key
+                && field(r, "character_skill_key") == chosen_skill));
+            let original_links = preset
+                .links(mode)
+                .filter(|r| field(r, "child_key") == node_key || field(r, "parent_key") == node_key)
+                .count();
+            let exported_links = links
+                .iter()
+                .filter(|r| {
+                    field(r, "child_key") == replaced_key || field(r, "parent_key") == replaced_key
+                })
+                .count();
+            assert!(original_links > 0);
+            assert_eq!(exported_links, original_links);
             for tree in [&founder_tree, &officer_tree] {
                 assert!(sets.iter().any(|row| field(row, "key") == tree));
                 assert!(

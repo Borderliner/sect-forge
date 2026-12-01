@@ -134,9 +134,14 @@ pub fn build(game: &Game, config: Config, output: &Path, report: impl Fn(&str)) 
     let founder_key = format!("{key}_leader");
     if let Some(catalog) = &skill_catalog {
         let mut trees = skill_trees::SkillTrees::default();
-        trees.copy(catalog, &config.character, &founder_key)?;
+        trees.copy(catalog, &config.character, &founder_key, 1)?;
         for (index, officer) in config.officers.iter().enumerate() {
-            trees.copy(catalog, &officer.character, &Officer::key(&key, index))?;
+            trees.copy(
+                catalog,
+                &officer.character,
+                &Officer::key(&key, index),
+                officer.starting_rank.unwrap_or(1),
+            )?;
         }
         trees.write(&game.pack, &mut pack, &key)?;
     }
@@ -226,7 +231,7 @@ pub fn build(game: &Game, config: Config, output: &Path, report: impl Fn(&str)) 
                 &generated,
                 &founder_key,
                 mode,
-                catalog.resolve(project, mode)?,
+                catalog.resolve(project, mode, 1)?,
                 project,
             )
             .with_context(|| format!("Set the founder’s {} skill tree", mode.label()))?;

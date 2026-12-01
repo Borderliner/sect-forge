@@ -17,6 +17,7 @@ pub(crate) const LINKS: &str = "character_skill_node_links";
 const SKILLS: &str = "character_skills";
 const LEVELS: &str = "character_skill_level_details";
 const MODES: &str = "character_generation_template_game_mode_details";
+const MAX_RANK: u8 = 10;
 
 pub(crate) struct Skill {
     pub title: String,
@@ -72,6 +73,7 @@ pub(crate) struct Preset {
     pub title: String,
     pub class: &'static str,
     nodes: Vec<Node>,
+    links: Vec<Row>,
 }
 
 impl Preset {
@@ -85,6 +87,41 @@ impl Preset {
             .filter(move |node| available(&node.row, mode))
     }
 
+    pub fn links(&self, mode: Mode) -> impl Iterator<Item = &Row> {
+        let keys: BTreeSet<_> = self.nodes(mode).map(Node::key).collect();
+        self.links.iter().filter(move |link| {
+            keys.contains(field(link, "parent_key")) && keys.contains(field(link, "child_key"))
+        })
+    }
+
+    pub fn prerequisites(&self, mode: Mode) -> BTreeMap<&str, Prerequisites<'_>> {
+        let nodes: BTreeMap<_, _> = self.nodes(mode).map(|node| (node.key(), node)).collect();
+        let mut rules = BTreeMap::<_, Prerequisites>::new();
+        for link in self.links(mode) {
+            let parent = field(link, "parent_key");
+            let child = field(link, "child_key");
+            let rule = rules.entry(child).or_default();
+            if field(link, "link_type") == "SUBSET_REQUIRED" {
+                rule.alternatives.insert(parent);
+                rule.minimum = nodes[child].row["required_num_parents"]
+                    .as_u64()
+                    .unwrap_or_default() as usize;
+                if nodes[parent].row["can_meet_parent_requirment_with_children"].as_bool()
+                    == Some(true)
+                {
+                    let rule = rules.entry(parent).or_default();
+                    rule.alternatives.insert(child);
+                    rule.minimum = nodes[parent].row["required_num_parents"]
+                        .as_u64()
+                        .unwrap_or_default() as usize;
+                }
+            } else {
+                rule.required.insert(parent);
+            }
+        }
+        rules
+    }
+
     pub fn starting<'a>(
         &'a self,
         mode: Mode,
@@ -96,10 +133,23 @@ impl Preset {
     }
 }
 
+#[derive(Default)]
+pub(crate) struct Prerequisites<'a> {
+    pub required: BTreeSet<&'a str>,
+    pub alternatives: BTreeSet<&'a str>,
+    pub minimum: usize,
+}
+
+impl Prerequisites<'_> {
+    fn met(&self, learned: &BTreeSet<&str>) -> bool {
+        self.required.is_subset(learned)
+            && self.alternatives.intersection(learned).count() >= self.minimum
+    }
+}
+
 pub(crate) struct SkillCatalog {
     presets: Vec<Preset>,
     pub skills: BTreeMap<String, Skill>,
-    pub links: Vec<Row>,
     available_skills: [BTreeSet<String>; 2],
     defaults: BTreeMap<(String, &'static str), String>,
 }
@@ -174,6 +224,12 @@ impl Game {
                 "subculture_key",
             ],
         )? {
+            if !matches!(field(&row, "campaign_key"), "" | CAMPAIGN)
+                || !field(&row, "faction_key").is_empty()
+                || !matches!(field(&row, "subculture_key"), "" | "3k_main_chinese")
+            {
+                continue;
+            }
             let level = row["level"].as_i64().unwrap_or_default();
             levels
                 .entry(field(&row, "skill_key").to_owned())
@@ -218,11 +274,19 @@ impl Game {
             })
             .collect();
         let mut nodes = BTreeMap::<String, Vec<Node>>::new();
+        let mut node_sets = BTreeMap::new();
         for row in source.effective(NODES, &["key"])? {
-            nodes
-                .entry(field(&row, "character_skill_node_set_key").into())
-                .or_default()
-                .push(Node { row });
+            let preset = field(&row, "character_skill_node_set_key").to_owned();
+            node_sets.insert(field(&row, "key").to_owned(), preset.clone());
+            nodes.entry(preset).or_default().push(Node { row });
+        }
+        let mut links = BTreeMap::<_, Vec<_>>::new();
+        for row in source.effective(LINKS, &["parent_key", "child_key"])? {
+            if let Some(preset) = node_sets.get(field(&row, "child_key"))
+                && node_sets.get(field(&row, "parent_key")) == Some(preset)
+            {
+                links.entry(preset.clone()).or_default().push(row);
+            }
         }
         let mut presets = Vec::new();
         for row in source.effective(SETS, &["key"])? {
@@ -253,11 +317,13 @@ impl Game {
                     .then_with(|| ai.total_cmp(&bi))
                     .then_with(|| a.key().cmp(b.key()))
             });
+            let links = links.remove(key).unwrap_or_default();
             presets.push(Preset {
                 row,
                 title,
                 class,
                 nodes,
+                links,
             });
         }
         presets.sort_by_cached_key(|preset| (preset.title.to_lowercase(), preset.key().to_owned()));
@@ -272,11 +338,9 @@ impl Game {
                 );
             }
         }
-        let links = source.effective(LINKS, &["parent_key", "child_key"])?;
         Ok(SkillCatalog {
             presets,
             skills,
-            links,
             available_skills,
             defaults,
         })
@@ -310,25 +374,82 @@ impl SkillCatalog {
         node: &'a Node,
         project: Option<&'a SkillTree>,
         mode: Mode,
+        starting_rank: u8,
     ) -> impl Iterator<Item = (&'a str, &'a Skill)> {
         let used: BTreeSet<&str> = preset
             .nodes(mode)
             .filter(|other| other.key() != node.key())
             .map(|other| other.chosen(project))
             .collect();
-        let points = node.starting_points(project);
+        let reachable = self.reachable(preset, project, mode, Some(node.key()));
         self.available_skills[mode.index()]
             .iter()
             .filter_map(move |key| {
                 let skill = self.skills.get(key)?;
                 (!used.contains(key.as_str())
-                    && skill.levels >= points
-                    && (points == 0 || skill.rank == 0))
-                    .then_some((key.as_str(), skill))
+                    && Self::swap_issue(node, project, skill, starting_rank, &reachable).is_none())
+                .then_some((key.as_str(), skill))
             })
     }
 
-    pub fn resolve(&self, project: &SkillTree, mode: Mode) -> Result<&Preset> {
+    // At maximum rank, start with the skills the campaign grants and follow every
+    // available path. A node under consideration may use any otherwise valid skill.
+    fn reachable<'a>(
+        &self,
+        preset: &'a Preset,
+        project: Option<&SkillTree>,
+        mode: Mode,
+        edited_node: Option<&str>,
+    ) -> BTreeSet<&'a str> {
+        let rules = preset.prerequisites(mode);
+        let mut learned: BTreeSet<_> = preset
+            .nodes(mode)
+            .filter(|node| node.starting_points(project) > 0)
+            .map(Node::key)
+            .collect();
+        loop {
+            let next: Vec<_> = preset
+                .nodes(mode)
+                .filter(|node| {
+                    !learned.contains(node.key())
+                        && (edited_node == Some(node.key())
+                            || self
+                                .skills
+                                .get(node.chosen(project))
+                                .is_some_and(|skill| skill.rank < i64::from(MAX_RANK)))
+                        && rules.get(node.key()).is_none_or(|rule| rule.met(&learned))
+                })
+                .map(Node::key)
+                .collect();
+            if next.is_empty() {
+                return learned;
+            }
+            learned.extend(next);
+        }
+    }
+
+    fn swap_issue(
+        node: &Node,
+        project: Option<&SkillTree>,
+        skill: &Skill,
+        starting_rank: u8,
+        reachable: &BTreeSet<&str>,
+    ) -> Option<&'static str> {
+        let points = node.starting_points(project);
+        if skill.levels < points {
+            Some("the skill has fewer levels than the slot's starting points")
+        } else if skill.rank >= i64::from(MAX_RANK) {
+            Some("the skill's rank requirement exceeds the campaign maximum")
+        } else if points > 0 && skill.rank >= i64::from(starting_rank) {
+            Some("the character's starting rank is below the skill's requirement")
+        } else if !reachable.contains(node.key()) {
+            Some("the slot cannot be unlocked through this tree's linked prerequisites")
+        } else {
+            None
+        }
+    }
+
+    pub fn resolve(&self, project: &SkillTree, mode: Mode, starting_rank: u8) -> Result<&Preset> {
         let preset = self.preset(&project.preset, mode).with_context(|| {
             format!(
                 "Skill tree {} is unavailable in {}. Choose a preset from the selected campaign.",
@@ -356,6 +477,10 @@ impl SkillCatalog {
                 skill.title
             );
         }
+        if project.replacements.is_empty() {
+            return Ok(preset);
+        }
+        let reachable = self.reachable(preset, Some(project), mode, None);
         for (key, skill) in &project.replacements {
             let node = preset
                 .nodes(mode)
@@ -366,15 +491,144 @@ impl SkillCatalog {
                         mode.label()
                     )
                 })?;
+            if node.skill() == skill {
+                continue;
+            }
+            let chosen = self
+                .skills
+                .get(skill)
+                .filter(|_| self.available_skills[mode.index()].contains(skill))
+                .with_context(|| format!("Skill {skill} is unavailable in {}.", mode.label()))?;
             ensure!(
-                node.skill() == skill
-                    || self
-                        .choices(preset, node, Some(project), mode)
-                        .any(|(key, _)| key == skill),
-                "Skill {skill} is unavailable or duplicated in {}. Choose another skill for {key}.",
-                mode.label()
+                !preset
+                    .nodes(mode)
+                    .any(|other| other.key() != key && other.chosen(Some(project)) == skill),
+                "{} is already used elsewhere in this {} tree.",
+                chosen.title,
+                mode.label(),
             );
+            if let Some(reason) =
+                Self::swap_issue(node, Some(project), chosen, starting_rank, &reachable)
+            {
+                anyhow::bail!(
+                    "Cannot place {} in {} slot {key}: {reason}.",
+                    chosen.title,
+                    mode.label()
+                );
+            }
         }
         Ok(preset)
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use serde_json::json;
+
+    fn row(value: serde_json::Value) -> Row {
+        value.as_object().unwrap().clone()
+    }
+
+    fn fixture() -> SkillCatalog {
+        let nodes = [
+            ("starter", 1, "", 1, false),
+            ("branch", 0, "", 2, false),
+            ("extra", 0, "romance", 0, false),
+            ("isolated", 0, "", 1, true),
+            ("isolated_child", 0, "", 1, false),
+            ("backtrack", 0, "", 1, true),
+        ]
+        .map(|(key, starting, mode, minimum, can_use_children)| Node {
+            row: row(json!({
+                "key": key,
+                "character_skill_key": key,
+                "points_on_creation": starting,
+                "game_mode": mode,
+                "visible_in_ui": true,
+                "required_num_parents": minimum,
+                "can_meet_parent_requirment_with_children": can_use_children,
+            })),
+        });
+        let links = [
+            ("extra", "branch"),
+            ("starter", "branch"),
+            ("isolated", "isolated_child"),
+            ("backtrack", "starter"),
+        ]
+        .map(|(parent, child)| {
+            row(json!({
+                "parent_key": parent,
+                "child_key": child,
+                "link_type": "SUBSET_REQUIRED",
+            }))
+        });
+        let skills: BTreeMap<_, _> = nodes
+            .iter()
+            .map(|node| (node.skill(), 0))
+            .chain([("replace_at_rank_two", 1), ("beyond_max_rank", 10)])
+            .map(|(key, rank)| {
+                (
+                    key.into(),
+                    Skill {
+                        title: key.into(),
+                        description: String::new(),
+                        icon: None,
+                        rank,
+                        levels: 1,
+                    },
+                )
+            })
+            .collect();
+        SkillCatalog {
+            presets: vec![Preset {
+                row: row(json!({"key": "preset"})),
+                title: "Test preset".into(),
+                class: "Champion",
+                nodes: nodes.into(),
+                links: links.into(),
+            }],
+            available_skills: std::array::from_fn(|_| skills.keys().cloned().collect()),
+            skills,
+            defaults: BTreeMap::new(),
+        }
+    }
+
+    #[test]
+    fn picker_and_export_use_the_same_rank_and_link_checks() {
+        let catalog = fixture();
+        let preset = &catalog.presets[0];
+        for (slot, mode, rank, check) in [
+            ("starter", Mode::Romance, 1, Some("starting rank")),
+            ("starter", Mode::Romance, 2, None),
+            ("branch", Mode::Romance, 1, None),
+            ("branch", Mode::Historical, 1, Some("linked prerequisites")),
+            ("backtrack", Mode::Historical, 1, None),
+            ("isolated", Mode::Romance, 1, Some("linked prerequisites")),
+        ] {
+            let node = preset.nodes(mode).find(|node| node.key() == slot).unwrap();
+            let replacement = "replace_at_rank_two";
+            let options = catalog
+                .choices(preset, node, None, mode, rank)
+                .map(|(key, _)| key)
+                .collect::<BTreeSet<_>>();
+            assert!(!options.contains("beyond_max_rank"));
+            assert_eq!(
+                options.contains(replacement),
+                check.is_none(),
+                "{slot} {mode:?}"
+            );
+            let project = SkillTree {
+                preset: "preset".into(),
+                replacements: BTreeMap::from([(slot.into(), replacement.into())]),
+                starting_points: BTreeMap::new(),
+            };
+            let result = catalog.resolve(&project, mode, rank);
+            if let Some(message) = check {
+                assert!(result.err().unwrap().to_string().contains(message));
+            } else {
+                assert!(result.is_ok(), "{slot} {mode:?}");
+            }
+        }
     }
 }

@@ -37,10 +37,11 @@ impl SkillTrees {
         catalog: &SkillCatalog,
         build: &CharacterBuild,
         character: &str,
+        starting_rank: u8,
     ) -> Result<()> {
         for (&mode, project) in &build.skill_trees {
             let preset = catalog
-                .resolve(project, mode)
+                .resolve(project, mode, starting_rank)
                 .with_context(|| format!("Set {character}'s {} skill tree", mode.label()))?;
             let key = tree_key(character, mode);
             let mut set_row = preset.row.clone();
@@ -65,13 +66,9 @@ impl SkillTrees {
                 ids.insert(node.key(), id);
                 self.nodes.push(row);
             }
-            for link in &catalog.links {
-                let (Some(parent), Some(child)) = (
-                    ids.get(field(link, "parent_key")),
-                    ids.get(field(link, "child_key")),
-                ) else {
-                    continue;
-                };
+            for link in preset.links(mode) {
+                let parent = &ids[field(link, "parent_key")];
+                let child = &ids[field(link, "child_key")];
                 let mut row = link.clone();
                 set(&mut row, "parent_key", parent.as_str());
                 set(&mut row, "child_key", child.as_str());

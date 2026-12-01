@@ -8,10 +8,7 @@ use gpui_component::{
 use super::*;
 use crate::{
     config::SkillTree,
-    game::{
-        field,
-        skills::{Node, SkillCatalog},
-    },
+    game::skills::{Node, SkillCatalog},
     startpos::Mode,
 };
 
@@ -92,6 +89,13 @@ fn choose(
 }
 
 impl Editor {
+    pub(super) fn character_starting_rank(&self) -> u8 {
+        self.officer_editor
+            .as_ref()
+            .and_then(|editor| self.config.officers[editor.index].starting_rank)
+            .unwrap_or(1)
+    }
+
     pub(super) fn skill_catalog(&self) -> Result<&SkillCatalog, &str> {
         self.character_catalog()?
             .skills
@@ -106,6 +110,7 @@ impl Editor {
         };
         let build = self.character();
         let mode = self.attribute_mode;
+        let starting_rank = self.character_starting_rank();
         let saved = build.skill_trees.get(&mode);
         let preset = match saved {
             Some(project) => catalog.preset(&project.preset, mode),
@@ -213,7 +218,8 @@ impl Editor {
                 ))
                 .into_any_element();
         };
-        if let Some(error) = saved.and_then(|tree| catalog.resolve(tree, mode).err()) {
+        if let Some(error) = saved.and_then(|tree| catalog.resolve(tree, mode, starting_rank).err())
+        {
             view = view.child(notice(format!("{error:#}"), CINNABAR));
         }
         let nodes: Vec<_> = preset.nodes(mode).filter(|n| n.visible()).collect();
@@ -232,13 +238,14 @@ impl Editor {
                     .unwrap_or(key)
             };
             let mut candidates: Vec<_> = catalog
-                .choices(preset, node, saved, mode)
+                .choices(preset, node, saved, mode, starting_rank)
                 .map(|(key, skill)| Choice {
                     key: key.to_owned(),
                     label: skill.title.clone(),
                     search: format!("{key} {}", skill.description),
                 })
                 .collect();
+            let has_replacement = candidates.iter().any(|choice| choice.key != current);
             let mut titles = BTreeMap::new();
             for choice in &candidates {
                 *titles.entry(choice.label.clone()).or_insert(0) += 1;
@@ -246,6 +253,10 @@ impl Editor {
             for choice in &mut candidates {
                 if titles[&choice.label] > 1 {
                     choice.label = format!("{} · {}", choice.label, skill_variant(&choice.key));
+                }
+                let rank = catalog.skills[&choice.key].rank;
+                if rank > 0 {
+                    choice.label.push_str(&format!(" · Rank {}", rank + 1));
                 }
             }
             candidates.sort_by_cached_key(|choice| choice.label.to_lowercase());
@@ -256,7 +267,7 @@ impl Editor {
                 window,
                 cx,
                 format!(
-                    "{picker_id}-{}-{node_key}-{current}-{:?}",
+                    "{picker_id}-{}-{node_key}-{current}-{starting_rank}-{:?}",
                     preset.key(),
                     saved
                 ),
@@ -286,17 +297,7 @@ impl Editor {
                 .get(current)
                 .map(|skill| skill.description.as_str())
                 .unwrap_or("");
-            let requirements = catalog
-                .links
-                .iter()
-                .filter(|link| field(link, "child_key") == node.key())
-                .filter_map(|link| {
-                    nodes
-                        .iter()
-                        .find(|n| n.key() == field(link, "parent_key"))
-                        .map(|n| name(n.chosen(saved)))
-                })
-                .collect::<Vec<_>>();
+            let rules = preset.prerequisites(mode);
             details = details.child(
                 row_ui()
                     .items_center()
@@ -325,12 +326,40 @@ impl Editor {
                             .w(ui_length(300.))
                             .max_w_full()
                             .child(caption("Replace this skill"))
-                            .child(replacement),
+                            .child(replacement)
+                            .when(!has_replacement, |picker| {
+                                picker.child(caption("No compatible replacements for this slot."))
+                            }),
                     ),
             );
-            if !requirements.is_empty() {
+            let parent_names = |keys: &std::collections::BTreeSet<&str>| {
+                preset
+                    .nodes(mode)
+                    .filter(|n| keys.contains(n.key()))
+                    .map(|n| name(n.chosen(saved)))
+                    .collect::<Vec<_>>()
+                    .join(", ")
+            };
+            if node.starting_points(saved) > 0 {
                 details =
-                    details.child(caption(format!("Linked from {}", requirements.join(" · "))));
+                    details.child(caption(format!("Learned at starting rank {starting_rank}")));
+            } else if let Some(rule) = rules.get(node.key()) {
+                if !rule.required.is_empty() {
+                    details = details.child(caption(format!(
+                        "Learn all of {}",
+                        parent_names(&rule.required)
+                    )));
+                }
+                if rule.minimum > 0 {
+                    details = details.child(caption(format!(
+                        "Learn {} of these linked skills · {}",
+                        rule.minimum,
+                        parent_names(&rule.alternatives)
+                    )));
+                }
+            }
+            if let Some(skill) = catalog.skills.get(current).filter(|skill| skill.rank > 0) {
+                details = details.child(caption(format!("Requires rank {}", skill.rank + 1)));
             }
         } else {
             details = details.child(caption("Select a skill to preview it or choose a replacement. Starting skills are learned when the campaign opens."));

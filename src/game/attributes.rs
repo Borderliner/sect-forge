@@ -509,14 +509,14 @@ impl AttributeCatalog {
         overrides: &BTreeMap<Attribute, u16>,
         mode: Mode,
         equipment: &EquipmentCatalog,
-        skill_catalog: Option<&super::skills::SkillCatalog>,
+        skill_catalog: Option<(&super::skills::SkillCatalog, u8)>,
     ) -> Result<StartingAttributes> {
         let element = character.element();
         let (template, bases) =
             self.starting_bases(element, officer_gender, legendary, overrides, mode)?;
         let skills = if let Some(tree) = character.skill_trees.get(&mode) {
-            let catalog = skill_catalog.context("Missing campaign skill trees")?;
-            let preset = catalog.resolve(tree, mode)?;
+            let (catalog, starting_rank) = skill_catalog.context("Missing campaign skill trees")?;
+            let preset = catalog.resolve(tree, mode, starting_rank)?;
             let mut points = Points::default();
             for (node, skill) in preset.starting(mode, tree) {
                 if let Some(bonus) = self
