@@ -89,6 +89,16 @@ impl Editor {
         }
     }
 
+    /// The founder's starting attributes, as the editor previews them.
+    pub(super) fn founder_attributes(&self) -> Result<StartingAttributes, String> {
+        self.attributes_for(
+            &self.config.character,
+            None,
+            self.config.legendary_founder,
+            &self.config.founder_attributes,
+        )
+    }
+
     /// Starting attributes of a starting officer, as the editor previews them.
     pub(super) fn officer_attributes(
         &self,

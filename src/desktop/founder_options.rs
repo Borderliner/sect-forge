@@ -39,6 +39,8 @@ pub(super) fn new_officer(library_id: uuid::Uuid) -> Officer {
 pub(super) enum CardOpens {
     Court(usize),
     Library(uuid::Uuid),
+    /// The founder, edited on the Founder page.
+    Founder,
 }
 
 pub(super) struct OfficerEditor {
@@ -821,6 +823,31 @@ impl Editor {
                             })),
                     ),
             )
+            // The faction leader, always first and in a section of their own.
+            .child(
+                col()
+                    .gap_2()
+                    .child(self.heading("Faction leader", 20.))
+                    .child({
+                        let founder = self
+                            .founder_snapshot()
+                            .unwrap_or_else(|_| self.config.founder_as_officer(false));
+                        self.officer_card("founder", &founder, CardOpens::Founder, Vec::new(), cx)
+                    }),
+            )
+            .child(
+                col()
+                    .gap_2()
+                    .child(self.heading("Officers", 20.))
+                    // Search and sort as in the Officer Library.
+                    .child(self.search_box())
+                    .child(self.officer_sort_buttons(
+                        "court",
+                        self.court_sort,
+                        |s, sort| s.court_sort = sort,
+                        cx,
+                    )),
+            )
             .children(self.config.historical_officers.iter().map(|key| {
                 let roster = catalog.and_then(|r| r.as_ref().ok());
                 let person = roster.and_then(|r| r.recruits.get(key));
@@ -850,47 +877,58 @@ impl Editor {
                         ),
                 )
             }))
-            .children(self.config.officers.iter().enumerate().map(|(index, o)| {
-                let buttons = vec![
-                    control(format!("edit-officer-{index}"), false)
-                        .child("Edit character")
-                        .on_click(cx.listener(move |s, _, window, cx| {
-                            cx.stop_propagation();
-                            s.edit_officer(index, window, cx)
-                        }))
-                        .into_any_element(),
-                    control(format!("save-officer-{index}"), false)
-                        .child("Save to library")
-                        .on_click(cx.listener(move |s, _, _, cx| {
-                            cx.stop_propagation();
-                            s.save_to_officer_library(Some(index), cx);
-                        }))
-                        .into_any_element(),
-                    control(format!("promote-officer-{index}"), false)
-                        .child("Make founder")
-                        .on_click(cx.listener(move |s, _, window, cx| {
-                            cx.stop_propagation();
-                            if let Some(officer) = s.config.officers.get(index).cloned() {
-                                s.promote_officer(officer, Some(index), window, cx);
-                            }
-                        }))
-                        .into_any_element(),
-                    control(format!("remove-officer-{index}"), false)
-                        .child("Remove")
-                        .on_click(cx.listener(move |s, _, _, cx| {
-                            cx.stop_propagation();
-                            s.config.officers.remove(index);
-                            crate::relationships::remove_officer(
-                                &mut s.config.relationships,
-                                index,
-                            );
-                            s.relationship_editor.clear_selection();
-                            s.edited(cx);
-                        }))
-                        .into_any_element(),
-                ];
-                self.officer_card(&format!("officer-{index}"), o, CardOpens::Court(index), buttons, cx)
-            }))
+            .children({
+                let query = self.query(cx);
+                let court: Vec<(usize, &Officer)> = self
+                    .config
+                    .officers
+                    .iter()
+                    .enumerate()
+                    .filter(|(_, o)| {
+                        let class = CLASSES
+                            .iter()
+                            .find(|c| c.0 == o.subtype)
+                            .map_or("", |c| c.1);
+                        super::matches_text(&query, &[&o.name(), class, &o.title])
+                    })
+                    .collect();
+                self.sort_officers(court, |entry| entry.1, self.court_sort)
+                    .into_iter()
+                    .map(|(index, o)| {
+                        let buttons = vec![
+                            control(format!("promote-officer-{index}"), false)
+                                .child("Make founder")
+                                .on_click(cx.listener(move |s, _, window, cx| {
+                                    cx.stop_propagation();
+                                    if let Some(officer) = s.config.officers.get(index).cloned() {
+                                        s.promote_officer(officer, Some(index), window, cx);
+                                    }
+                                }))
+                                .into_any_element(),
+                            control(format!("remove-officer-{index}"), false)
+                                .child("Remove from court")
+                                .on_click(cx.listener(move |s, _, _, cx| {
+                                    cx.stop_propagation();
+                                    s.config.officers.remove(index);
+                                    crate::relationships::remove_officer(
+                                        &mut s.config.relationships,
+                                        index,
+                                    );
+                                    s.relationship_editor.clear_selection();
+                                    s.edited(cx);
+                                }))
+                                .into_any_element(),
+                        ];
+                        self.officer_card(
+                            &format!("officer-{index}"),
+                            o,
+                            CardOpens::Court(index),
+                            buttons,
+                            cx,
+                        )
+                    })
+                    .collect::<Vec<_>>()
+            })
             .into_any_element()
     }
 
@@ -899,6 +937,7 @@ impl Editor {
         match opens {
             CardOpens::Court(index) => self.edit_officer(index, window, cx),
             CardOpens::Library(id) => self.edit_saved_officer(id, window, cx),
+            CardOpens::Founder => self.change_page(super::Page::Founder, window, cx),
         }
     }
 
@@ -968,7 +1007,10 @@ impl Editor {
                                     .w(px(super::attribute_preview::STATS_WIDTH * factor))
                                     .flex_shrink_0()
                                     .child(self.attribute_block(
-                                        self.officer_attributes(o),
+                                        match opens {
+                                            CardOpens::Founder => self.founder_attributes(),
+                                            _ => self.officer_attributes(o),
+                                        },
                                         false,
                                         scope,
                                         cx,

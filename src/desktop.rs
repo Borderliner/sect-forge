@@ -311,6 +311,8 @@ struct Editor {
     library_edit: Option<(uuid::Uuid, Config)>,
     /// The Officer Library's sort: the stat (`None` for the total) and whether ascending.
     library_sort: Option<(Option<crate::config::Attribute>, bool)>,
+    /// How Starting officers sorts the court.
+    court_sort: Option<(Option<crate::config::Attribute>, bool)>,
     workshop_scroll: ScrollHandle,
     scale_factor: f32,
     app_icon: Option<Arc<RenderImage>>,
@@ -606,6 +608,7 @@ impl Editor {
             character_snapshot: None,
             library_edit: None,
             library_sort: None,
+            court_sort: None,
             popup_drag: None,
             workshop_scroll: ScrollHandle::new(),
             scale_factor: window.scale_factor(),

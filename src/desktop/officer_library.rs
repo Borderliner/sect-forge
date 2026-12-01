@@ -254,7 +254,7 @@ fn matches_saved_officer(officer: &Officer, id: Uuid) -> bool {
 }
 
 impl Editor {
-    fn founder_snapshot(&self) -> Result<Officer> {
+    pub(super) fn founder_snapshot(&self) -> Result<Officer> {
         let female = match self.config.art_set.as_str() {
             "" | BASE_ART if self.config.portrait_pack.is_none() => false,
             _ => self.founder_gender().context(
@@ -441,9 +441,16 @@ impl Editor {
         self.report_officer_action(result, cx);
     }
 
-    /// Sort buttons under the library's search box. A first click sorts ascending; clicking
-    /// the active button again flips the direction.
-    fn library_sort_buttons(&self, cx: &mut Context<Self>) -> Div {
+    /// Sort buttons for an officer list, shared by the Officer Library and Starting
+    /// officers. A first click sorts ascending; clicking the active button again flips the
+    /// direction. `current` is the list's sort and `set` stores a new one.
+    pub(super) fn officer_sort_buttons(
+        &self,
+        scope: &str,
+        current: Option<(Option<Attribute>, bool)>,
+        set: fn(&mut Editor, Option<(Option<Attribute>, bool)>),
+        cx: &mut Context<Self>,
+    ) -> Div {
         let keys = [
             ("Total", None),
             ("Expertise", Some(Attribute::Expertise)),
@@ -458,7 +465,7 @@ impl Editor {
             .flex_wrap()
             .child(caption("Sort:"))
             .children(keys.into_iter().map(|(label, stat)| {
-                let active = self.library_sort.filter(|(key, _)| *key == stat);
+                let active = current.filter(|(key, _)| *key == stat);
                 let text = match active {
                     Some((_, true)) => format!("{label} ▲"),
                     Some((_, false)) => format!("{label} ▼"),
@@ -469,7 +476,7 @@ impl Editor {
                 let accent = stat
                     .and_then(|attribute| Attribute::ALL.iter().position(|a| *a == attribute))
                     .map_or(0xf2efe6, |index| super::attribute_preview::BAR_COLOURS[index]);
-                control(format!("library-sort-{label}"), active.is_some())
+                control(format!("{scope}-sort-{label}"), active.is_some())
                     .border_color(gpui::rgb(accent))
                     .when(active.is_some(), |button| {
                         button
@@ -478,14 +485,49 @@ impl Editor {
                     })
                     .child(text)
                     .on_click(cx.listener(move |s, _, _, cx| {
-                        s.library_sort = match s.library_sort {
+                        let next = match current {
                             Some((key, ascending)) if key == stat => Some((stat, !ascending)),
                             _ => Some((stat, true)),
                         };
+                        set(s, next);
                         s.set_results_page(0);
                         cx.notify();
                     }))
             }))
+    }
+
+    /// Orders an officer list by `sort` (an attribute or the total, and direction), as the
+    /// sort buttons choose. Equal values keep their order; officers without stats go last.
+    pub(super) fn sort_officers<T>(
+        &self,
+        entries: Vec<T>,
+        officer: impl Fn(&T) -> &Officer,
+        sort: Option<(Option<Attribute>, bool)>,
+    ) -> Vec<T> {
+        let Some((stat, ascending)) = sort else {
+            return entries;
+        };
+        let value = |officer: &Officer| {
+            self.officer_attributes(officer).ok().map(|preview| match stat {
+                Some(attribute) => {
+                    let index = Attribute::ALL.iter().position(|a| *a == attribute).unwrap_or(0);
+                    preview.total[index]
+                }
+                None => preview.total.iter().sum(),
+            })
+        };
+        let mut keyed: Vec<_> = entries
+            .into_iter()
+            .map(|entry| (value(officer(&entry)), entry))
+            .collect();
+        keyed.sort_by(|(a, _), (b, _)| match (a, b) {
+            (Some(a), Some(b)) if ascending => a.total_cmp(b),
+            (Some(a), Some(b)) => b.total_cmp(a),
+            (Some(_), None) => std::cmp::Ordering::Less,
+            (None, Some(_)) => std::cmp::Ordering::Greater,
+            (None, None) => std::cmp::Ordering::Equal,
+        });
+        keyed.into_iter().map(|(_, entry)| entry).collect()
     }
 
     pub(super) fn officer_library(&self, cx: &mut Context<Self>) -> AnyElement {
@@ -505,28 +547,7 @@ impl Editor {
                     .then_some((id, officer, class))
             })
             .collect::<Vec<_>>();
-        let mut entries = entries;
-        if let Some((stat, ascending)) = self.library_sort {
-            let value = |officer: &Officer| {
-                self.officer_attributes(officer).ok().map(|preview| match stat {
-                    Some(attribute) => {
-                        let index = Attribute::ALL.iter().position(|a| *a == attribute).unwrap_or(0);
-                        preview.total[index]
-                    }
-                    None => preview.total.iter().sum(),
-                })
-            };
-            let mut keyed: Vec<_> = entries.into_iter().map(|e| (value(e.1), e)).collect();
-            // Stable, so equal values keep name order; officers without stats go last.
-            keyed.sort_by(|(a, _), (b, _)| match (a, b) {
-                (Some(a), Some(b)) if ascending => a.total_cmp(b),
-                (Some(a), Some(b)) => b.total_cmp(a),
-                (Some(_), None) => std::cmp::Ordering::Less,
-                (None, Some(_)) => std::cmp::Ordering::Greater,
-                (None, None) => std::cmp::Ordering::Equal,
-            });
-            entries = keyed.into_iter().map(|(_, e)| e).collect();
-        }
+        let entries = self.sort_officers(entries, |entry| entry.1, self.library_sort);
         let page = self.catalog_page(Catalog::Characters, entries.len());
         self.catalog_column()
             .gap_2()
@@ -551,7 +572,12 @@ impl Editor {
             )
             .child(body("Saved characters are available across projects. Add a copy to your court or make one your founder."))
             .child(self.search_box())
-            .child(self.library_sort_buttons(cx))
+            .child(self.officer_sort_buttons(
+                "library",
+                self.library_sort,
+                |s, sort| s.library_sort = sort,
+                cx,
+            ))
             .child(self.pagination(Catalog::Characters, page, cx))
             .child(self.catalog_results(
                 Catalog::Characters,
