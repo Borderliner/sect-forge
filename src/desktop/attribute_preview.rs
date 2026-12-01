@@ -230,9 +230,9 @@ impl Editor {
                     .size_full()
                     .flex()
                     .when_some(art.clone(), |frame, art| {
-                        // Fill the whole area, cropping the sides, so every portrait shows at the
-                        // same size.
-                        frame.child(picture(Some(art), "◇", ObjectFit::Cover))
+                        // Fit the whole figure; portraits are trimmed to it, so they show at a
+                        // similar size without cropping.
+                        frame.child(picture(Some(art), "◇", ObjectFit::Contain))
                     })
                     .when(art.is_none(), |frame| {
                         frame
