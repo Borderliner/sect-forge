@@ -1983,7 +1983,7 @@ impl Editor {
             let o = &self.config.officers[e.index];
             view = view.child(
                 row_ui()
-                    .items_center()
+                    .items_end()
                     .gap_3()
                     .child(
                         control("back-to-officers", false)
@@ -1992,18 +1992,38 @@ impl Editor {
                                 s.return_to_officers(window, cx);
                             })),
                     )
-                    .child(self.heading(format!("{} {}", o.surname, o.forename), 28.)),
+                    .child(
+                        col()
+                            .gap_2()
+                            .child(self.character_portrait_button(cx))
+                            .child(self.heading(format!("{} {}", o.surname, o.forename), 28.)),
+                    ),
             );
         } else if catalog {
-            view = view.child(self.heading(
-                format!("Founder · {} {}", self.config.surname, self.config.forename),
-                24.,
-            ));
+            view = view.child(
+                col()
+                    .gap_2()
+                    .child(self.character_portrait_button(cx))
+                    .child(self.heading(
+                        format!("Founder · {} {}", self.config.surname, self.config.forename),
+                        24.,
+                    )),
+            );
         } else {
-            view = view.child(self.header(
-                "Founding leader",
-                "Set your founder’s age, class, appearance, traits and starting equipment.",
-            ));
+            view = view
+                .child(self.header(
+                    "Founding leader",
+                    "Set your founder’s age, class, appearance, traits and starting equipment.",
+                ))
+                .child(
+                    col()
+                        .gap_2()
+                        .child(self.character_portrait_button(cx))
+                        .child(self.heading(
+                            format!("{} {}", self.config.surname, self.config.forename),
+                            24.,
+                        )),
+                );
         }
         view.child(
             row_ui()
@@ -2045,6 +2065,53 @@ impl Editor {
             CharacterTab::Career => self.career_picker(window, cx),
         })
         .into_any_element()
+    }
+
+    /// The edited character's portrait. Clicking it opens their Portrait tab.
+    fn character_portrait_button(&self, cx: &mut Context<Self>) -> Stateful<Div> {
+        let character = self.character();
+        let armour = character
+            .starting_ancillaries
+            .get("armour")
+            .map(String::as_str);
+        let art = self
+            .assigned_portrait(character)
+            .and_then(|(portrait, gallery)| gallery.image(portrait, armour));
+        let has_art = art.is_some();
+        let factor = self.text_size.factor();
+        control("character-portrait", self.character_tab() == CharacterTab::Portrait)
+            .w(px(84. * factor))
+            .h(px(104. * factor))
+            .p_0()
+            .flex_col()
+            .overflow_hidden()
+            .bg(rgb(INK))
+            .child(if has_art {
+                div()
+                    .size_full()
+                    .flex()
+                    .child(picture(art, "◇", ObjectFit::Contain))
+            } else {
+                col()
+                    .size_full()
+                    .items_center()
+                    .justify_center()
+                    .gap_1()
+                    .child(div().text_color(rgb(MUTED)).child("◇"))
+                    .child(caption("Choose portrait"))
+            })
+            .tooltip(|window, cx| {
+                gpui_component::tooltip::Tooltip::new("Change portrait").build(window, cx)
+            })
+            .on_click(cx.listener(|this, _, window, cx| {
+                match this.officer_editor.as_mut() {
+                    Some(editor) => editor.tab = CharacterTab::Portrait,
+                    None => this.founder_tab = CharacterTab::Portrait,
+                }
+                this.clear_search(window, cx);
+                this.motion += 1;
+                cx.notify();
+            }))
     }
 
     fn founder_identity(&self, cx: &mut Context<Self>) -> Div {
