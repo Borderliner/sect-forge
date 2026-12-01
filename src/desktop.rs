@@ -2053,7 +2053,7 @@ impl Editor {
         } else {
             col().gap_5()
         };
-        // Top left: back to the officer list (for officers) and saving to the library.
+        // Back to the officer list (officers) on the left; saving to the library on the right.
         let index = officer.map(|editor| editor.index);
         view = view
             .child(
@@ -2069,6 +2069,7 @@ impl Editor {
                                 })),
                         )
                     })
+                    .child(div().flex_1())
                     .child(
                         Button::new("save-to-library")
                             .label("Save to officer library")
