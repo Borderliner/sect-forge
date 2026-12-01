@@ -7,9 +7,11 @@ use uuid::Uuid;
 
 use super::{
     CINNABAR, CLASSES, Catalog, CharacterTab, Editor, Gender, JADE, Page, body, caption, col,
-    folders, matches_text, row_ui,
+    control, folders, matches_text, row_ui,
 };
-use crate::config::{BASE_ART, DEFAULT_OFFICER_AGE, MAX_OFFICERS, Officer, app_dir};
+use crate::config::{
+    Attribute, BASE_ART, DEFAULT_OFFICER_AGE, MAX_OFFICERS, Officer, app_dir,
+};
 
 #[derive(Clone, Copy, PartialEq, Eq)]
 pub(super) enum CourtView {
@@ -439,6 +441,42 @@ impl Editor {
         self.report_officer_action(result, cx);
     }
 
+    /// Sort buttons under the library's search box. A first click sorts ascending; clicking
+    /// the active button again flips the direction.
+    fn library_sort_buttons(&self, cx: &mut Context<Self>) -> Div {
+        let keys = [
+            ("Total", None),
+            ("Expertise", Some(Attribute::Expertise)),
+            ("Resolve", Some(Attribute::Resolve)),
+            ("Cunning", Some(Attribute::Cunning)),
+            ("Instinct", Some(Attribute::Instinct)),
+            ("Authority", Some(Attribute::Authority)),
+        ];
+        row_ui()
+            .gap_2()
+            .items_center()
+            .flex_wrap()
+            .child(caption("Sort:"))
+            .children(keys.into_iter().map(|(label, stat)| {
+                let active = self.library_sort.filter(|(key, _)| *key == stat);
+                let text = match active {
+                    Some((_, true)) => format!("{label} ▲"),
+                    Some((_, false)) => format!("{label} ▼"),
+                    None => label.to_owned(),
+                };
+                control(format!("library-sort-{label}"), active.is_some())
+                    .child(text)
+                    .on_click(cx.listener(move |s, _, _, cx| {
+                        s.library_sort = match s.library_sort {
+                            Some((key, ascending)) if key == stat => Some((stat, !ascending)),
+                            _ => Some((stat, true)),
+                        };
+                        s.set_results_page(0);
+                        cx.notify();
+                    }))
+            }))
+    }
+
     pub(super) fn officer_library(&self, cx: &mut Context<Self>) -> AnyElement {
         let query = self.query(cx);
         let founder_id = self.founder_library_id();
@@ -456,6 +494,28 @@ impl Editor {
                     .then_some((id, officer, class))
             })
             .collect::<Vec<_>>();
+        let mut entries = entries;
+        if let Some((stat, ascending)) = self.library_sort {
+            let value = |officer: &Officer| {
+                self.officer_attributes(officer).ok().map(|preview| match stat {
+                    Some(attribute) => {
+                        let index = Attribute::ALL.iter().position(|a| *a == attribute).unwrap_or(0);
+                        preview.total[index]
+                    }
+                    None => preview.total.iter().sum(),
+                })
+            };
+            let mut keyed: Vec<_> = entries.into_iter().map(|e| (value(e.1), e)).collect();
+            // Stable, so equal values keep name order; officers without stats go last.
+            keyed.sort_by(|(a, _), (b, _)| match (a, b) {
+                (Some(a), Some(b)) if ascending => a.total_cmp(b),
+                (Some(a), Some(b)) => b.total_cmp(a),
+                (Some(_), None) => std::cmp::Ordering::Less,
+                (None, Some(_)) => std::cmp::Ordering::Greater,
+                (None, None) => std::cmp::Ordering::Equal,
+            });
+            entries = keyed.into_iter().map(|(_, e)| e).collect();
+        }
         let page = self.catalog_page(Catalog::Characters, entries.len());
         self.catalog_column()
             .gap_2()
@@ -480,6 +540,7 @@ impl Editor {
             )
             .child(body("Saved characters are available across projects. Add a copy to your court or make one your founder."))
             .child(self.search_box())
+            .child(self.library_sort_buttons(cx))
             .child(self.pagination(Catalog::Characters, page, cx))
             .child(self.catalog_results(
                 Catalog::Characters,
