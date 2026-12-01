@@ -4,6 +4,11 @@ use crate::portraits::words;
 use crate::startpos::Mode;
 use gpui::FontWeight;
 
+/// In-game attribute bar and badge colours, in `Attribute::ALL` order
+/// (Authority, Expertise, Resolve, Instinct, Cunning).
+const BAR_COLOURS: [u32; 5] = [0xb8902e, 0x6c6c9c, 0x6b8f3a, 0xa83c2c, 0x2f6ea6];
+const BADGE_COLOURS: [u32; 5] = [0xc4952c, 0x3f4177, 0x6a8b2c, 0xb3432e, 0x2b6aa8];
+
 /// Attribute colours in `Attribute::ALL` order, matching each attribute's class.
 pub(super) const ATTRIBUTE_COLOURS: [u32; 5] = [
     CLASSES[2].3,
@@ -156,7 +161,7 @@ impl Editor {
                     }))
             }),
         );
-        let block = col().pt_1().gap_0();
+        let block = col().pt_1().gap_1();
         let preview = match self.current_attributes() {
             Ok(preview) => preview,
             Err(why) => {
@@ -169,7 +174,6 @@ impl Editor {
         let rows = ORDER.map(|i| {
             let attribute = Attribute::ALL[i];
             let value = preview.total[i];
-            let colour = ATTRIBUTE_COLOURS[i];
             let label = words(attribute.db_key("romance")).to_uppercase();
             let lines: Vec<(String, String)> = preview
                 .sources()
@@ -194,70 +198,83 @@ impl Editor {
             // from the left, as the game does.
             let base = (value.min(100.) / 100.).clamp(0., 1.) as f32;
             let extra = ((value - 100.) / 100.).clamp(0., 1.) as f32;
+            let bar = BAR_COLOURS[i];
+            // As in the game: the element badge spans the label and the bar beside it.
             row_ui()
                 .id(SharedString::from(format!("attribute-bar-{i}")))
-                .h(ui_length(20.))
-                .gap_2()
                 .items_center()
+                .gap_2()
                 .child(
                     div()
-                        .size(ui_length(18.))
+                        .size(ui_length(30.))
                         .flex_shrink_0()
                         .rounded_full()
-                        .border_1()
-                        .border_color(rgb(PAPER))
-                        .bg(rgb(colour))
+                        .border_2()
+                        .border_color(rgb(0xd8c9a3))
+                        .bg(rgb(BADGE_COLOURS[i]))
                         .flex()
                         .items_center()
                         .justify_center()
-                        .text_size(ui_length(10.))
+                        .text_size(ui_length(14.))
                         .text_color(rgb(0xffffff))
                         .child(GLYPHS[i]),
                 )
                 .child(
-                    caption(label)
-                        .w(ui_length(74.))
-                        .flex_shrink_0()
-                        .text_size(ui_length(10.))
-                        .text_color(rgb(PAPER)),
-                )
-                .child(
-                    div()
-                        .relative()
+                    col()
                         .flex_1()
-                        .h(px(8.))
+                        .min_w_0()
                         .child(
-                            div()
-                                .absolute()
-                                .left_0()
-                                .right_0()
-                                .top(px(2.5))
-                                .h(px(3.))
-                                .bg(rgb(0x4a4d47))
-                                .child(div().h_full().w(relative(base)).bg(rgb(colour))),
+                            caption(label)
+                                .text_size(ui_length(11.))
+                                .line_height(ui_length(14.))
+                                .text_color(rgb(PAPER)),
                         )
-                        .when(extra > 0., |bar| {
-                            bar.child(
-                                div()
-                                    .absolute()
-                                    .left_0()
-                                    .top_0()
-                                    .h_full()
-                                    .w(relative(extra))
-                                    .rounded(px(1.))
-                                    .border_1()
-                                    .border_color(rgb(PAPER))
-                                    .bg(rgb(colour)),
-                            )
-                        }),
-                )
-                .child(
-                    body(format!("{value}"))
-                        .w(ui_length(30.))
-                        .flex_shrink_0()
-                        .text_size(ui_length(12.))
-                        .text_color(rgb(if value > 100. { GOLD } else { PAPER }))
-                        .font_weight(FontWeight::BOLD),
+                        .child(
+                            row_ui()
+                                .items_center()
+                                .gap_2()
+                                .child(
+                                    div()
+                                        .relative()
+                                        .flex_1()
+                                        .h(px(8.))
+                                        .child(
+                                            div()
+                                                .absolute()
+                                                .left_0()
+                                                .right_0()
+                                                .top(px(2.5))
+                                                .h(px(3.))
+                                                .bg(rgb(0x77776f))
+                                                .child(
+                                                    div()
+                                                        .h_full()
+                                                        .w(relative(base))
+                                                        .bg(rgb(bar)),
+                                                ),
+                                        )
+                                        .when(extra > 0., |track| {
+                                            track.child(
+                                                div()
+                                                    .absolute()
+                                                    .left_0()
+                                                    .top_0()
+                                                    .h_full()
+                                                    .w(relative(extra))
+                                                    .bg(rgb(bar)),
+                                            )
+                                        }),
+                                )
+                                .child(
+                                    body(format!("{value}"))
+                                        .w(ui_length(30.))
+                                        .flex_shrink_0()
+                                        .text_size(ui_length(12.))
+                                        .line_height(ui_length(14.))
+                                        .text_color(rgb(if value > 100. { GOLD } else { PAPER }))
+                                        .font_weight(FontWeight::BOLD),
+                                ),
+                        ),
                 )
                 .tooltip(card.builder())
         });
