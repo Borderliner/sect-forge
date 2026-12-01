@@ -10,6 +10,7 @@ use crate::{
         historical_officers::{CAMPAIGN_ADULT_AGE, EARLY_RECRUIT_AGE},
         rows, set,
     },
+    startpos::Mode,
     trom,
 };
 
@@ -171,18 +172,19 @@ pub(super) fn write(
             set(&mut row, "voiceover_actor", voice);
         }
         new_templates.push(row);
-        for mode in ["historical", "romance"] {
+        for mode in Mode::ALL {
             let mut row = modes
                 .iter()
                 .find(|row| {
                     field(row, "character_generation_template") == field(donor, "key")
-                        && field(row, "game_mode") == mode
+                        && field(row, "game_mode") == mode.key()
                 })
-                .with_context(|| format!("Missing {mode} officer template for {element}"))?
+                .with_context(|| format!("Missing {} officer template for {element}", mode.key()))?
                 .clone();
             set(&mut row, "character_generation_template", key.as_str());
             set(&mut row, "min_rank", 0);
             set(&mut row, "max_rank", 0);
+            super::skill_trees::assign(&mut row, &key, &officer.character, mode);
             if officer.legendary || !officer.attributes.is_empty() {
                 super::set_character_attributes(
                     retail,

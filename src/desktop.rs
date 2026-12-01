@@ -50,6 +50,7 @@ use portrait_picker::Gallery;
 mod name_generator;
 mod officer_library;
 mod relationship_editor;
+mod skill_editor;
 mod text_size;
 use text_size::{TextSize, ui_length};
 #[cfg(windows)]
@@ -155,6 +156,7 @@ struct CharacterCatalog {
     attributes: Result<game::attributes::AttributeCatalog, String>,
     traits: Result<Vec<Trait>, String>,
     equipment: Result<EquipmentCatalog, String>,
+    skills: Result<game::skills::SkillCatalog, String>,
 }
 
 impl CharacterCatalog {
@@ -164,6 +166,9 @@ impl CharacterCatalog {
             attributes: data.attributes().map_err(|e| format!("{e:#}")),
             traits: data.traits().map_err(|e| format!("{e:#}")),
             equipment: data.equipment().map_err(|e| format!("{e:#}")),
+            skills: game
+                .skill_trees(packs.as_slice().as_flattened())
+                .map_err(|e| format!("{e:#}")),
         })
     }
 }
@@ -196,6 +201,7 @@ enum CharacterTab {
     Traits,
     Loadout,
     Career,
+    Skills,
 }
 
 #[derive(Clone, Copy)]
@@ -245,6 +251,7 @@ struct Editor {
     slot: &'static str,
     equipment_filters: EquipmentFilters,
     attribute_mode: crate::startpos::Mode,
+    skill_node: Option<String>,
     attribute_breakdown: bool,
     trait_category: Option<TraitCategory>,
     trait_view: CatalogView,
@@ -503,6 +510,7 @@ impl Editor {
             slot: "weapon",
             equipment_filters: EquipmentFilters::default(),
             attribute_mode: crate::startpos::Mode::Romance,
+            skill_node: None,
             attribute_breakdown: false,
             trait_category: None,
             trait_view: CatalogView::List,
@@ -1931,6 +1939,7 @@ impl Editor {
             (CharacterTab::Portrait, "Portrait"),
             (CharacterTab::Traits, "Traits"),
             (CharacterTab::Loadout, "Equipment"),
+            (CharacterTab::Skills, "Skill tree"),
         ];
         let officer = self.officer_editor.as_ref();
         let selected_tab = self.character_tab();
@@ -1989,6 +1998,7 @@ impl Editor {
                                 None => this.founder_tab = tab,
                             }
                             this.clear_search(window, cx);
+                            this.skill_node = None;
                             this.motion += 1;
                             cx.notify();
                         }))
@@ -2004,6 +2014,7 @@ impl Editor {
             CharacterTab::Traits => self.traits(window, cx),
             CharacterTab::Loadout => self.equipment(window, cx),
             CharacterTab::Career => self.career_picker(window, cx),
+            CharacterTab::Skills => self.skill_editor(window, cx),
         })
         .into_any_element()
     }

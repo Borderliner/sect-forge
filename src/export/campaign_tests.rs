@@ -82,12 +82,12 @@ fn check_character_catalog(
         for mode in Mode::ALL {
             let base = BTreeMap::new();
             for gender in [None, Some(false), Some(true)] {
-                let initial = stats.preview(&build, gender, false, &base, mode, &items)?;
+                let initial = stats.preview(&build, gender, false, &base, mode, &items, None)?;
                 let reference = stats.class_defaults(build.element(), gender, false, mode)?;
                 assert_eq!(reference.map(|v| v as f64), initial.base);
                 let legendary_reference =
                     stats.class_defaults(build.element(), gender, true, mode)?;
-                let legendary = stats.preview(&build, gender, true, &base, mode, &items)?;
+                let legendary = stats.preview(&build, gender, true, &base, mode, &items, None)?;
                 assert_eq!(legendary_reference.map(|v| v as f64), legendary.base);
                 assert!(initial.total.iter().all(|v| v.is_finite() && *v >= 5.));
                 if trom && class == "3k_general_wood" && gender.is_none() {
@@ -104,7 +104,7 @@ fn check_character_catalog(
                     let custom = BTreeMap::from([(Attribute::Resolve, 197)]);
                     assert_eq!(
                         stats
-                            .preview(&build, gender, true, &custom, mode, &items)?
+                            .preview(&build, gender, true, &custom, mode, &items, None)?
                             .base[2],
                         197.
                     );
@@ -124,7 +124,7 @@ fn check_character_catalog(
             .insert("mount".into(), "3k_main_ancillary_mount_red_hare".into());
         let boosted = BTreeMap::from([(Attribute::Resolve, 197)]);
         for mode in Mode::ALL {
-            let picked = stats.preview(&build, Some(false), false, &boosted, mode, &items)?;
+            let picked = stats.preview(&build, Some(false), false, &boosted, mode, &items, None)?;
             assert!(!picked.rolled_traits);
             if !trom && !expanded {
                 assert_eq!(picked.traits, [6., 0., 2., 0., 0.]);
@@ -133,7 +133,7 @@ fn check_character_catalog(
                 if class == "3k_general_wood" {
                     assert_eq!(picked.gear, [0., 3., 4., 17., 0.]);
                     let override_legendary =
-                        stats.preview(&build, None, true, &boosted, mode, &items)?;
+                        stats.preview(&build, None, true, &boosted, mode, &items, None)?;
                     assert_eq!(override_legendary.base[2], 197.);
                 }
             }
@@ -242,6 +242,7 @@ fn white_lotus_keeps_its_starting_city_when_migrated() -> Result<()> {
 #[ignore = "requires installed Three Kingdoms, TROM 5.2 and 190 Expanded packs"]
 fn export_against_installed_campaigns() -> Result<()> {
     use crate::relationships::{Person, Relationship, Tie};
+    use crate::{config::SkillTree, game::skills};
     let game = Game::open(&game::discover_game().context("Three Kingdoms installation")?)?;
     let out = tempfile::tempdir()?;
     let sample: Config = serde_json::from_str(include_str!("../../configs/white_lotus.json"))?;
@@ -266,6 +267,12 @@ fn export_against_installed_campaigns() -> Result<()> {
             Vec::new()
         };
         check_character_catalog(&game, &overlays, trom_compat, expanded_compat)?;
+        let skill_overlays = overlays
+            .iter()
+            .map(|p| game::open_pack(p))
+            .collect::<Result<Vec<_>>>()?;
+        let skill_sources: Vec<_> = skill_overlays.iter().collect();
+        let skill_catalog = game.skill_trees(&skill_sources)?;
         let roster = crate::relationships::Roster::read(&game, &overlays)?;
         assert_eq!(roster.recruits[EMPRESS_HE].name, "Empress He");
         assert!(!roster.people.contains_key(EMPRESS_HE));
@@ -352,6 +359,33 @@ fn export_against_installed_campaigns() -> Result<()> {
         config
             .starting_ancillaries
             .insert("armour".into(), ZHAO_ARMOUR.into());
+        for mode in Mode::ALL {
+            let zhao = skill_catalog
+                .preset("3k_main_skillset_historical_zhao_yun", mode)
+                .context("Zhao Yun's skill tree")?;
+            let starting = zhao
+                .nodes(mode)
+                .find(|n| n.visible() && n.points() > 0)
+                .context("Zhao Yun's starting node")?;
+            let (replacement, _) = skill_catalog
+                .choices(zhao, starting, None, mode)
+                .find(|(key, _)| *key != starting.skill())
+                .context("Replacement starting skill")?;
+            config.character.skill_trees.insert(
+                mode,
+                SkillTree {
+                    preset: zhao.key().into(),
+                    replacements: BTreeMap::from([(starting.key().into(), replacement.into())]),
+                },
+            );
+            config.officers[0].skill_trees.insert(
+                mode,
+                SkillTree {
+                    preset: "3k_main_skillset_historical_liu_bei".into(),
+                    replacements: BTreeMap::new(),
+                },
+            );
+        }
         let mut empress = Config::default().founder_as_officer(true);
         empress.subtype = "3k_general_earth".into();
         empress.art_set = empress.default_portrait().into();
@@ -378,7 +412,7 @@ fn export_against_installed_campaigns() -> Result<()> {
             .insert("mount".into(), RED_HARE.into());
         let key = config.key();
         let region = config.start_region.clone();
-        let pack = game::open_pack(&build(&game, config, out.path(), |_| {})?)?;
+        let pack = game::open_pack(&build(&game, config.clone(), out.path(), |_| {})?)?;
         let rules =
             String::from_utf8(raw(&pack, &format!("script/campaign/mod/{key}_rules.lua"))?)?;
         for historical in [EMPRESS_HE, GUAN_YU, DENG_AI, LIU_CHENG] {
@@ -480,6 +514,50 @@ fn export_against_installed_campaigns() -> Result<()> {
             }
             let owned = world.one(&world.root, "ALL_OWNED_CEOS")?;
             let founder = world.record("PERSISTENT_CHARACTER", 10, &format!("{key}_leader"))?;
+            let founder_tree = super::skill_trees::tree_key(&format!("{key}_leader"), mode);
+            let officer_tree = super::skill_trees::tree_key(&officer_key, mode);
+            let preset = skill_catalog.resolve(&config.skill_trees[&mode], mode)?;
+            let saved = world.one(founder, "CAMPAIGN_SKILLS")?;
+            assert_eq!(world.text(&saved.fields()[1]), Some(founder_tree.as_str()));
+            let learned = world.one(saved, "CAMPAIGN_SKILLS_BLOCK")?;
+            assert_eq!(
+                learned
+                    .groups
+                    .iter()
+                    .filter_map(|group| world.text(&group[0]))
+                    .collect::<Vec<_>>(),
+                preset
+                    .starting(mode, &config.skill_trees[&mode])
+                    .map(|(_, skill)| skill)
+                    .collect::<Vec<_>>()
+            );
+            let sets = game::rows_at(&pack, &db_path(skills::SETS, &key))?;
+            let nodes = game::rows_at(&pack, &db_path(skills::NODES, &key))?;
+            let links = game::rows_at(&pack, &db_path(skills::LINKS, &key))?;
+            for tree in [&founder_tree, &officer_tree] {
+                assert!(sets.iter().any(|row| field(row, "key") == tree));
+                assert!(
+                    nodes
+                        .iter()
+                        .any(|row| field(row, "character_skill_node_set_key") == tree)
+                );
+                assert!(
+                    links
+                        .iter()
+                        .any(|row| field(row, "parent_key").starts_with(tree)
+                            && field(row, "child_key").starts_with(tree))
+                );
+            }
+            let officers = game::rows_at(&pack, &db_path(CLASS_TABLE, &format!("{key}_officers")))?;
+            assert!(
+                officers
+                    .iter()
+                    .any(
+                        |row| field(row, "character_generation_template") == officer_key
+                            && field(row, "game_mode") == mode.key()
+                            && field(row, "skill_set_override") == officer_tree
+                    )
+            );
             let founder_id = world.id(&founder.fields()[0])?;
             let manager = &world
                 .one(&world.root, "CHARACTERS_CONNECTED_CEO_MANAGEMENT")?

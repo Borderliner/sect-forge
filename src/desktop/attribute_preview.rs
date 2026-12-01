@@ -28,6 +28,7 @@ impl Editor {
                 overrides,
                 self.attribute_mode,
                 items,
+                catalog.skills.as_ref().ok(),
             )
             .map_err(|e| format!("{e:#}"))
     }

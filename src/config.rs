@@ -113,6 +113,16 @@ pub struct CharacterBuild {
     pub starting_ancillaries: BTreeMap<String, String>,
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub starting_career: Option<String>,
+    #[serde(default, skip_serializing_if = "BTreeMap::is_empty")]
+    pub skill_trees: BTreeMap<crate::startpos::Mode, SkillTree>,
+}
+
+#[derive(Clone, Debug, PartialEq, Eq, Deserialize, Serialize)]
+#[serde(rename_all = "camelCase")]
+pub struct SkillTree {
+    pub preset: String,
+    #[serde(default, skip_serializing_if = "BTreeMap::is_empty")]
+    pub replacements: BTreeMap<String, String>,
 }
 
 impl Default for CharacterBuild {
@@ -126,6 +136,7 @@ impl Default for CharacterBuild {
             starting_traits: Vec::new(),
             starting_career: None,
             starting_ancillaries: BTreeMap::new(),
+            skill_trees: BTreeMap::new(),
         }
     }
 }
@@ -402,6 +413,16 @@ impl CharacterBuild {
                 .as_deref()
                 .is_none_or(|key| ART_SET.is_match(key)),
             "Invalid starting career key."
+        );
+        ensure!(
+            self.skill_trees.values().all(|tree| {
+                TRAIT.is_match(&tree.preset)
+                    && tree
+                        .replacements
+                        .iter()
+                        .all(|(node, skill)| TRAIT.is_match(node) && TRAIT.is_match(skill))
+            }),
+            "Invalid skill tree, node, or skill key."
         );
         ensure!(
             self.starting_traits.len() <= 3,

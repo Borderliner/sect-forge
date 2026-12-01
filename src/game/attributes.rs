@@ -102,6 +102,7 @@ pub(crate) struct AttributeCatalog {
     campaign: Bounds,
     ceos: BTreeMap<String, ModePoints>,
     effects: BTreeMap<String, ModePoints>,
+    skill_effects: BTreeMap<(String, i64), ModePoints>,
 }
 
 fn bases(rows: Vec<Row>) -> Result<Bounds> {
@@ -394,6 +395,7 @@ impl CampaignCeos<'_> {
             campaign,
             ceos,
             effects,
+            skill_effects,
         })
     }
 }
@@ -488,13 +490,27 @@ impl AttributeCatalog {
         overrides: &BTreeMap<Attribute, u16>,
         mode: Mode,
         equipment: &EquipmentCatalog,
+        skill_catalog: Option<&super::skills::SkillCatalog>,
     ) -> Result<StartingAttributes> {
         let element = character.element();
         let (template, bases) =
             self.starting_bases(element, officer_gender, legendary, overrides, mode)?;
+        let skills = if let Some(tree) = character.skill_trees.get(&mode) {
+            let catalog = skill_catalog.context("Missing campaign skill trees")?;
+            let preset = catalog.resolve(tree, mode)?;
+            let mut points = Points::default();
+            for (node, skill) in preset.starting(mode, tree) {
+                if let Some(bonus) = self.skill_effects.get(&(skill.into(), node.points())) {
+                    add(&mut points, &bonus[mode.index()]);
+                }
+            }
+            points
+        } else {
+            template.skills
+        };
         let mut preview = StartingAttributes {
             base: bases.map(|base| base.value as f64),
-            skills: template.skills,
+            skills,
             ..Default::default()
         };
         let founder;
