@@ -195,9 +195,9 @@ enum Page {
 }
 
 impl Page {
-    const ALL: [(Self, &'static str, &'static str); 6] = [
+    // The founder is edited from Starting officers, so has no entry of its own.
+    const ALL: [(Self, &'static str, &'static str); 5] = [
         (Self::Identity, "Identity", "◇"),
-        (Self::Founder, "Founder", "♙"),
         (Self::Officers, "Starting officers", "♖"),
         (Self::Relationships, "Relationships", "∞"),
         (Self::Settlement, "Starting settlement", "⌖"),
@@ -1742,7 +1742,9 @@ impl Editor {
                     .gap_1()
                     .px_3()
                     .children(Page::ALL.map(|(page, title, glyph)| {
-                        let selected = page == self.page;
+                        // Editing the founder belongs to Starting officers.
+                        let selected = page == self.page
+                            || (page == Page::Officers && self.page == Page::Founder);
                         control(format!("nav-{title}"), selected)
                             .h(ui_length(43.))
                             .w_full()
@@ -2284,7 +2286,7 @@ impl Editor {
                 row_ui()
                     .gap_2()
                     .items_center()
-                    .when(officer.is_some(), |row| {
+                    .when(officer.is_some() || self.page == Page::Founder, |row| {
                         row.child(
                             control("back-to-officers", false)
                                 .child(if self.library_edit.is_some() {
@@ -2293,7 +2295,12 @@ impl Editor {
                                     "← Starting officers"
                                 })
                                 .on_click(cx.listener(|s, _, window, cx| {
-                                    s.finish_character(window, cx);
+                                    // The founder's changes are part of the project.
+                                    if s.page == Page::Founder {
+                                        s.change_page(Page::Officers, window, cx);
+                                    } else {
+                                        s.finish_character(window, cx);
+                                    }
                                 })),
                         )
                     })
@@ -4744,13 +4751,14 @@ impl Editor {
                     MUTED
                 }))
                 .child(match self.page {
-                    Page::Identity => "Edit founder →",
+                    Page::Identity => "Starting officers →",
+                    Page::Founder => "Done editing founder",
                     Page::Officers if self.officer_editor.is_some() => "Done editing officer",
                     Page::Officers if self.court_view != CourtView::Roster => {
                         "Back to starting officers"
                     }
                     Page::Officers => "Set relationships →",
-                    Page::Founder | Page::Relationships => "Choose settlement →",
+                    Page::Relationships => "Choose settlement →",
                     Page::Settlement => "Review pack →",
                     Page::Review if self.exporting => "Building pack…",
                     Page::Review => "Export mod pack ↗",
@@ -4759,7 +4767,9 @@ impl Editor {
                 })
                 .on_click(cx.listener(
                     move |this, _, window, cx| match this.page {
-                        Page::Identity => this.change_page(Page::Founder, window, cx),
+                        Page::Identity | Page::Founder => {
+                            this.change_page(Page::Officers, window, cx)
+                        }
                         Page::Officers
                             if this.officer_editor.is_some()
                                 || this.court_view != CourtView::Roster =>
@@ -4767,9 +4777,7 @@ impl Editor {
                             this.return_to_officers(window, cx)
                         }
                         Page::Officers => this.change_page(Page::Relationships, window, cx),
-                        Page::Founder | Page::Relationships => {
-                            this.change_page(Page::Settlement, window, cx)
-                        }
+                        Page::Relationships => this.change_page(Page::Settlement, window, cx),
                         Page::Settlement => this.change_page(Page::Review, window, cx),
                         Page::Review if can_export => this.export(cx),
                         Page::Review => {}
