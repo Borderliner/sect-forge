@@ -45,7 +45,7 @@ jobs:
           iconset="$RUNNER_TEMP/SectForge.iconset"
           mkdir -p "$contents/MacOS" "$contents/Resources" "$iconset"
           install -m 755 target/release/sect-forge "$contents/MacOS/sect-forge"
-          lipo -verify_arch arm64 "$contents/MacOS/sect-forge"
+          lipo "$contents/MacOS/sect-forge" -verify_arch arm64
           version_line=$("$contents/MacOS/sect-forge" --version)
           version=${version_line##* }
           [[ "$version" =~ ^[0-9]+\.[0-9]+\.[0-9]+$ ]]
