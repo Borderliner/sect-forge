@@ -301,6 +301,9 @@ struct Editor {
     /// (serialized for comparison), so Undo can step back through them. A portrait can
     /// also change the character's name and gender, so the whole project is kept.
     popup_history: Vec<(String, Config)>,
+    /// The character on the character screen as last saved or opened, so Done knows
+    /// whether there is anything to save.
+    character_baseline: Option<(Option<usize>, String)>,
     workshop_scroll: ScrollHandle,
     scale_factor: f32,
     app_icon: Option<Arc<RenderImage>>,
@@ -592,6 +595,7 @@ impl Editor {
             popup: None,
             popup_size: None,
             popup_history: Vec::new(),
+            character_baseline: None,
             popup_drag: None,
             workshop_scroll: ScrollHandle::new(),
             scale_factor: window.scale_factor(),
@@ -627,6 +631,7 @@ impl Editor {
             pack_search,
             subscriptions,
         };
+        editor.mark_character_unchanged();
         editor.reopen_last_project(window, cx);
         editor.load_game(cx);
         #[cfg(any(windows, target_os = "macos"))]
@@ -1092,6 +1097,7 @@ impl Editor {
             self.playstyle_family = warlord.family;
         }
         self.config = config;
+        self.mark_character_unchanged();
         self.remember_project_folder(path);
     }
 
@@ -2158,6 +2164,7 @@ impl Editor {
         if self.officer_editor.take().is_some() {
             self.restore_portrait_source(cx);
         }
+        self.mark_character_unchanged();
         self.court_view = CourtView::Roster;
         self.officer_notice = None;
         self.clear_search(window, cx);
@@ -2192,8 +2199,8 @@ impl Editor {
         } else {
             col().gap_5()
         };
-        // Back to the officer list (officers) on the left; saving to the library on the right.
-        let index = officer.map(|editor| editor.index);
+        // Back to the officer list (officers) on the left; Done on the right, which offers
+        // to save changes to the officer library first.
         view = view
             .child(
                 row_ui()
@@ -2204,17 +2211,17 @@ impl Editor {
                             control("back-to-officers", false)
                                 .child("← Starting officers")
                                 .on_click(cx.listener(|s, _, window, cx| {
-                                    s.return_to_officers(window, cx);
+                                    s.finish_character(window, cx);
                                 })),
                         )
                     })
                     .child(div().flex_1())
                     .child(
-                        Button::new("save-to-library")
-                            .label("Save to officer library")
-                            .on_click(
-                                cx.listener(move |s, _, _, cx| s.save_to_officer_library(index, cx)),
-                            ),
+                        control("character-done", true)
+                            .child("Done")
+                            .on_click(cx.listener(|s, _, window, cx| {
+                                s.finish_character(window, cx);
+                            })),
                     ),
             )
             .child(self.character_sheet(cx));

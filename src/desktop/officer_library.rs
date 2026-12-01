@@ -2,7 +2,7 @@ use std::{collections::BTreeMap, fs, io::ErrorKind, path::Path, time::UNIX_EPOCH
 
 use anyhow::{Context as _, Result, ensure};
 use gpui::{AnyElement, Context, Div, SharedString, Window, prelude::*};
-use gpui_component::{Disableable, button::Button};
+use gpui_component::{Disableable, WindowExt as _, button::Button};
 use uuid::Uuid;
 
 use super::{
@@ -506,5 +506,127 @@ impl Editor {
         ];
         // The same card as Starting officers, with the library's own buttons.
         self.officer_card(&format!("saved-{id}"), officer, None, buttons, cx)
+    }
+}
+
+/// Done on the character screen: ask to save changes to the officer library, then go back
+/// to the officer list when there is one.
+impl Editor {
+    /// The edited character as the officer library stores it, for spotting changes.
+    fn character_state(&self) -> Option<(Option<usize>, String)> {
+        let (index, mut officer) = match &self.officer_editor {
+            Some(editor) => (
+                Some(editor.index),
+                self.config.officers.get(editor.index)?.clone(),
+            ),
+            // Gender comes from the portrait, which the state already includes, so this
+            // needs no loaded gallery.
+            None => (None, self.config.founder_as_officer(false)),
+        };
+        officer.character.library_id = None;
+        Some((index, serde_json::to_string(&officer).ok()?))
+    }
+
+    /// Remembers the edited character as it is now, so Done only asks after changes.
+    pub(super) fn mark_character_unchanged(&mut self) {
+        self.character_baseline = self.character_state();
+    }
+
+    fn character_changed(&self) -> bool {
+        match (&self.character_baseline, self.character_state()) {
+            (Some(baseline), Some(now)) => *baseline != now,
+            _ => false,
+        }
+    }
+
+    pub(super) fn finish_character(&mut self, window: &mut Window, cx: &mut Context<Self>) {
+        let index = self.officer_editor.as_ref().map(|editor| editor.index);
+        let has_parent = index.is_some();
+        if !self.character_changed() {
+            if has_parent {
+                self.return_to_officers(window, cx);
+            } else {
+                window.open_dialog(cx, |dialog, _, _| {
+                    dialog
+                        .title("No changes")
+                        .child(body("There are no changes to save."))
+                        .alert()
+                });
+            }
+            return;
+        }
+        let name = match index {
+            Some(i) => self.config.officers[i].name(),
+            None => self
+                .founder_snapshot()
+                .map(|officer| officer.name())
+                .unwrap_or_else(|_| "This character".into()),
+        };
+        let question = if has_parent {
+            format!(
+                "Save the changes to {name} in the officer library before going back? \
+                 They stay in this project either way."
+            )
+        } else {
+            format!(
+                "Save the changes to {name} in the officer library? They stay in this \
+                 project either way."
+            )
+        };
+        let editor = cx.weak_entity();
+        window.open_dialog(cx, move |dialog, _, _| {
+            let save = editor.clone();
+            let skip = editor.clone();
+            dialog
+                .title("Save changes?")
+                .child(body(question.clone()))
+                .overlay_closable(false)
+                .button_props(
+                    gpui_component::dialog::DialogButtonProps::default()
+                        .ok_text("Save")
+                        .cancel_text("Cancel"),
+                )
+                .footer(move |ok, cancel, window, cx| {
+                    let skip = skip.clone();
+                    vec![
+                        cancel(window, cx),
+                        Button::new("dont-save")
+                            .label("Don't save")
+                            .on_click(move |_, window, cx| {
+                                window.close_dialog(cx);
+                                let _ = skip.update(cx, |this, cx| {
+                                    this.mark_character_unchanged();
+                                    if has_parent {
+                                        this.return_to_officers(window, cx);
+                                    }
+                                    cx.notify();
+                                });
+                            })
+                            .into_any_element(),
+                        ok(window, cx),
+                    ]
+                })
+                .on_ok(move |_, window, cx| {
+                    let _ = save.update(cx, |this, cx| {
+                        this.save_to_officer_library(index, cx);
+                        // Stay on the screen, with the reason, when the save failed.
+                        let failed = this
+                            .officer_notice
+                            .as_ref()
+                            .is_some_and(|(_, tone)| *tone == CINNABAR);
+                        if failed {
+                            return;
+                        }
+                        this.mark_character_unchanged();
+                        if has_parent {
+                            let notice = this.officer_notice.clone();
+                            this.return_to_officers(window, cx);
+                            // Show the saved message on the officer list.
+                            this.officer_notice = notice;
+                        }
+                    });
+                    true
+                })
+        });
     }
 }
