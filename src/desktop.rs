@@ -420,6 +420,10 @@ impl Editor {
                 .validate(|value, _| value.chars().count() <= MAX_FOUNDER_TITLE)
         });
         let mut subscriptions = Vec::new();
+        // Remember the window's size and place for the next launch.
+        subscriptions.push(cx.observe_window_bounds(window, |_, window, _| {
+            save_window_bounds(window);
+        }));
         let attribute_inputs = Self::attribute_inputs(window, cx, &mut subscriptions, None);
 
         let search = cx.new(|cx| InputState::new(window, cx).placeholder("Search by name"));
@@ -4572,6 +4576,82 @@ impl Render for Editor {
     }
 }
 
+/// The main window's last size and place, saved in the Sect Forge data folder.
+#[derive(serde::Serialize, serde::Deserialize)]
+struct SavedWindow {
+    x: f32,
+    y: f32,
+    width: f32,
+    height: f32,
+    #[serde(default)]
+    maximized: bool,
+}
+
+const WINDOW_FILE: &str = "window.json";
+const DEFAULT_WINDOW: (f32, f32) = (1260., 840.);
+const MIN_WINDOW: (f32, f32) = (1000., 690.);
+
+fn save_window_bounds(window: &Window) {
+    let (bounds, maximized) = match window.window_bounds() {
+        WindowBounds::Windowed(bounds) => (bounds, false),
+        // Keep the size to restore to, and reopen maximized.
+        WindowBounds::Maximized(bounds) => (bounds, true),
+        // Full screen is left for the user to choose again.
+        WindowBounds::Fullscreen(bounds) => (bounds, false),
+    };
+    // Windows reopen by their content size, so leave out the title bar and borders.
+    let frame = window.bounds().size;
+    let content = window.viewport_size();
+    let chrome_width = f32::from(frame.width - content.width).max(0.);
+    let chrome_height = f32::from(frame.height - content.height).max(0.);
+    let saved = SavedWindow {
+        x: f32::from(bounds.origin.x),
+        y: f32::from(bounds.origin.y),
+        width: f32::from(bounds.size.width) - chrome_width,
+        height: f32::from(bounds.size.height) - chrome_height,
+        maximized,
+    };
+    let folder = crate::config::app_dir();
+    if std::fs::create_dir_all(&folder).is_ok() {
+        let _ = folders::write_json(&folder.join(WINDOW_FILE), &saved);
+    }
+}
+
+/// The saved window size and place, kept on a connected display; otherwise the saved
+/// size (or the default) centred.
+fn restored_window_bounds(cx: &App) -> WindowBounds {
+    let saved = std::fs::read(crate::config::app_dir().join(WINDOW_FILE))
+        .ok()
+        .and_then(|bytes| serde_json::from_slice::<SavedWindow>(&bytes).ok())
+        .filter(|saved| saved.width.is_finite() && saved.height.is_finite());
+    let Some(saved) = saved else {
+        return WindowBounds::Windowed(Bounds::centered(
+            None,
+            size(px(DEFAULT_WINDOW.0), px(DEFAULT_WINDOW.1)),
+            cx,
+        ));
+    };
+    let wanted = size(
+        px(saved.width.max(MIN_WINDOW.0)),
+        px(saved.height.max(MIN_WINDOW.1)),
+    );
+    let bounds = Bounds::new(point(px(saved.x), px(saved.y)), wanted);
+    let on_screen = cx
+        .displays()
+        .iter()
+        .any(|display| display.bounds().intersects(&bounds));
+    let bounds = if on_screen {
+        bounds
+    } else {
+        Bounds::centered(None, wanted, cx)
+    };
+    if saved.maximized {
+        WindowBounds::Maximized(bounds)
+    } else {
+        WindowBounds::Windowed(bounds)
+    }
+}
+
 fn render_app_icon(side: u32) -> Option<Arc<RenderImage>> {
     use image::{Frame, ImageFormat, RgbaImage, imageops};
 
@@ -4782,12 +4862,8 @@ pub fn run(game_path: Option<PathBuf>) -> Result<()> {
             theme.input = Hsla::from(rgb(LINE));
             theme.ring = Hsla::from(rgb(GOLD));
             let options = WindowOptions {
-                window_bounds: Some(WindowBounds::Windowed(Bounds::centered(
-                    None,
-                    size(px(1260.), px(840.)),
-                    cx,
-                ))),
-                window_min_size: Some(size(px(1000.), px(690.))),
+                window_bounds: Some(restored_window_bounds(cx)),
+                window_min_size: Some(size(px(MIN_WINDOW.0), px(MIN_WINDOW.1))),
                 titlebar: Some(TitlebarOptions {
                     title: Some("Sect Forge".into()),
                     ..Default::default()
