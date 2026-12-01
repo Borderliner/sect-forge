@@ -200,12 +200,12 @@ impl Page {
 enum Popup {
     Career,
     Portrait,
+    Traits,
 }
 
 #[derive(Clone, Copy, PartialEq, Eq)]
 enum CharacterTab {
     Identity,
-    Traits,
     Loadout,
 }
 
@@ -2033,7 +2033,6 @@ impl Editor {
     fn character_editor(&self, window: &mut Window, cx: &mut Context<Self>) -> AnyElement {
         let tabs = [
             (CharacterTab::Identity, "Personal details"),
-            (CharacterTab::Traits, "Traits"),
             (CharacterTab::Loadout, "Equipment"),
         ];
         let officer = self.officer_editor.as_ref();
@@ -2069,13 +2068,8 @@ impl Editor {
                 .border_b_1()
                 .border_color(rgb(LINE))
                 .children(tabs.map(|(tab, title)| {
-                    let text = if tab == CharacterTab::Traits {
-                        format!("Traits · {}", self.character().starting_traits.len())
-                    } else {
-                        title.into()
-                    };
                     control(title, selected_tab == tab)
-                        .child(text)
+                        .child(title)
                         .on_click(cx.listener(move |this, _, window, cx| {
                             match this.officer_editor.as_mut() {
                                 Some(editor) => editor.tab = tab,
@@ -2093,7 +2087,6 @@ impl Editor {
                 None => self.founder_identity(cx),
             }
             .into_any_element(),
-            CharacterTab::Traits => self.traits(window, cx),
             CharacterTab::Loadout => self.equipment(window, cx),
         })
         .into_any_element()
@@ -3337,6 +3330,7 @@ impl Editor {
         let (title, content) = match kind {
             Popup::Career => ("Career", self.career_picker(window, cx)),
             Popup::Portrait => ("Portrait", self.portraits(cx)),
+            Popup::Traits => ("Traits", self.traits(window, cx)),
         };
         div()
             .id("career-popup")

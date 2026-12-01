@@ -405,7 +405,18 @@ impl Editor {
                 row_ui()
                     .h(ui_length(TITLE_HEIGHT))
                     .items_center()
-                    .child(caption("TRAITS:").text_size(ui_length(12.)).text_color(rgb(PAPER))),
+                    .gap_2()
+                    .child(caption("TRAITS:").text_size(ui_length(12.)).text_color(rgb(PAPER)))
+                    .child(
+                        control("edit-traits", false)
+                            .h(ui_length(22.))
+                            .px_2()
+                            .text_size(ui_length(11.))
+                            .child("Edit")
+                            .on_click(cx.listener(|this, _, window, cx| {
+                                this.open_popup(super::Popup::Traits, window, cx)
+                            })),
+                    ),
             )
             .when(picks.is_empty(), |column| {
                 column.child(caption("Campaign defaults"))
