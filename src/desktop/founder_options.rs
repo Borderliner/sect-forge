@@ -16,8 +16,8 @@ use gpui::prelude::*;
 use gpui_component::select::{SearchableVec, Select, SelectEvent, SelectState};
 use gpui_component::{Disableable, Selectable, Sizable, button::ButtonVariants};
 
-/// A new custom officer with a random name and default build, as Create officer and the
-/// library's Create new officer start them.
+/// A new custom officer with a random name and default build, as the library's Create new
+/// officer starts them.
 pub(super) fn new_officer(library_id: uuid::Uuid) -> Officer {
     Officer {
         surname: name_generator::family_name("").into(),
@@ -805,20 +805,6 @@ impl Editor {
                                 s.officer_notice = None;
                                 s.clear_search(window, cx);
                                 cx.notify();
-                            })),
-                    )
-                    .child(
-                        Button::new("add-officer")
-                            .label("Create officer")
-                            .disabled(self.config.officer_count() >= MAX_OFFICERS)
-                            .on_click(cx.listener(|s, _, window, cx| {
-                                if s.config.officer_count() >= MAX_OFFICERS {
-                                    return;
-                                }
-                                let i = s.config.officers.len();
-                                s.config.officers.push(new_officer(uuid::Uuid::new_v4()));
-                                s.edit_officer(i, window, cx);
-                                s.edited(cx);
                             })),
                     ),
             )

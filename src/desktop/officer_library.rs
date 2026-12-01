@@ -678,7 +678,7 @@ impl Editor {
                     .gap_2()
                     .when(entries.is_empty(), |c| {
                         c.child(body(if self.saved_officers.entries.is_empty() {
-                            "Characters appear here when you create them here or in the Roster."
+                            "Create a new officer to start the library."
                         } else {
                             "No saved officers match your search."
                         }))
