@@ -2217,7 +2217,14 @@ impl Editor {
             .gap_1()
             .flex_wrap()
             .children(CLASSES.map(|(class, name, _, tone)| {
-                control(class, self.character().subtype == class)
+                let selected = self.character().subtype == class;
+                control(class, selected)
+                    // Focus returns to the clicked button when the confirmation closes, so a
+                    // focus border would make a cancelled class look chosen. Only the
+                    // character's actual class is highlighted.
+                    .focus(move |style| {
+                        style.border_color(rgb(if selected { 0x806742 } else { LINE }))
+                    })
                     .h(ui_length(22.))
                     .px_2()
                     .gap_1()
