@@ -267,79 +267,169 @@ impl Editor {
 pub(super) struct EquipmentTooltip {
     editor: WeakEntity<Editor>,
     key: String,
-    worn: BTreeMap<String, String>,
 }
 
 impl EquipmentTooltip {
-    pub(super) fn new(
-        editor: WeakEntity<Editor>,
-        key: String,
-        worn: BTreeMap<String, String>,
-    ) -> Self {
-        Self { editor, key, worn }
+    pub(super) fn new(editor: WeakEntity<Editor>, key: String) -> Self {
+        Self { editor, key }
     }
 }
 
 impl Render for EquipmentTooltip {
     fn render(&mut self, _: &mut Window, cx: &mut Context<Self>) -> impl IntoElement {
-        let card = super::hover_card::frame();
+        use super::hover_card::{FLAVOUR, divider, frame, game_effect_lines};
+        let card = frame().w(ui_length(360.)).gap_3();
         let Some(editor) = self.editor.upgrade() else {
             return card;
         };
         let editor = editor.read(cx);
-        let Some(item) = editor
-            .equipment_catalog()
-            .ok()
-            .and_then(|catalog| catalog.get(&self.key))
-        else {
+        let Some(catalog) = editor.equipment_catalog().ok() else {
             return card;
         };
-        let rarity = RARITIES.iter().find(|(key, ..)| *key == item.rarity);
+        let Some(item) = catalog.get(&self.key) else {
+            return card;
+        };
+        let (rarity, tone) = RARITIES
+            .iter()
+            .find(|(raw, ..)| *raw == item.rarity)
+            .map_or(("", PAPER), |(_, label, tone)| (*label, *tone));
+        let art = editor.catalog_art(item.icon_source, &item.icon);
+        // The slot and class line ("Armour: Vanguard") is the small icon beside the name.
+        let is_slot_line = |line: &&crate::game::EffectLine| {
+            line.icon
+                .as_ref()
+                .is_some_and(|(_, path)| path.contains("3k_ceo_subcategory_"))
+        };
+        let slot_icon = item
+            .stats
+            .lines
+            .iter()
+            .find(is_slot_line)
+            .and_then(|line| line.icon.as_ref())
+            .and_then(|(index, path)| editor.catalog_art(*index, path));
+        let title_tone = if item.rarity == "unique" { SET_GREEN } else { tone };
+        // As in the game: rarity, name in the rarity's colour, a large ringed image, base
+        // stats with bars, each effect with its icon, sets, then the description.
         card.child(
-            row_ui()
-                .gap_2()
-                .items_center()
-                .child(div().flex_shrink_0().size(px(40.)).child(picture(
-                    editor.catalog_art(item.icon_source, &item.icon),
-                    "◇",
-                    ObjectFit::Contain,
-                )))
+            col()
+                .gap_1()
+                .when(!rarity.is_empty(), |title| {
+                    title.child(
+                        caption(rarity.to_uppercase())
+                            .text_size(ui_length(12.))
+                            .text_color(rgb(PAPER)),
+                    )
+                })
                 .child(
-                    col()
-                        .min_w_0()
-                        .gap_1()
+                    row_ui()
+                        .gap_2()
+                        .items_center()
+                        .when_some(slot_icon, |title, icon| {
+                            title.child(
+                                div()
+                                    .size(ui_length(28.))
+                                    .flex_shrink_0()
+                                    .child(picture(Some(icon), "", ObjectFit::Contain)),
+                            )
+                        })
                         .child(
-                            body(item.title.clone())
-                                .font_weight(gpui::FontWeight::SEMIBOLD)
-                                .text_color(rgb(PAPER)),
-                        )
-                        .child(
-                            row_ui()
-                                .gap_2()
-                                .flex_wrap()
-                                .child(caption(slot_title(item.slot)))
-                                .when_some(item.weapon_type, |line, kind| {
-                                    line.child(caption(kind.label()))
-                                })
-                                .when_some(rarity, |line, (_, rarity, tone)| {
-                                    line.child(caption(*rarity).text_color(rgb(*tone)))
-                                }),
+                            body(item.title.to_uppercase())
+                                .text_size(ui_length(17.))
+                                .font_weight(gpui::FontWeight::BOLD)
+                                .text_color(rgb(title_tone)),
                         ),
                 ),
         )
-        .child(super::equipment_stat_lines(item, None).w_full().flex_shrink_0())
-        .when_some(item.armour_model_note(None), |card, note| {
-            card.child(body(note).text_color(rgb(JADE)))
-        })
-        .children(
-            item.sets
-                .iter()
-                .map(|set| super::equipment_set_lines(set, &self.worn)),
+        .child(divider())
+        .child(
+            row_ui().w_full().justify_center().child(
+                div()
+                    .size(ui_length(150.))
+                    .rounded_full()
+                    .border_4()
+                    .border_color(rgb(tone))
+                    .bg(rgb(0x14301d))
+                    .overflow_hidden()
+                    .p_2()
+                    .child(picture(art, "◇", ObjectFit::Contain)),
+            ),
         )
+        .children(item.stats.battle.iter().filter_map(|stat| {
+            let (label, value, shown) = split_stat(stat)?;
+            let most = catalog
+                .values()
+                .flat_map(|other| other.stats.battle.iter())
+                .filter_map(|other| split_stat(other))
+                .filter(|(other, ..)| *other == label)
+                .map(|(_, value, _)| value)
+                .fold(value, f64::max);
+            Some(stat_bar(&label, &shown, (value / most.max(1.)) as f32))
+        }))
+        .child(game_effect_lines(
+            editor,
+            item.stats.lines.iter().filter(|line| !is_slot_line(line)),
+        ))
+        .when(!item.sets.is_empty(), |card| {
+            card.child(divider()).child(
+                col()
+                    .gap_1()
+                    .child(body("Part of Sets:").text_color(rgb(PAPER)))
+                    .children(item.sets.iter().map(|set| {
+                        body(set.title.to_uppercase())
+                            .font_weight(gpui::FontWeight::BOLD)
+                            .text_color(rgb(SET_GREEN))
+                    })),
+            )
+        })
         .when(!item.description.is_empty(), |card| {
-            card.child(super::hover_card::description(&item.description))
+            card.child(divider()).child(
+                super::hover_card::description(&item.description)
+                    .italic()
+                    .text_color(rgb(FLAVOUR)),
+            )
         })
     }
+}
+
+/// The game's bright green for set names and stat bars.
+const SET_GREEN: u32 = 0x3ed94a;
+
+/// Splits a stat such as "Armour 65" or "Range 120 m" into its label, number and the
+/// value as shown.
+fn split_stat(stat: &str) -> Option<(String, f64, String)> {
+    let at = stat.find(|c: char| c.is_ascii_digit())?;
+    let label = stat[..at].trim().to_owned();
+    let shown = stat[at..].trim().to_owned();
+    let number = shown
+        .split(|c: char| !(c.is_ascii_digit() || c == '.'))
+        .next()?
+        .parse()
+        .ok()?;
+    Some((label, number, shown))
+}
+
+/// A base stat as the game shows it: "65 ARMOUR" over a bar filled to its share of the
+/// highest value any item has.
+fn stat_bar(label: &str, shown: &str, share: f32) -> Div {
+    col()
+        .gap_1()
+        .child(
+            body(format!("{shown} {}", label.to_uppercase()))
+                .font_weight(gpui::FontWeight::BOLD)
+                .text_color(rgb(PAPER)),
+        )
+        .child(
+            div()
+                .w_full()
+                .h(px(4.))
+                .bg(rgb(0x4a4d47))
+                .child(
+                    div()
+                        .h_full()
+                        .w(gpui::relative(share.clamp(0., 1.)))
+                        .bg(rgb(SET_GREEN)),
+                ),
+        )
 }
 
 fn equipped_sets<'a>(

@@ -79,34 +79,6 @@ pub(super) fn description(text: &str) -> Div {
     body(text.to_owned()).w_full().flex_shrink_0()
 }
 
-fn effect_lines<'a>(effects: impl Iterator<Item = &'a str>) -> Div {
-    let mut any = false;
-    let lines: Vec<_> = effects
-        .map(|effect| {
-            any = true;
-            row_ui()
-                .gap_2()
-                .items_start()
-                .child(caption("•").text_color(rgb(GOLD)).flex_shrink_0())
-                .child(
-                    body(effect.to_owned())
-                        .flex_1()
-                        .min_w_0()
-                        .text_size(ui_length(12.))
-                        .text_color(rgb(PAPER)),
-                )
-        })
-        .collect();
-    col()
-        .w_full()
-        .flex_shrink_0()
-        .gap_1()
-        .children(lines)
-        .when(!any, |details| {
-            details.child(caption("No listed gameplay modifiers"))
-        })
-}
-
 #[derive(Clone)]
 pub(super) enum Subject {
     Career(String),
@@ -146,22 +118,71 @@ impl Render for HoverCard {
                 else {
                     return card;
                 };
-                card.child(
-                    col()
-                        .gap_1()
-                        .child(caption("In-game background"))
-                        .child(
-                            body(career.title.clone())
-                                .font_weight(gpui::FontWeight::SEMIBOLD)
-                                .text_color(rgb(GOLD)),
-                        ),
-                )
-                .when(!career.description.is_empty(), |card| {
-                    card.child(description(&career.description))
-                })
-                .child(effect_lines(
-                    career.effects.iter().map(|effect| effect.label.as_str()),
-                ))
+                let character = editor.character();
+                let legendary = match &editor.officer_editor {
+                    Some(officer) => editor.config.officers[officer.index].legendary,
+                    None => editor.config.legendary_founder,
+                };
+                let class = super::CLASSES
+                    .iter()
+                    .find(|class| class.0 == character.subtype)
+                    .map_or("", |class| class.1);
+                let class_text = editor
+                    .library
+                    .as_ref()
+                    .and_then(|library| library.class_text.get(&character.subtype));
+                let heading = |text: String| {
+                    body(text)
+                        .font_weight(gpui::FontWeight::BOLD)
+                        .text_color(rgb(PAPER))
+                };
+                // As in the game's character card: legendary standing, the class and what
+                // it excels at, then the career with each effect, and its description.
+                card.w(ui_length(420.))
+                    .gap_3()
+                    .when(legendary, |card| {
+                        card.child(
+                            col()
+                                .gap_1()
+                                .child(
+                                    body("LEGENDARY CHARACTER")
+                                        .font_weight(gpui::FontWeight::BOLD)
+                                        .text_color(rgb(FLAVOUR)),
+                                )
+                                .child(
+                                    body("This character is of legendary repute.")
+                                        .text_color(rgb(PAPER)),
+                                ),
+                        )
+                    })
+                    .when(!class.is_empty(), |card| {
+                        let title = if legendary {
+                            format!("LEGENDARY {}", class.to_uppercase())
+                        } else {
+                            class.to_uppercase()
+                        };
+                        card.child(
+                            col()
+                                .gap_1()
+                                .child(heading(title))
+                                .when_some(class_text, |block, text| {
+                                    block.child(description(text).text_color(rgb(PAPER)))
+                                }),
+                        )
+                    })
+                    .child(
+                        col()
+                            .gap_2()
+                            .child(heading(career.title.to_uppercase()))
+                            .child(game_effect_lines(editor, &career.lines)),
+                    )
+                    .when(!career.description.is_empty(), |card| {
+                        card.child(divider()).child(
+                            description(&career.description)
+                                .italic()
+                                .text_color(rgb(FLAVOUR)),
+                        )
+                    })
             }
             Subject::Trait(key) => {
                 let Some(item) = editor

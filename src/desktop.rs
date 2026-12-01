@@ -149,6 +149,8 @@ struct Library {
     catalog: Result<CharacterCatalog, String>,
     trom_catalog: Option<Result<CharacterCatalog, String>>,
     trom_art: Option<[usize; 2]>,
+    /// Class descriptions by subtype, for the career card.
+    class_text: std::collections::BTreeMap<String, String>,
 }
 
 struct ExpandedMap {
@@ -636,6 +638,7 @@ impl Editor {
                 .map_err(|error| format!("{error:#}"))
             });
             let art_id = artwork.register(game.pack.clone());
+            let class_text = game.class_descriptions();
             Ok::<_, anyhow::Error>((
                 path,
                 Library {
@@ -647,6 +650,7 @@ impl Editor {
                     catalog,
                     trom_catalog,
                     trom_art,
+                    class_text,
                 },
                 workshop,
             ))

@@ -370,11 +370,8 @@ impl Editor {
                             .text_size(ui_length(10.)),
                     )
                     .when_some(key.filter(|_| item.is_some()), |button, key| {
-                        let card = super::equipment_picker::EquipmentTooltip::new(
-                            editor.clone(),
-                            key,
-                            worn.clone(),
-                        );
+                        let card =
+                            super::equipment_picker::EquipmentTooltip::new(editor.clone(), key);
                         button.tooltip(move |_, cx| cx.new(|_| card.clone()).into())
                     })
                     .on_click(cx.listener(move |this, _, window, cx| {

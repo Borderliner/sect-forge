@@ -245,6 +245,27 @@ impl Game {
     }
 }
 
+impl Game {
+    /// The game's description of each class, keyed by subtype, as its character
+    /// tooltip shows under the class title.
+    pub fn class_descriptions(&self) -> BTreeMap<String, String> {
+        const PATH: &str = "text/db/ui_unit_groupings__.loc";
+        let text = localization(&self.pack, PATH)
+            .or_else(|_| localization(&open_pack(&self.local_en)?, PATH))
+            .unwrap_or_default();
+        crate::config::CLASSES
+            .iter()
+            .filter_map(|(subtype, ..)| {
+                let element = subtype.trim_start_matches("3k_general_");
+                let value = text
+                    .get(&format!("ui_unit_groupings_tooltip_3k_main_hero_{element}"))?
+                    .trim();
+                (!value.is_empty()).then(|| ((*subtype).to_owned(), value.to_owned()))
+            })
+            .collect()
+    }
+}
+
 pub fn open_pack(path: &Path) -> Result<Pack> {
     Pack::read_and_merge(&[path.to_owned()], info(), true, false, true)
         .with_context(|| format!("Open pack {}", path.display()))
