@@ -251,6 +251,8 @@ struct Editor {
     slot: &'static str,
     equipment_filters: EquipmentFilters,
     attribute_mode: crate::startpos::Mode,
+    /// The header attribute whose base value is being edited.
+    editing_attribute: Option<usize>,
     trait_category: Option<TraitCategory>,
     trait_view: CatalogView,
     career_view: CatalogView,
@@ -515,6 +517,7 @@ impl Editor {
             slot: "weapon",
             equipment_filters: EquipmentFilters::default(),
             attribute_mode: crate::startpos::Mode::Romance,
+            editing_attribute: None,
             trait_category: None,
             trait_view: CatalogView::Grid,
             career_view: CatalogView::Grid,
@@ -2163,11 +2166,7 @@ impl Editor {
                 |editor, _| editor.config.legendary_founder = !editor.config.legendary_founder,
                 cx,
             ))
-            .child(self.attribute_fields(
-                &self.attribute_inputs,
-                None,
-                self.config.legendary_founder,
-            ))
+
             .child(
                 col()
                     .gap_2()

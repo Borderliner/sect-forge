@@ -282,15 +282,7 @@ impl Editor {
                                             )
                                         }),
                                 )
-                                .child(
-                                    body(format!("{value}"))
-                                        .w(ui_length(30.))
-                                        .flex_shrink_0()
-                                        .text_size(ui_length(12.))
-                                        .line_height(ui_length(14.))
-                                        .text_color(rgb(if value > 100. { GOLD } else { PAPER }))
-                                        .font_weight(FontWeight::BOLD),
-                                ),
+                                .child(self.attribute_value(i, value, cx)),
                         ),
                 )
                 .tooltip(card.builder())
@@ -317,6 +309,45 @@ impl Editor {
                     .child(modes),
             )
             .children(rows)
+    }
+
+    /// The value at the end of an attribute bar. It shows the total; clicking it edits the
+    /// base value, with the class default as the field's hint.
+    fn attribute_value(&self, i: usize, value: f64, cx: &mut Context<Self>) -> AnyElement {
+        if self.editing_attribute == Some(i) {
+            return div()
+                .w(ui_length(56.))
+                .flex_shrink_0()
+                .child(Input::new(&self.active_attribute_inputs()[i]).small())
+                .into_any_element();
+        }
+        div()
+            .id(SharedString::from(format!("attribute-value-{i}")))
+            .w(ui_length(36.))
+            .flex_shrink_0()
+            .px_1()
+            .rounded(px(3.))
+            .cursor_text()
+            .hover(|value| value.bg(rgb(CARD)))
+            .text_size(ui_length(12.))
+            .line_height(ui_length(14.))
+            .text_color(rgb(if value > 100. { GOLD } else { PAPER }))
+            .font_weight(FontWeight::BOLD)
+            .child(format!("{value}"))
+            .on_click(cx.listener(move |this, _, window, cx| {
+                cx.stop_propagation();
+                this.editing_attribute = Some(i);
+                let hint = this
+                    .default_attributes()
+                    .map_or_else(|| "Auto".to_owned(), |defaults| defaults[i].to_string());
+                let input = this.active_attribute_inputs()[i].clone();
+                input.update(cx, |input, cx| {
+                    input.set_placeholder(hint, window, cx);
+                    input.focus(window, cx);
+                });
+                cx.notify();
+            }))
+            .into_any_element()
     }
 
     /// The character's starting traits. Hovering one shows its details.

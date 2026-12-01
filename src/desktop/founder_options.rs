@@ -83,76 +83,41 @@ impl Editor {
                         }
                         _ => {}
                     }
+                    // Leaving a header value field returns it to showing the total.
+                    if matches!(event, InputEvent::Blur | InputEvent::PressEnter { .. }) {
+                        editor.editing_attribute = None;
+                        cx.notify();
+                    }
                 },
             ));
             input
         })
     }
 
-    pub(super) fn attribute_fields(
-        &self,
-        inputs: &[Entity<InputState>; 5],
-        officer_gender: Option<bool>,
-        legendary: bool,
-    ) -> Div {
-        let defaults = self
-            .character_catalog()
-            .and_then(|catalog| catalog.attributes.as_ref().map_err(String::as_str))
-            .map_err(str::to_owned)
-            .and_then(|stats| {
-                stats
-                    .class_defaults(
-                        self.character().element(),
-                        officer_gender,
-                        legendary,
-                        self.attribute_mode,
-                    )
-                    .map_err(|error| error.to_string())
-            });
-        let fields =
-            inputs
-                .iter()
-                .zip(Attribute::ALL)
-                .enumerate()
-                .map(|(i, (input, attribute))| {
-                    let tone = match attribute {
-                        Attribute::Authority => CLASSES[2].3,
-                        Attribute::Expertise => CLASSES[3].3,
-                        Attribute::Resolve => CLASSES[0].3,
-                        Attribute::Instinct => CLASSES[1].3,
-                        Attribute::Cunning => CLASSES[4].3,
-                    };
-                    let reference = match &defaults {
-                        Ok(values) => format!("Default {}", values[i]),
-                        Err(_) => "Default —".into(),
-                    };
-                    col()
-                        .gap_1()
-                        .flex_1()
-                        .min_w(ui_length(135.))
-                        .child(
-                            row_ui()
-                                .gap_2()
-                                .items_center()
-                                .child(dot(tone, 8.))
-                                .child(caption(words(attribute.db_key("romance")))),
-                        )
-                        .child(
-                            row_ui()
-                                .gap_2()
-                                .items_center()
-                                .child(col().flex_1().min_w_0().child(Input::new(input).w_full()))
-                                .child(caption(reference).flex_shrink_0()),
-                        )
-                });
-        col()
-            .gap_2()
-            .child(caption("Base attributes"))
-            .child(body(format!(
-                "Enter {MIN_ATTRIBUTE} to {MAX_ATTRIBUTE} to override a class default. Clear the field to remove the override."
-            )))
-            .when_some(defaults.as_ref().err(), |section, reason| section.child(caption(reason.clone())))
-            .child(row_ui().gap_3().flex_wrap().children(fields))
+    /// The base attribute fields of the character being edited.
+    pub(super) fn active_attribute_inputs(&self) -> &[Entity<InputState>; 5] {
+        match &self.officer_editor {
+            Some(editor) => &editor.attributes,
+            None => &self.attribute_inputs,
+        }
+    }
+
+    /// Class default base attributes for the character being edited.
+    pub(super) fn default_attributes(&self) -> Option<[i64; 5]> {
+        let (gender, legendary) = match &self.officer_editor {
+            Some(editor) => {
+                let officer = &self.config.officers[editor.index];
+                (Some(officer.female), officer.legendary)
+            }
+            None => (None, self.config.legendary_founder),
+        };
+        self.character_catalog()
+            .ok()?
+            .attributes
+            .as_ref()
+            .ok()?
+            .class_defaults(self.character().element(), gender, legendary, self.attribute_mode)
+            .ok()
     }
 
     pub(super) fn available_careers(&self) -> Option<&Result<Vec<Career>, String>> {
@@ -657,7 +622,7 @@ impl Editor {
                 },
                 cx,
             ))
-            .child(self.attribute_fields(&editor.attributes, Some(o.female), o.legendary))
+
     }
 
     pub(super) fn officers(&self, cx: &mut Context<Self>) -> gpui::AnyElement {
