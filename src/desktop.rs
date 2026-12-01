@@ -523,7 +523,7 @@ impl Editor {
             attribute_breakdown: false,
             trait_category: None,
             trait_view: CatalogView::List,
-            career_view: CatalogView::List,
+            career_view: CatalogView::Grid,
             career_filters: Default::default(),
             portrait_filters: PortraitFilters::default(),
             city_filter: "All",

@@ -3,9 +3,9 @@ use super::catalog::filter_menu;
 use super::ui_length;
 use super::{
     Attribute, Button, CINNABAR, CLASSES, Career, Catalog, CatalogView, CharacterTab, Context, Div,
-    Editor, Entity, GOLD, Gender, Input, InputEvent, InputState, LINE, PAPER, SharedString,
+    Editor, Entity, GOLD, Gender, Input, InputEvent, InputState, PAPER, SharedString,
     Stateful, Window, body, caption, col, control, dot, name_generator, notice, panel, px,
-    relative, rgb, row_ui,
+    rgb, row_ui,
 };
 use crate::game::career_search::{self, CareerMatch, Direction, Scope, Sort};
 use crate::{
@@ -367,6 +367,8 @@ impl Editor {
             .into_any_element()
     }
 
+    /// A career card showing its description and every effect, like the trait cards.
+    /// Effects that match the current search or effect filter are highlighted.
     fn career_entry(
         &self,
         entry: &CareerMatch,
@@ -376,35 +378,10 @@ impl Editor {
         let career = entry.career;
         let key = &career.key;
         let chosen = self.character().starting_career.as_ref() == Some(key);
-        let expanded = self.inspecting.as_ref() == Some(key);
         let historical_name = key
             .split_once("_career_historical_")
             .map(|(_, name)| words(name));
-        let effects: Vec<_> = entry
-            .effects
-            .iter()
-            .take(2)
-            .map(|e| e.label.clone())
-            .collect();
-        let remaining = career.effects.len() - effects.len();
-        let modifiers = if effects.is_empty() {
-            vec!["No listed gameplay modifiers".into()]
-        } else if grid {
-            effects
-        } else {
-            vec![effects.join("  •  ")]
-        };
-        let preview = col()
-            .flex_1()
-            .min_w_0()
-            .when(grid, |preview| preview.min_h(ui_length(32.)))
-            .children(modifiers.into_iter().map(|effect| {
-                body(effect)
-                    .text_size(ui_length(12.))
-                    .line_height(ui_length(16.))
-                    .truncate()
-            }));
-        let details_key = key.clone();
+        let narrowed = entry.effects.len() < career.effects.len();
         let select_key = key.clone();
         panel()
             .id(SharedString::from(key.clone()))
@@ -417,13 +394,11 @@ impl Editor {
                 row_ui()
                     .min_w_0()
                     .gap_2()
-                    .when(grid, |entry| entry.flex_col().gap_1())
-                    .when(!grid, |entry| entry.items_center())
+                    .items_start()
                     .child(
                         col()
+                            .flex_1()
                             .min_w_0()
-                            .when(grid, |name| name.min_h(ui_length(34.)))
-                            .when(!grid, |name| name.w(relative(0.28)).flex_shrink_0())
                             .child(
                                 body(career.title.clone())
                                     .text_color(rgb(PAPER))
@@ -434,87 +409,45 @@ impl Editor {
                                 name.child(caption(donor).line_height(ui_length(17.)))
                             }),
                     )
-                    .when(!expanded, |entry| {
-                        entry.child(
-                            row_ui()
-                                .items_center()
-                                .gap_2()
-                                .min_w_0()
-                                .flex_1()
-                                .child(preview)
-                                .when(remaining > 0 && !grid, |row| {
-                                    row.child(caption(format!("+{remaining} more")).flex_shrink_0())
-                                }),
-                        )
-                    })
-                    .when(expanded && !grid, |entry| entry.child(gpui::div().flex_1()))
                     .child(
-                        row_ui()
-                            .gap_1()
-                            .justify_end()
-                            .items_center()
-                            .flex_shrink_0()
-                            .when(grid && !expanded && remaining > 0, |actions| {
-                                actions.child(caption(format!("+{remaining} more")).flex_1())
-                            })
-                            .child(
-                                Button::new("career-details")
-                                    .ghost()
-                                    .small()
-                                    .compact()
-                                    .label(if expanded { "Hide details" } else { "Details" })
-                                    .on_click(cx.listener(move |editor, _, _, cx| {
-                                        editor.inspecting = if expanded {
-                                            None
-                                        } else {
-                                            Some(details_key.clone())
-                                        };
-                                        cx.notify();
-                                    })),
-                            )
-                            .child(
-                                Button::new("select-career")
-                                    .outline()
-                                    .small()
-                                    .compact()
-                                    .selected(chosen)
-                                    .label(if chosen { "Selected" } else { "Select" })
-                                    .on_click(cx.listener(move |editor, _, _, cx| {
-                                        editor.character_mut().starting_career =
-                                            Some(select_key.clone());
-                                        editor.edited(cx);
-                                    })),
-                            ),
+                        Button::new("select-career")
+                            .outline()
+                            .small()
+                            .compact()
+                            .selected(chosen)
+                            .label(if chosen { "Selected" } else { "Select" })
+                            .on_click(cx.listener(move |editor, _, _, cx| {
+                                editor.character_mut().starting_career = Some(select_key.clone());
+                                editor.edited(cx);
+                            })),
                     ),
             )
-            .when(expanded, |entry| {
-                entry.child(
-                    col()
-                        .gap_1()
-                        .pt_2()
-                        .border_t_1()
-                        .border_color(rgb(LINE))
-                        .when(!career.description.is_empty(), |details| {
-                            details.child(body(career.description.clone()).pb_1())
-                        })
-                        .children(career.effects.iter().map(|effect| {
-                            row_ui()
-                                .gap_2()
-                                .items_start()
-                                .child(caption("•").text_color(rgb(GOLD)).flex_shrink_0())
-                                .child(
-                                    body(effect.label.clone())
-                                        .flex_1()
-                                        .min_w_0()
-                                        .text_size(ui_length(12.))
-                                        .text_color(rgb(PAPER)),
-                                )
-                        }))
-                        .when(career.effects.is_empty(), |details| {
-                            details.child(caption("No listed gameplay modifiers"))
-                        }),
-                )
+            .when(!career.description.is_empty(), |details| {
+                details.child(body(career.description.clone()))
             })
+            .child(
+                col()
+                    .gap_1()
+                    .when(!grid, |effects| effects.pl_1())
+                    .children(career.effects.iter().map(|effect| {
+                        let matched = narrowed
+                            && entry.effects.iter().any(|m| std::ptr::eq(*m, effect));
+                        row_ui()
+                            .gap_2()
+                            .items_start()
+                            .child(caption("•").text_color(rgb(GOLD)).flex_shrink_0())
+                            .child(
+                                body(effect.label.clone())
+                                    .flex_1()
+                                    .min_w_0()
+                                    .text_size(ui_length(12.))
+                                    .text_color(rgb(if matched { GOLD } else { PAPER })),
+                            )
+                    }))
+                    .when(career.effects.is_empty(), |details| {
+                        details.child(caption("No listed gameplay modifiers"))
+                    }),
+            )
     }
 
     pub(super) fn edit_officer(
