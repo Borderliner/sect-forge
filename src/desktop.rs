@@ -211,7 +211,6 @@ enum Popup {
 enum CharacterTab {
     /// No tab open below the character sheet. Personal details are edited in a popup.
     Identity,
-    Loadout,
 }
 
 #[derive(Clone, Copy)]
@@ -2035,12 +2034,8 @@ impl Editor {
             || (self.in_character_editor() && self.character_tab() != CharacterTab::Identity)
     }
 
-    fn character_editor(&self, window: &mut Window, cx: &mut Context<Self>) -> AnyElement {
-        let tabs = [
-            (CharacterTab::Loadout, "Equipment"),
-        ];
+    fn character_editor(&self, _window: &mut Window, cx: &mut Context<Self>) -> AnyElement {
         let officer = self.officer_editor.as_ref();
-        let selected_tab = self.character_tab();
         let catalog = self.in_character_catalog();
         let mut view = if catalog {
             self.catalog_column().w_full().gap_2()
@@ -2062,41 +2057,9 @@ impl Editor {
         } else {
             view = view.child(self.character_sheet(cx));
         }
-        view.child(
-            row_ui()
-                .gap_2()
-                .flex_wrap()
-                .pt_1()
-                .pb_3()
-                .flex_shrink_0()
-                .border_b_1()
-                .border_color(rgb(LINE))
-                .children(tabs.map(|(tab, title)| {
-                    control(title, selected_tab == tab)
-                        .child(title)
-                        .on_click(cx.listener(move |this, _, window, cx| {
-                            // Clicking the open tab again hides it.
-                            let next = if this.character_tab() == tab {
-                                CharacterTab::Identity
-                            } else {
-                                tab
-                            };
-                            this.set_character_tab(next);
-                            this.clear_search(window, cx);
-                            this.motion += 1;
-                            cx.notify();
-                        }))
-                })),
-        )
-        // While a popup is open it shows the catalog or form; the tab below stays empty so
-        // the same inputs and lists never appear twice.
-        .child(match (selected_tab, self.popup.is_some()) {
-            (_, true) => div().into_any_element(),
-            // Personal details open in a popup from beside the name; nothing shows below.
-            (CharacterTab::Identity, false) => div().into_any_element(),
-            (CharacterTab::Loadout, false) => self.equipment(window, cx),
-        })
-        .into_any_element()
+        // Personal details, career, portrait, traits and equipment all open in popups from
+        // the character sheet, so nothing shows below it.
+        view        .into_any_element()
     }
 
     fn founder_identity(&self, cx: &mut Context<Self>) -> Div {
@@ -3040,15 +3003,34 @@ impl Editor {
         };
         self.catalog_column()
             .gap_2()
-            // The slot popup opened from the character sheet already names its slot.
-            .when(!matches!(self.popup, Some((Popup::Equipment(_), _))), |view| {
-                view.child(self.equipped_loadout(
-                    catalog,
-                    &worn,
-                    window.viewport_size().height < px(780. * self.text_size.factor()),
-                    cx,
-                ))
-            })
+            // Whether this slot uses the campaign's item or a chosen one, with a way back.
+            .child(
+                row_ui()
+                    .gap_3()
+                    .items_center()
+                    .flex_wrap()
+                    .map(|row| {
+                        if self.character().starting_ancillaries.contains_key(slot) {
+                            row.child(caption("Your choice replaces the campaign default."))
+                                .child(
+                                    control("gear-default", false)
+                                        .h(ui_length(26.))
+                                        .px_2()
+                                        .child("Use campaign default")
+                                        .on_click(cx.listener(move |editor, _, _, cx| {
+                                            editor
+                                                .character_mut()
+                                                .starting_ancillaries
+                                                .remove(slot);
+                                            editor.inspecting = None;
+                                            editor.edited(cx);
+                                        })),
+                                )
+                        } else {
+                            row.child(caption("Using the campaign default."))
+                        }
+                    }),
+            )
             .child(self.search_box())
             .child(self.equipment_filter_bar(catalog, cx))
             .when(slot == "weapon", |view| {

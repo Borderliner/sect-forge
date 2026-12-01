@@ -4,12 +4,12 @@ use std::collections::{BTreeMap, BTreeSet};
 use gpui::{Context, Div, ObjectFit, WeakEntity, Window, div, prelude::*, px, rgb};
 
 use crate::{
-    config::{CLASSES, SLOTS},
+    config::CLASSES,
     game::{Equipment, EquipmentCatalog, EquipmentMode, EquipmentSet, WeaponType},
 };
 
 use super::{
-    Editor, GOLD, JADE, MUTED, PAPER, RARITIES, body, caption, col, control, panel,
+    Editor, GOLD, JADE, MUTED, PAPER, RARITIES, body, caption, col, control,
     picture, row_ui,
 };
 
@@ -163,173 +163,6 @@ impl Editor {
                         cx.notify();
                     })),
             )
-    }
-
-    pub(super) fn equipped_loadout(
-        &self,
-        catalog: &EquipmentCatalog,
-        worn: &BTreeMap<String, String>,
-        compact: bool,
-        cx: &mut Context<Self>,
-    ) -> Div {
-        let character = self.character();
-        let slot = self.slot;
-        let key = worn.get(slot);
-        let item = key.and_then(|k| catalog.get(k));
-        let chosen = character.starting_ancillaries.contains_key(slot);
-        let expanded = key.is_some() && self.inspecting.as_ref() == key;
-        panel()
-            .p_2()
-            .gap_1()
-            .when(compact, |panel| panel.p_1())
-            .child(
-                row_ui()
-                    .gap_2()
-                    .flex_wrap()
-                    .children(SLOTS.map(|(slot, _)| {
-                        let selected = worn.get(slot);
-                        let item = selected.and_then(|key| catalog.get(key));
-                        let title = item
-                            .map(|i| i.title.as_str())
-                            .or_else(|| selected.map(String::as_str))
-                            .unwrap_or("Campaign default");
-                        control(format!("slot-{slot}"), self.slot == slot)
-                            .flex_1()
-                            .min_w(px(122.))
-                            .min_h(ui_length(58.))
-                            .h_auto()
-                            .px_2()
-                            .py_2()
-                            .gap_2()
-                            .when(compact, |tile| tile.min_h(ui_length(40.)).py_1())
-                            .justify_start()
-                            .when_some(item, |tile, item| {
-                                tile.child(div().flex_shrink_0().size(px(30.)).child(picture(
-                                    self.catalog_art(item.icon_source, &item.icon),
-                                    "◇",
-                                    ObjectFit::Contain,
-                                )))
-                            })
-                            .child(
-                                col()
-                                    .min_w_0()
-                                    .gap_1()
-                                    .child(caption(slot_title(slot)))
-                                    .child(
-                                        body(title.to_owned())
-                                            .when(compact, |text| text.truncate())
-                                            .text_color(rgb(if selected.is_some() {
-                                                PAPER
-                                            } else {
-                                                MUTED
-                                            })),
-                                    ),
-                            )
-                            .when_some(selected.filter(|_| item.is_some()), |tile, key| {
-                                let tooltip = EquipmentTooltip {
-                                    editor: cx.entity().downgrade(),
-                                    key: key.clone(),
-                                    worn: worn.clone(),
-                                };
-                                tile.tooltip(move |_, cx| cx.new(|_| tooltip.clone()).into())
-                            })
-                            .on_click(cx.listener(move |this, _, window, cx| {
-                                this.slot = slot;
-                                this.clear_search(window, cx);
-                                cx.notify();
-                            }))
-                    })),
-            )
-            .child(
-                row_ui()
-                    .items_center()
-                    .flex_wrap()
-                    .gap_2()
-                    .px_1()
-                    .child(caption(format!(
-                        "Equipped {}",
-                        slot_title(slot).to_lowercase()
-                    )))
-                    .child(
-                        body(
-                            item.map(|i| i.title.as_str())
-                                .or(key.map(String::as_str))
-                                .unwrap_or("Campaign default")
-                                .to_owned(),
-                        )
-                        .text_color(rgb(PAPER)),
-                    )
-                    .when(item.is_some() && !chosen, |line| {
-                        line.child(caption("Campaign default"))
-                    })
-                    .when_some(item.and_then(|i| i.weapon_type), |line, kind| {
-                        line.child(caption(kind.label()))
-                    })
-                    .when_some(
-                        item.and_then(|i| RARITIES.iter().find(|(key, ..)| *key == i.rarity)),
-                        |line, (_, rarity, tone)| {
-                            line.child(caption(*rarity).text_color(rgb(*tone)))
-                        },
-                    )
-                    .when_some(
-                        item.and_then(|i| i.armour_model_note(None)),
-                        |line, note| line.child(body(note).text_color(rgb(JADE))),
-                    )
-                    .when(item.is_none() && key.is_some(), |line| {
-                        line.child(caption("Unavailable in this catalog"))
-                    })
-                    .child(div().flex_1())
-                    .when_some(key.filter(|_| item.is_some()), |line, key| {
-                        let key = key.clone();
-                        line.child(
-                            control("pinned-item-details", expanded)
-                                .h(ui_length(24.))
-                                .px_2()
-                                .child(if expanded {
-                                    "Hide details"
-                                } else {
-                                    "Item details"
-                                })
-                                .on_click(cx.listener(move |editor, _, _, cx| {
-                                    editor.inspecting = (!expanded).then(|| key.clone());
-                                    cx.notify();
-                                })),
-                        )
-                    })
-                    .when(chosen, |line| {
-                        line.child(
-                            control("gear-default", false)
-                                .h(ui_length(24.))
-                                .px_2()
-                                .child("Use campaign default")
-                                .on_click(cx.listener(move |editor, _, _, cx| {
-                                    editor.character_mut().starting_ancillaries.remove(slot);
-                                    editor.inspecting = None;
-                                    editor.edited(cx);
-                                })),
-                        )
-                    }),
-            )
-            .when_some(item.filter(|_| expanded), |panel, item| {
-                panel.child(
-                    col()
-                        .id("pinned-equipment-details")
-                        .max_h(ui_length(105.))
-                        .overflow_y_scroll()
-                        .gap_1()
-                        .px_2()
-                        .py_1()
-                        .child(super::equipment_stat_lines(item, None))
-                        .children(
-                            item.sets
-                                .iter()
-                                .map(|set| super::equipment_set_lines(set, worn)),
-                        )
-                        .when(!item.description.is_empty(), |details| {
-                            details.child(body(item.description.clone()))
-                        }),
-                )
-            })
     }
 
     pub(super) fn equipped_set_summaries(
