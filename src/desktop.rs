@@ -4870,6 +4870,14 @@ pub fn run(game_path: Option<PathBuf>) -> Result<()> {
                 }),
                 ..Default::default()
             };
+            // Quit when the window closes. Otherwise macOS keeps the app running without a
+            // window, and launching it again (e.g. from Spotlight) shows nothing.
+            cx.on_window_closed(|cx| {
+                if cx.windows().is_empty() {
+                    cx.quit();
+                }
+            })
+            .detach();
             match cx.open_window(options, move |window, cx| {
                 let editor = cx
                     .new(|cx| Editor::new(window, cx, artwork, game_path, heading_font, text_size));
