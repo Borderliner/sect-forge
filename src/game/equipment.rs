@@ -274,6 +274,14 @@ impl CampaignCeos<'_> {
                 Some("Transfer variant. Choose the matching personal item.")
             } else if key == "3k_main_ancillary_accessory_the_emperor" || node.is_empty() {
                 Some("Campaign event equipment")
+            } else if slot == "weapon"
+                && available_permissions.as_slice()
+                    == ["3k_main_ceo_permissions_ancillary_weapon_enable"]
+                && !LEGACY_EQUIPMENT.contains_key(key)
+            {
+                // Faction ownership permission can put a weapon in the inventory without
+                // authorizing any character to equip it. Battle data only identifies its type.
+                Some("Requires a character-specific weapon setup")
             } else if LEGACY_EQUIPMENT.contains_key(key)
                 || (!available_permissions.is_empty()
                     && (!character_owned || permission.is_some() || !class_access.is_empty()))

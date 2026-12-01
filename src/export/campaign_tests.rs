@@ -13,6 +13,7 @@ fn copy_installed_historical_officer_builds() -> Result<()> {
     const ZHAO: &str = "3k_main_template_historical_zhao_yun_hero_metal";
     const EMPRESS: &str = "3k_dlc04_template_historical_empress_he_fire";
     const LU_BU: &str = "3k_main_template_historical_lu_bu_hero_fire";
+    const INVINCIBLE: &str = "3k_mtu_ancillary_weapon_invincible";
     let game = Game::open(&game::discover_game().context("Three Kingdoms installation")?)?;
     let output = tempfile::tempdir()?;
     let sample: Config = serde_json::from_str(include_str!("../../configs/white_lotus.json"))?;
@@ -34,7 +35,7 @@ fn copy_installed_historical_officer_builds() -> Result<()> {
         let traits = ceos.traits()?;
         let attributes = ceos.attributes()?;
         let skills = game.skill_trees(overlays.as_slice().as_flattened())?;
-        let builds = ceos.historical_builds(&equipment, &skills)?;
+        let builds = ceos.historical_builds(&equipment, Some(&skills))?;
         let mut config = Config {
             sect_name: format!("Template Test {trom} {expanded}"),
             trom_compat: trom,
@@ -65,6 +66,10 @@ fn copy_installed_historical_officer_builds() -> Result<()> {
             assert_eq!(copy.attributes.len(), Attribute::ALL.len(), "{key}");
             assert_eq!(copy.skill_trees.len(), 2, "{key}");
             if key == ZHAO {
+                if trom || expanded {
+                    assert!(!copy.starting_ancillaries.contains_key("weapon"));
+                    assert!(omitted.contains(&equipment[INVINCIBLE].title));
+                }
                 assert_eq!(copy.starting_rank, Some(rank));
                 assert_eq!(copy.starting_ancillaries["armour"], ZHAO_ARMOUR);
                 assert_eq!(
@@ -82,11 +87,11 @@ fn copy_installed_historical_officer_builds() -> Result<()> {
             } else if key == EMPRESS {
                 assert!(copy.female);
                 assert_eq!(copy.art_set, "3k_dlc04_art_set_historical_empress_he_fire");
+                assert_eq!(copy.starting_ancillaries["armour"], EMPRESS_ARMOUR);
                 assert!(
-                    copy.starting_ancillaries
-                        .get("armour")
-                        .is_some_and(|key| key == EMPRESS_ARMOUR)
-                        || omitted.contains(&equipment[EMPRESS_ARMOUR].title)
+                    copy.starting_traits
+                        .iter()
+                        .any(|key| key == "3k_main_ceo_trait_personality_ambitious")
                 );
                 assert_eq!(builds.source(key, mode), Some("Historical template"));
             } else {
@@ -210,7 +215,7 @@ fn check_character_catalog(
     };
     assert!(
         committed
-            .selection_issue(WarlordFamily::Han, &character, &traits)
+            .selection_issue(WarlordFamily::Han, &character, &traits, &[])
             .is_some_and(|s| s.contains("Indecisive"))
     );
     assert!(

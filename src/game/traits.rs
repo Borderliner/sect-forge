@@ -63,6 +63,7 @@ impl Trait {
         family: WarlordFamily,
         character: &CharacterBuild,
         traits: &[Trait],
+        historical_traits: &[String],
     ) -> Option<String> {
         if !self.fits(family, &character.subtype) {
             return Some("Unavailable for this character’s class and playstyle".into());
@@ -71,7 +72,10 @@ impl Trait {
             .iter()
             .filter(|t| t.key != self.key && character.starting_traits.contains(&t.key))
         {
-            if self.conflicts.contains(&other.key) || other.conflicts.contains(&self.key) {
+            if (self.conflicts.contains(&other.key) || other.conflicts.contains(&self.key))
+                && !(historical_traits.contains(&self.key)
+                    && historical_traits.contains(&other.key))
+            {
                 return Some(format!("Conflicts with {}", other.title));
             }
             if self.physical && other.physical {

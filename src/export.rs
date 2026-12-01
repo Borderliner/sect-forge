@@ -1167,14 +1167,24 @@ fn starting_loadout(
     } else {
         BTreeMap::new()
     };
+    let donors = characters
+        .clone()
+        .any(|(_, character)| character.historical_source.is_some())
+        .then(|| catalog.historical_builds(&items, None))
+        .transpose()?;
     for (name, character) in characters {
+        let donor = donors.as_ref().and_then(|donors| donors.donor(character));
+        let historical_traits = donor.map_or(&[][..], game::historical_builds::Build::traits);
         for key in &character.starting_traits {
             let item = traits.iter().find(|t| &t.key == key).with_context(|| {
                 format!("{name}’s starting trait {key} is unavailable in this campaign.")
             })?;
-            if let Some(reason) =
-                item.selection_issue(config.character_family(), character, &traits)
-            {
+            if let Some(reason) = item.selection_issue(
+                config.character_family(),
+                character,
+                &traits,
+                historical_traits,
+            ) {
                 anyhow::bail!("Cannot give {} to {name}: {reason}", item.title);
             }
         }
@@ -1183,7 +1193,9 @@ fn starting_loadout(
                 .get(key)
                 .with_context(|| format!("Starting item {key} is missing from this campaign."))?;
             ensure!(
-                item.slot == slot && item.fits(character.element()),
+                item.slot == slot
+                    && (item.fits(character.element())
+                        || donor.is_some_and(|donor| donor.permits_gear(key, item))),
                 "{} cannot be equipped in the {slot} slot for a {}.",
                 item.title,
                 character.subtype

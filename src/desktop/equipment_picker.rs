@@ -40,9 +40,9 @@ pub(super) struct EquipmentFilters {
 }
 
 impl EquipmentFilters {
-    pub(super) fn matches(&self, item: &Equipment, current_class: &str) -> bool {
+    pub(super) fn matches(&self, item: &Equipment, current_class: &str, signature: bool) -> bool {
         let class_matches = match self.class {
-            ClassFilter::Current => item.supports_class(current_class),
+            ClassFilter::Current => item.supports_class(current_class) || signature,
             ClassFilter::All => true,
             ClassFilter::Element(element) => item.supports_class(element),
         };
@@ -60,7 +60,7 @@ impl EquipmentFilters {
             && self
                 .removable
                 .is_none_or(|removable| item.removable == removable)
-            && (!self.equippable_only || item.fits(current_class))
+            && (!self.equippable_only || item.fits(current_class) || signature)
     }
 }
 
@@ -399,8 +399,12 @@ impl Editor {
                             };
                             let slot = item.slot;
                             let title = name.clone();
-                            let reveal_all =
-                                !self.equipment_filters.matches(item, character.element());
+                            let reveal_all = !self.equipment_filters.matches(
+                                item,
+                                character.element(),
+                                self.historical_donor()
+                                    .is_some_and(|donor| donor.permits_gear(&key, item)),
+                            );
                             control(format!("find-{}-{key}", set.key), false)
                                 .h_auto()
                                 .py_1()
@@ -568,10 +572,11 @@ mod tests {
                 ..Default::default()
             };
             assert!(
-                filter.matches(&items[spear], "wood") && !filter.matches(&items[sword], "earth")
+                filter.matches(&items[spear], "wood", false)
+                    && !filter.matches(&items[sword], "earth", false)
             );
-            assert!(!filter.matches(&items[spear], "earth"));
-            assert!(filter.matches(&items["3k_main_ancillary_mount_red_hare"], "earth"));
+            assert!(!filter.matches(&items[spear], "earth", false));
+            assert!(filter.matches(&items["3k_main_ancillary_mount_red_hare"], "earth", false));
             let commander = equippable_weapon_types(&items, "earth");
             assert!(
                 commander.contains(&WeaponType::Sword) && !commander.contains(&WeaponType::Spear),
@@ -600,7 +605,7 @@ mod tests {
                     let worn = stats.starting_equipment(&build, gender, mode)?;
                     assert_eq!(worn["weapon"], sky_piercer);
                     assert_eq!(worn.get("armour"), defaults.get("armour"));
-                    assert!(!filter.matches(&items[&worn["weapon"]], "wood"));
+                    assert!(!filter.matches(&items[&worn["weapon"]], "wood", false));
                     build.starting_ancillaries.remove("weapon");
                     assert_eq!(stats.starting_equipment(&build, gender, mode)?, defaults);
                 }
@@ -627,19 +632,23 @@ mod tests {
             ..Default::default()
         };
         let spear = &items["3k_main_ancillary_weapon_two_handed_spear_common"];
-        assert!(filters.matches(spear, "wood"));
-        assert!(!filters.matches(spear, "earth"));
+        assert!(filters.matches(spear, "wood", false));
+        assert!(!filters.matches(spear, "earth", false));
         filters.class = ClassFilter::Element("wood");
-        assert!(!filters.matches(spear, "earth"));
+        assert!(!filters.matches(spear, "earth", false));
         filters.equippable_only = false;
-        assert!(filters.matches(spear, "earth"));
-        assert!(!filters.matches(&items["3k_main_ancillary_weapon_halberd_unique"], "wood"));
+        assert!(filters.matches(spear, "earth", false));
+        assert!(!filters.matches(
+            &items["3k_main_ancillary_weapon_halberd_unique"],
+            "wood",
+            false
+        ));
         filters.class = ClassFilter::All;
         filters.rarity = RarityFilter::Only("unique");
         filters.removable = Some(false);
         let personal = &items["3k_main_ancillary_armour_lu_bus_armour_unique"];
-        assert!(filters.matches(personal, "wood"));
-        assert!(!filters.matches(&items["3k_main_ancillary_mount_red_hare"], "wood"));
+        assert!(filters.matches(personal, "wood", false));
+        assert!(!filters.matches(&items["3k_main_ancillary_mount_red_hare"], "wood", false));
         let bow = &items["3k_main_ancillary_weapon_composite_bow_common"];
         assert!(bow.modes.includes(EquipmentMode::Romance));
         assert!(!bow.modes.includes(EquipmentMode::Records));

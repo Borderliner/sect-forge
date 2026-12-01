@@ -4,16 +4,20 @@ use anyhow::{Context, Result};
 use rpfm_lib::files::Container;
 
 use super::{
-    EquipmentCatalog, Trait,
-    attributes::{AttributeCatalog, StartingCeos, starting_ceos},
+    Equipment, EquipmentCatalog,
+    attributes::{StartingCeos, starting_ceos},
     ceo::{CampaignCeos, sections},
     field, raw,
     skills::SkillCatalog,
 };
+#[cfg(any(feature = "desktop", test))]
+use super::{Trait, attributes::AttributeCatalog};
+#[cfg(any(feature = "desktop", test))]
+use crate::config::{HistoricalSource, Officer, WarlordFamily};
 use crate::{
     config::{
         CAMPAIGN, CLASSES, CharacterBuild, DEFAULT_OFFICER_AGE, MAX_FOUNDER_AGE, MIN_FOUNDER_AGE,
-        Officer, SkillTree, WarlordFamily,
+        SkillTree,
     },
     startpos::Mode,
     trom,
@@ -37,7 +41,7 @@ struct Active {
 #[derive(Default)]
 pub(crate) struct HistoricalBuilds(BTreeMap<String, [Option<Build>; 2]>);
 
-struct Build {
+pub(crate) struct Build {
     active: bool,
     age: u8,
     art: String,
@@ -50,11 +54,27 @@ struct Build {
     tree: Option<SkillTree>,
 }
 
+impl Build {
+    pub(crate) fn traits(&self) -> &[String] {
+        &self.ceos.traits
+    }
+
+    pub(crate) fn permits_gear(&self, key: &str, item: &Equipment) -> bool {
+        self.ceos
+            .gear
+            .get(item.slot)
+            .is_some_and(|equipped| equipped == key)
+            && item.slot == "armour"
+            && item.unavailable.is_none()
+            && item.permission.is_some()
+    }
+}
+
 impl CampaignCeos<'_> {
     pub(crate) fn historical_builds(
         &self,
         equipment: &EquipmentCatalog,
-        skills: &SkillCatalog,
+        skills: Option<&SkillCatalog>,
     ) -> Result<HistoricalBuilds> {
         let source = Sources::new(self.packs[0], self.packs[1..].iter().copied());
         let initial = sections(&self.doc, "INITAL_CEO_TABLE_POPULATE")?;
@@ -164,13 +184,15 @@ impl CampaignCeos<'_> {
                         .filter(|n| (1..=10).contains(n))
                 });
                 let subtype = field(row, "subtype");
-                let tree = copy_tree(
-                    skills,
-                    mode,
-                    start,
-                    field(details, "skill_set_override"),
-                    subtype,
-                );
+                let tree = skills.and_then(|skills| {
+                    copy_tree(
+                        skills,
+                        mode,
+                        start,
+                        field(details, "skill_set_override"),
+                        subtype,
+                    )
+                });
                 let art = start
                     .map(|a| a.art.as_str())
                     .filter(|art| !art.is_empty())
@@ -200,6 +222,14 @@ fn personal_item<'a>(key: &'a str, equipment: &EquipmentCatalog) -> &'a str {
 }
 
 impl HistoricalBuilds {
+    pub(crate) fn donor(&self, character: &CharacterBuild) -> Option<&Build> {
+        let source = character.historical_source.as_ref()?;
+        self.0.get(&source.template)?[source.loadout_mode.index()]
+            .as_ref()
+            .filter(|build| build.subtype == character.subtype)
+    }
+
+    #[cfg(any(feature = "desktop", test))]
     pub(crate) fn source(&self, key: &str, mode: Mode) -> Option<&'static str> {
         let build = self.0.get(key)?[mode.index()].as_ref()?;
         Some(if build.active {
@@ -209,6 +239,7 @@ impl HistoricalBuilds {
         })
     }
 
+    #[cfg(any(feature = "desktop", test))]
     pub(crate) fn officer(
         &self,
         key: &str,
@@ -230,6 +261,10 @@ impl HistoricalBuilds {
             surname: String::new(),
             title: String::new(),
             character: CharacterBuild {
+                historical_source: Some(HistoricalSource {
+                    template: key.into(),
+                    loadout_mode: mode,
+                }),
                 art_set: source.art.clone(),
                 subtype: source.subtype.clone(),
                 starting_career: source.ceos.career.clone(),
@@ -248,10 +283,10 @@ impl HistoricalBuilds {
         .with_founder_defaults();
         let mut omitted = Vec::new();
         for (slot, key) in &source.ceos.gear {
-            if equipment
-                .get(key)
-                .is_some_and(|item| item.slot == *slot && item.fits(officer.element()))
-            {
+            if equipment.get(key).is_some_and(|item| {
+                item.slot == *slot
+                    && (item.fits(officer.element()) || source.permits_gear(key, item))
+            }) {
                 officer
                     .starting_ancillaries
                     .insert(slot.clone(), key.clone());
@@ -270,7 +305,10 @@ impl HistoricalBuilds {
             }
             let item = traits.iter().find(|t| t.key == *key);
             if officer.starting_traits.len() < 3
-                && item.is_some_and(|t| t.selection_issue(family, &officer, traits).is_none())
+                && item.is_some_and(|t| {
+                    t.selection_issue(family, &officer, traits, &source.ceos.traits)
+                        .is_none()
+                })
             {
                 officer.starting_traits.push(key.clone());
             } else {

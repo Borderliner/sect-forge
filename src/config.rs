@@ -99,6 +99,8 @@ impl Attribute {
 pub struct CharacterBuild {
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub library_id: Option<Uuid>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub historical_source: Option<HistoricalSource>,
     #[serde(default)]
     pub art_set: String,
     #[serde(default)]
@@ -119,6 +121,13 @@ pub struct CharacterBuild {
 
 #[derive(Clone, Debug, PartialEq, Eq, Deserialize, Serialize)]
 #[serde(rename_all = "camelCase")]
+pub struct HistoricalSource {
+    pub template: String,
+    pub loadout_mode: crate::startpos::Mode,
+}
+
+#[derive(Clone, Debug, PartialEq, Eq, Deserialize, Serialize)]
+#[serde(rename_all = "camelCase")]
 pub struct SkillTree {
     pub preset: String,
     #[serde(default, skip_serializing_if = "BTreeMap::is_empty")]
@@ -131,6 +140,7 @@ impl Default for CharacterBuild {
     fn default() -> Self {
         Self {
             library_id: None,
+            historical_source: None,
             art_set: String::new(),
             portrait_pack: None,
             portrait_model: None,
@@ -409,6 +419,12 @@ impl CharacterBuild {
     }
 
     fn validate(&mut self) -> Result<()> {
+        ensure!(
+            self.historical_source
+                .as_ref()
+                .is_none_or(|source| TRAIT.is_match(&source.template)),
+            "Invalid historical character template."
+        );
         ensure!(
             self.art_set.is_empty() || ART_SET.is_match(&self.art_set),
             "Invalid portrait art set."
