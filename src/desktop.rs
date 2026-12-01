@@ -265,6 +265,10 @@ struct Editor {
     career_scroll: ScrollHandle,
     /// Open while choosing a career; holds the tab to return to afterwards.
     career_popup: Option<CharacterTab>,
+    /// The career popup's size once the user has resized it, and the drag in progress
+    /// (pointer and size when it started).
+    career_popup_size: Option<gpui::Size<Pixels>>,
+    career_popup_drag: Option<(Point<Pixels>, gpui::Size<Pixels>)>,
     workshop_scroll: ScrollHandle,
     scale_factor: f32,
     app_icon: Option<Arc<RenderImage>>,
@@ -532,6 +536,8 @@ impl Editor {
             results_scroll: ScrollHandle::new(),
             career_scroll: ScrollHandle::new(),
             career_popup: None,
+            career_popup_size: None,
+            career_popup_drag: None,
             workshop_scroll: ScrollHandle::new(),
             scale_factor: window.scale_factor(),
             app_icon: None,
@@ -3295,7 +3301,26 @@ impl Editor {
         cx.notify();
     }
 
+    /// The career popup's size: what the user dragged it to, or 90% × 88% of the window.
+    fn career_popup_size(&self, window: &Window) -> gpui::Size<Pixels> {
+        let viewport = window.viewport_size();
+        let limit = |wanted: gpui::Size<Pixels>| {
+            size(
+                wanted.width.clamp(px(560.), (viewport.width - px(24.)).max(px(560.))),
+                wanted.height.clamp(px(360.), (viewport.height - px(24.)).max(px(360.))),
+            )
+        };
+        limit(self.career_popup_size.unwrap_or_else(|| {
+            size(
+                (viewport.width * 0.9).min(px(1500.)),
+                viewport.height * 0.88,
+            )
+        }))
+    }
+
     fn career_popup_view(&self, window: &mut Window, cx: &mut Context<Self>) -> Stateful<Div> {
+        let popup = self.career_popup_size(window);
+        let dragging = self.career_popup_drag.is_some();
         div()
             .id("career-popup")
             .absolute()
@@ -3305,13 +3330,41 @@ impl Editor {
             .flex()
             .items_center()
             .justify_center()
+            .when(dragging, |backdrop| backdrop.cursor_nwse_resize())
+            // The panel stays centred, so it grows on both sides: twice the pointer's travel.
+            .on_mouse_move(cx.listener(|this, event: &gpui::MouseMoveEvent, _, cx| {
+                if let Some((start, from)) = this.career_popup_drag {
+                    let delta = event.position - start;
+                    this.career_popup_size =
+                        Some(size(from.width + delta.x * 2., from.height + delta.y * 2.));
+                    cx.notify();
+                }
+            }))
+            .on_mouse_up(
+                gpui::MouseButton::Left,
+                cx.listener(|this, _, _, cx| {
+                    if this.career_popup_drag.take().is_some() {
+                        cx.stop_propagation();
+                        cx.notify();
+                    }
+                }),
+            )
+            .on_mouse_up_out(
+                gpui::MouseButton::Left,
+                cx.listener(|this, _, _, cx| {
+                    if this.career_popup_drag.take().is_some() {
+                        cx.notify();
+                    }
+                }),
+            )
+            // The resize grip stops its mouse-down, so a resize never counts as a click here.
             .on_click(cx.listener(|this, _, window, cx| this.close_career_popup(window, cx)))
             .child(
                 col()
                     .id("career-popup-panel")
-                    .w(relative(0.9))
-                    .max_w(px(1500.))
-                    .h(relative(0.88))
+                    .relative()
+                    .w(popup.width)
+                    .h(popup.height)
                     .p_5()
                     .gap_3()
                     .bg(rgb(INK))
@@ -3335,7 +3388,32 @@ impl Editor {
                                     })),
                             ),
                     )
-                    .child(self.career_picker(window, cx)),
+                    .child(self.career_picker(window, cx))
+                    .child(
+                        // Drag the bottom-right corner to resize the popup.
+                        div()
+                            .id("career-popup-resize")
+                            .absolute()
+                            .right_0()
+                            .bottom_0()
+                            .size(px(18.))
+                            .cursor_nwse_resize()
+                            .flex()
+                            .items_end()
+                            .justify_end()
+                            .pr_1()
+                            .text_size(px(12.))
+                            .text_color(rgb(MUTED))
+                            .child("◢")
+                            .on_mouse_down(
+                                gpui::MouseButton::Left,
+                                cx.listener(move |this, event: &gpui::MouseDownEvent, _, cx| {
+                                    cx.stop_propagation();
+                                    this.career_popup_drag = Some((event.position, popup));
+                                    cx.notify();
+                                }),
+                            ),
+                    ),
             )
     }
 
