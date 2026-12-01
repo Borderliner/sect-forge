@@ -277,16 +277,44 @@ impl EquipmentTooltip {
 
 impl Render for EquipmentTooltip {
     fn render(&mut self, _: &mut Window, cx: &mut Context<Self>) -> impl IntoElement {
-        use super::hover_card::{FLAVOUR, divider, frame, game_effect_lines};
-        let card = frame().w(ui_length(360.)).gap_3();
         let Some(editor) = self.editor.upgrade() else {
-            return card;
+            return super::hover_card::frame().w(ui_length(360.));
         };
-        let editor = editor.read(cx);
+        item_details(editor.read(cx), &self.key, false)
+    }
+}
+
+/// The equipped item for `slot`, shown in full beside the item cards.
+pub(super) fn selection_panel_for(
+    editor: &Editor,
+    slot: &str,
+    worn: &std::collections::BTreeMap<String, String>,
+) -> super::skill_editor::SelectionPanel {
+    let chosen = editor.character().starting_ancillaries.contains_key(slot);
+    let detail = if chosen { "Your choice" } else { "Campaign default" };
+    let contents = match worn.get(slot) {
+        Some(key) => item_details(editor, key, true),
+        None => div().child(super::body("Nothing equipped in this slot.")),
+    };
+    super::skill_editor::selection_panel(
+        "selected-item",
+        "EQUIPPED ITEM",
+        Some(detail.to_owned()),
+        contents,
+    )
+}
+
+/// An item as the game's item card shows it. `wide` fills the container instead of a
+/// hover card's width.
+pub(super) fn item_details(editor: &Editor, key: &str, wide: bool) -> Div {
+    use super::hover_card::{FLAVOUR, divider, frame, game_effect_lines};
+    let card = frame().gap_3();
+    let card = if wide { card.w_full() } else { card.w(ui_length(360.)) };
+    {
         let Some(catalog) = editor.equipment_catalog().ok() else {
             return card;
         };
-        let Some(item) = catalog.get(&self.key) else {
+        let Some(item) = catalog.get(key) else {
             return card;
         };
         let (rarity, tone) = RARITIES

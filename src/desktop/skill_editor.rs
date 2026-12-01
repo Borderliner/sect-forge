@@ -388,50 +388,30 @@ impl Editor {
                 this.edited(cx);
             })
         };
-        panel()
-            .w(relative(0.32))
-            .min_w(ui_length(300.))
-            .max_w(ui_length(440.))
-            .flex_shrink_0()
-            .p_0()
-            .relative()
-            .overflow_hidden()
-            // Scrolls within the room the choices take, so a long skill never stretches
-            // the popup, at any text size.
-            .child(
-                col()
-                    .id("selected-skill")
-                    .absolute()
-                    .inset_0()
-                    .size_full()
-                    .overflow_y_scroll()
-                    .p_3()
-                    .gap_3()
+        selection_panel(
+            "selected-skill",
+            "SELECTED SKILL",
+            Some(slot),
+            super::skill_tree::skill_details(self, &target.node, true),
+        )
+        .when(swapped, |panel| {
+            panel.footer(
+                row_ui()
+                    .gap_2()
+                    .items_center()
+                    .flex_wrap()
+                    .child(caption(format!("Original skill: {original}")))
                     .child(
-                        col()
-                            .gap_1()
-                            .child(caption("SELECTED SKILL").text_color(rgb(GOLD)))
-                            .child(caption(slot)),
-                    )
-                    .child(super::skill_tree::skill_details(self, &target.node, true))
-                    .when(swapped, |panel| {
-                        panel.child(
-                            row_ui()
-                                .gap_2()
-                                .items_center()
-                                .flex_wrap()
-                                .child(caption(format!("Original skill: {original}")))
-                                .child(
-                                    Button::new("restore-original-skill")
-                                        .outline()
-                                        .small()
-                                        .compact()
-                                        .label("Restore original")
-                                        .on_click(restore),
-                                ),
-                        )
-                    }),
+                        Button::new("restore-original-skill")
+                            .outline()
+                            .small()
+                            .compact()
+                            .label("Restore original")
+                            .on_click(restore),
+                    ),
             )
+        })
+        .build()
     }
 
     /// Kind, ability type and element filters, like the career filters.
@@ -643,6 +623,72 @@ impl Editor {
             .min_w_0()
             .p_0()
             .h(px(height))
+    }
+}
+
+/// The panel beside a popup's cards with the current choice shown in full, as the portrait
+/// popup shows the selected portrait. It scrolls within the room the cards take, so a long
+/// card never stretches the popup, at any text size.
+pub(super) struct SelectionPanel {
+    id: &'static str,
+    heading: &'static str,
+    detail: Option<String>,
+    contents: AnyElement,
+    footer: Option<AnyElement>,
+}
+
+pub(super) fn selection_panel(
+    id: &'static str,
+    heading: &'static str,
+    detail: Option<String>,
+    contents: impl IntoElement,
+) -> SelectionPanel {
+    SelectionPanel {
+        id,
+        heading,
+        detail,
+        contents: contents.into_any_element(),
+        footer: None,
+    }
+}
+
+impl SelectionPanel {
+    pub(super) fn footer(mut self, footer: impl IntoElement) -> Self {
+        self.footer = Some(footer.into_any_element());
+        self
+    }
+
+    pub(super) fn when(self, condition: bool, then: impl FnOnce(Self) -> Self) -> Self {
+        if condition { then(self) } else { self }
+    }
+
+    pub(super) fn build(self) -> Div {
+        panel()
+            .w(relative(0.32))
+            .min_w(ui_length(300.))
+            .max_w(ui_length(440.))
+            .flex_shrink_0()
+            .p_0()
+            .relative()
+            .overflow_hidden()
+            .child(
+                col()
+                    .id(self.id)
+                    .absolute()
+                    .inset_0()
+                    .size_full()
+                    .overflow_y_scroll()
+                    .p_3()
+                    .gap_3()
+                    .child(
+                        col()
+                            .gap_1()
+                            .child(caption(self.heading).text_color(rgb(GOLD)))
+                            .when_some(self.detail, |title, detail| title.child(caption(detail))),
+                    )
+                    .child(self.contents)
+                    .children(self.footer),
+            )
     }
 }
 

@@ -186,9 +186,10 @@ impl Editor {
         let entries = filters.results(careers, &query, topic);
         let page = self.catalog_page(Catalog::Careers, entries.len());
         let grid = self.career_view == CatalogView::Grid;
-        let columns = if window.viewport_size().width < px(900. * self.text_size.factor()) {
+        // The selected career panel takes about a third of the width.
+        let columns = if window.viewport_size().width < px(1150. * self.text_size.factor()) {
             1
-        } else if window.viewport_size().width >= px(1200. * self.text_size.factor()) {
+        } else if window.viewport_size().width >= px(1600. * self.text_size.factor()) {
             3
         } else {
             2
@@ -309,7 +310,12 @@ impl Editor {
             )
             .child(self.pagination(Catalog::Careers, page, cx))
             .child(
-                self.catalog_results(
+                // As in the portrait popup: the careers on the left, the chosen one on the right.
+                row_ui()
+                    .flex_1()
+                    .min_h_0()
+                    .gap_4()
+                    .child(self.catalog_results(
                     Catalog::Careers,
                     col()
                         .gap_2()
@@ -336,7 +342,23 @@ impl Editor {
                         .when(entries.is_empty(), |sheet| {
                             sheet.child(body("No careers match this search and these filters."))
                         }),
-                ),
+                ))
+                    .child(
+                        super::skill_editor::selection_panel(
+                            "selected-career",
+                            "SELECTED CAREER",
+                            None,
+                            match chosen {
+                                Some(career) => super::hover_card::subject_details(
+                                    self,
+                                    &super::hover_card::Subject::Career(career.key.clone()),
+                                    true,
+                                ),
+                                None => body(current.to_owned()).text_color(rgb(tone)),
+                            },
+                        )
+                        .build(),
+                    ),
             )
             .into_any_element()
     }

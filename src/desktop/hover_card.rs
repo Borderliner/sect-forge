@@ -104,12 +104,20 @@ impl HoverCard {
 
 impl Render for HoverCard {
     fn render(&mut self, _: &mut Window, cx: &mut Context<Self>) -> impl IntoElement {
-        let card = frame();
         let Some(editor) = self.editor.upgrade() else {
-            return card;
+            return frame();
         };
-        let editor = editor.read(cx);
-        match &self.subject {
+        subject_details(editor.read(cx), &self.subject, false)
+    }
+}
+
+/// A career or trait as the game's card shows it. `wide` fills the container instead of a
+/// hover card's width.
+pub(super) fn subject_details(editor: &Editor, subject: &Subject, wide: bool) -> Div {
+    let card = frame();
+    let width = |card: Div, hover: f32| if wide { card.w_full() } else { card.w(ui_length(hover)) };
+    {
+        match subject {
             Subject::Career(key) => {
                 let Some(career) = editor
                     .available_careers()
@@ -138,7 +146,7 @@ impl Render for HoverCard {
                 };
                 // As in the game's character card: legendary standing, the class and what
                 // it excels at, then the career with each effect, and its description.
-                card.w(ui_length(420.))
+                width(card, 420.)
                     .gap_3()
                     .when(legendary, |card| {
                         card.child(
@@ -199,7 +207,7 @@ impl Render for HoverCard {
                     .and_then(|path| editor.catalog_art(item.icon_source, path));
                 // As in the game: icon and name, each effect with its icon and scope, the
                 // opinions the trait brings, then the description.
-                card.w(ui_length(400.))
+                width(card, 400.)
                     .gap_3()
                     .child(
                         row_ui()

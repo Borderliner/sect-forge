@@ -3190,9 +3190,10 @@ impl Editor {
             .collect::<Vec<_>>();
         entries.sort_by_cached_key(|(_, item)| (!item.fits(element), item.title.to_lowercase()));
         let page = self.catalog_page(Catalog::Equipment, entries.len());
-        let columns = if window.viewport_size().width < px(900. * self.text_size.factor()) {
+        // The selected item panel takes about a third of the width.
+        let columns = if window.viewport_size().width < px(1150. * self.text_size.factor()) {
             1
-        } else if window.viewport_size().width >= px(1200. * self.text_size.factor()) {
+        } else if window.viewport_size().width >= px(1600. * self.text_size.factor()) {
             3
         } else {
             2
@@ -3237,7 +3238,12 @@ impl Editor {
             })
             .child(self.pagination(Catalog::Equipment, page, cx))
             .child(
-                self.catalog_results(
+                // As in the portrait popup: the items on the left, the equipped one on the right.
+                row_ui()
+                    .flex_1()
+                    .min_h_0()
+                    .gap_4()
+                    .child(self.catalog_results(
                     Catalog::Equipment,
                     col()
                         .gap_2()
@@ -3270,7 +3276,10 @@ impl Editor {
                             element
                                 .child(notice("No equipment matches the current filters.", MUTED))
                         }),
-                ),
+                ))
+                    .child(
+                        equipment_picker::selection_panel_for(self, slot, &worn).build(),
+                    ),
             )
             .into_any_element()
     }
