@@ -392,13 +392,17 @@ impl Editor {
             .w(relative(0.32))
             .min_w(ui_length(300.))
             .max_w(ui_length(440.))
-            .h_full()
             .flex_shrink_0()
             .p_0()
+            .relative()
             .overflow_hidden()
+            // Scrolls within the room the choices take, so a long skill never stretches
+            // the popup, at any text size.
             .child(
                 col()
                     .id("selected-skill")
+                    .absolute()
+                    .inset_0()
                     .size_full()
                     .overflow_y_scroll()
                     .p_3()
