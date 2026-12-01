@@ -342,17 +342,14 @@ impl Render for EquipmentTooltip {
         )
         .child(divider())
         .child(
-            row_ui().w_full().justify_center().child(
-                div()
-                    .size(ui_length(150.))
-                    .rounded_full()
-                    .border_4()
-                    .border_color(rgb(tone))
-                    .bg(rgb(0x14301d))
-                    .overflow_hidden()
-                    .p_2()
-                    .child(picture(art, "◇", ObjectFit::Contain)),
-            ),
+            // The same badge as on the sheet, larger: art over a ring of matching weight.
+            row_ui().w_full().justify_center().py_4().child(super::attribute_preview::item_badge(
+                art,
+                130. * editor.text_size.factor(),
+                tone,
+                0x14301d,
+                None,
+            )),
         )
         .children(item.stats.battle.iter().filter_map(|stat| {
             let (label, value, shown) = split_stat(stat)?;

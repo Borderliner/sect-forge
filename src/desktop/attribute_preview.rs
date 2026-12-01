@@ -18,6 +18,43 @@ const SLOT_RING: f32 = 5.;
 /// Item art is drawn this much larger than its ring, overlapping it as in the game.
 const SLOT_ART: f32 = 1.4;
 
+/// An item in its ring, as the game draws equipment: the art larger than the ring and
+/// over it. The ring's thickness and the art's overhang scale with `size`, so the same
+/// item looks alike on the sheet and in its card. With `hover_group`, the ring turns
+/// gold while that group is hovered.
+pub(super) fn item_badge(
+    icon: Option<String>,
+    size: f32,
+    ring: u32,
+    fill: u32,
+    hover_group: Option<SharedString>,
+) -> Div {
+    let art = size * SLOT_ART;
+    let mut circle = div()
+        .absolute()
+        .inset_0()
+        .rounded_full()
+        .border(px(size * SLOT_RING / SLOT_SIZE))
+        .border_color(rgb(ring))
+        .bg(rgb(fill));
+    if let Some(group) = hover_group {
+        circle = circle.group_hover(group, |circle| circle.border_color(rgb(GOLD)));
+    }
+    div()
+        .relative()
+        .flex_shrink_0()
+        .size(px(size))
+        .child(circle)
+        .child(
+            div()
+                .absolute()
+                .left(px((size - art) / 2.))
+                .top(px((size - art) / 2.))
+                .size(px(art))
+                .child(picture(icon, "◇", ObjectFit::Contain)),
+        )
+}
+
 /// The game's gold for legendary characters' names.
 const LEGENDARY_GOLD: u32 = 0xd2ab55;
 
@@ -368,35 +405,13 @@ impl Editor {
                     // The portrait lies underneath; keep its click and hover card from
                     // firing through the button.
                     .occlude()
-                    .child({
-                        // As in the game, the item is drawn larger than its ring and over it.
-                        let size = SLOT_SIZE * factor;
-                        let art = size * SLOT_ART;
-                        div()
-                            .relative()
-                            .size(px(size))
-                            .child(
-                                div()
-                                    .id(SharedString::from(format!("sheet-ring-{slot}")))
-                                    .absolute()
-                                    .inset_0()
-                                    .rounded_full()
-                                    .border(px(SLOT_RING * factor))
-                                    .border_color(rgb(ring))
-                                    .bg(rgb(INK))
-                                    .group_hover(SharedString::from(format!("slot-{slot}")), |circle| {
-                                        circle.border_color(rgb(GOLD))
-                                    }),
-                            )
-                            .child(
-                                div()
-                                    .absolute()
-                                    .left(px((size - art) / 2.))
-                                    .top(px((size - art) / 2.))
-                                    .size(px(art))
-                                    .child(picture(icon, "◇", ObjectFit::Contain)),
-                            )
-                    })
+                    .child(item_badge(
+                        icon,
+                        SLOT_SIZE * factor,
+                        ring,
+                        INK,
+                        Some(SharedString::from(format!("slot-{slot}"))),
+                    ))
                     .child(
                         caption(name)
                             .pt_1()
