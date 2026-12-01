@@ -192,6 +192,7 @@ impl Editor {
                 .builder(),
             )
             .on_click(cx.listener(move |this, _, window, cx| {
+                cx.stop_propagation();
                 this.open_popup(Popup::Skills, window, cx);
                 this.skill_node = Some(key.clone());
                 cx.notify();

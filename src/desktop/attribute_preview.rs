@@ -190,6 +190,9 @@ impl Editor {
                     .flex_1()
                     .min_w_0()
                     .gap_1()
+                    // The portrait reaches under this column; clicks here belong to the
+                    // details and skill tree, not the portrait behind them.
+                    .occlude()
                     .child(
                         row_ui()
                             .gap_3()
