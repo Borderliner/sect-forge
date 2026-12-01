@@ -203,6 +203,8 @@ enum Popup {
     Traits,
     /// One equipment slot, showing only items the character's class can equip.
     Equipment(&'static str),
+    /// Personal details: name, age and the other identity fields.
+    Details,
 }
 
 #[derive(Clone, Copy, PartialEq, Eq)]
@@ -2083,13 +2085,16 @@ impl Editor {
                         }))
                 })),
         )
-        .child(match selected_tab {
-            CharacterTab::Identity => match officer {
+        // While a popup is open it shows the catalog or form; the tab below stays empty so
+        // the same inputs and lists never appear twice.
+        .child(match (selected_tab, self.popup.is_some()) {
+            (_, true) => div().into_any_element(),
+            (CharacterTab::Identity, false) => match officer {
                 Some(e) => self.officer_details(e, cx),
                 None => self.founder_identity(cx),
             }
             .into_any_element(),
-            CharacterTab::Loadout => self.equipment(window, cx),
+            (CharacterTab::Loadout, false) => self.equipment(window, cx),
         })
         .into_any_element()
     }
@@ -3285,6 +3290,19 @@ impl Editor {
             Popup::Career => ("Career", self.career_picker(window, cx)),
             Popup::Portrait => ("Portrait", self.portraits(cx)),
             Popup::Traits => ("Traits", self.traits(window, cx)),
+            Popup::Details => (
+                "Personal details",
+                div()
+                    .id("details-popup-scroll")
+                    .flex_1()
+                    .min_h_0()
+                    .overflow_y_scroll()
+                    .child(match self.officer_editor.as_ref() {
+                        Some(editor) => self.officer_details(editor, cx),
+                        None => self.founder_identity(cx),
+                    })
+                    .into_any_element(),
+            ),
             Popup::Equipment(slot) => (
                 equipment_picker::slot_title(slot),
                 self.equipment(window, cx),

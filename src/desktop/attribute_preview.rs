@@ -152,7 +152,22 @@ impl Editor {
                             )
                             .child(self.class_picker(cx)),
                     )
-                    .child(self.heading(name.to_uppercase(), 28.))
+                    .child(
+                        row_ui()
+                            .gap_2()
+                            .items_center()
+                            .child(self.heading(name.to_uppercase(), 28.))
+                            .child(
+                                control("edit-details", false)
+                                    .h(ui_length(22.))
+                                    .px_2()
+                                    .text_size(ui_length(11.))
+                                    .child("Edit")
+                                    .on_click(cx.listener(|this, _, window, cx| {
+                                        this.open_popup(super::Popup::Details, window, cx)
+                                    })),
+                            ),
+                    )
                     .child(
                         row_ui()
                             .gap_2()
