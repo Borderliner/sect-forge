@@ -1329,6 +1329,47 @@ impl Editor {
             .find(|site| site.key == self.config.start_region)
     }
 
+    /// A compact 190 Expanded switch for the map's toolbar; hovering explains it.
+    fn expanded_switch(&self, cx: &mut Context<Self>) -> Stateful<Div> {
+        let enabled = self.config.expanded_compat;
+        let note = if self.expanded_loading {
+            "Reading the installed map and settlement ownership…"
+        } else if self.expanded_map.as_ref().is_some_and(Result::is_ok)
+            || expanded::packs(&self.workshop).is_ok()
+        {
+            "190 Expanded compatibility: use Extra Regions, including starts in Korea and the northwest."
+        } else {
+            "190 Expanded compatibility requires Extra Regions and Factions & Characters from Workshop."
+        };
+        row_ui()
+            .id("expanded-switch")
+            .gap_2()
+            .items_center()
+            .px_2()
+            .h(ui_length(30.))
+            .rounded(px(5.))
+            .border_1()
+            .border_color(rgb(LINE))
+            .cursor_pointer()
+            .child(
+                row_ui()
+                    .w(px(28.))
+                    .h(px(16.))
+                    .px(px(2.))
+                    .items_center()
+                    .when(enabled, |pill| pill.justify_end())
+                    .bg(rgb(if enabled { 0x4c663e } else { 0x343b31 }))
+                    .rounded_full()
+                    .child(dot(if enabled { 0xd1e5c2 } else { 0x989c90 }, 11.)),
+            )
+            .child(caption("190 Expanded").text_color(rgb(if enabled { JADE } else { MUTED })))
+            .tooltip(hover_card::Note::new(note.to_owned()).builder())
+            .on_click(cx.listener(|this, _, _, cx| {
+                this.expanded_base(!this.config.expanded_compat, cx);
+                this.edited(cx);
+            }))
+    }
+
     fn expanded_toggle(&self, cx: &mut Context<Self>) -> Stateful<Div> {
         let status = if self.expanded_loading {
             "Reading the installed map and settlement ownership…"
@@ -3770,7 +3811,7 @@ impl Editor {
             .collect();
         let site = self.starting_site();
         let viewport = window.viewport_size();
-        let fit_height = (f32::from(viewport.height) - 402.).clamp(290., 600.);
+        let fit_height = (f32::from(viewport.height) - 215.).max(290.);
         let available_width = (f32::from(viewport.width)
             - RAIL_WIDTH * self.text_size.factor()
             - PAGE_PAD * 2.
@@ -3905,20 +3946,16 @@ impl Editor {
         if let Some(site) = site {
             map = map.child(self.site_marker(site, width, height, true, cx));
         }
+        // The map takes the page: no heading, and the 190 Expanded switch sits in the toolbar.
         col()
-            .gap_4()
-            .child(self.header(
-                "Starting settlement",
-                "Choose a city or county on the 190 CE campaign map.",
-            ))
-            .child(self.expanded_toggle(cx))
+            .gap_3()
             .child(
                 row_ui()
                     .gap_3()
                     .items_center()
                     .justify_between()
                     .child(
-                        row_ui().gap_2().children(
+                        row_ui().gap_2().items_center().child(self.expanded_switch(cx)).children(
                             ["All", "Unoccupied", "Han Empire"]
                                 .into_iter()
                                 .chain(self.config.expanded_compat.then_some("Rebel-held"))
@@ -4088,7 +4125,7 @@ impl Editor {
                             .child(
                                 col()
                                     .id("settlement-results")
-                                    .h(px((fit_height - 135.).clamp(190., 465.)))
+                                    .h(px((fit_height - 135.).max(190.)))
                                     .overflow_y_scroll()
                                     .occlude()
                                     .gap_1()
