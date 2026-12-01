@@ -3695,8 +3695,14 @@ impl Editor {
             })
     }
 
+    /// How much map labels and pins grow with zoom: with the map up to 250%, then they
+    /// hold their size so close zooms stay readable.
+    fn marker_scale(&self) -> f32 {
+        self.zoom.min(2.5)
+    }
+
     fn zoom_map(&mut self, zoom: f32, cursor: Option<Point<Pixels>>, cx: &mut Context<Self>) {
-        let zoom = zoom.clamp(1., 2.5);
+        let zoom = zoom.clamp(1., MAX_MAP_ZOOM);
         if zoom == self.zoom {
             return;
         }
@@ -3770,7 +3776,9 @@ impl Editor {
             - PAGE_PAD * 2.
             - 256.)
             .max(220.);
-        let fit = available_width.min(fit_height * 892. / 702.5);
+        // At 100% the map covers its frame (the frame's width and the height available),
+        // with the rest reached by panning.
+        let fit = available_width.max(fit_height * 892. / 702.5);
         let width = fit * self.zoom;
         let height = width * 702.5 / 892.;
         let mut map = div()
@@ -3858,7 +3866,7 @@ impl Editor {
                             .border(self.map_px(1.))
                             .border_color(rgb(secondary))
                             .bg(rgb(primary))
-                            .text_size(ui_length(14. * self.zoom))
+                            .text_size(ui_length(14. * self.marker_scale()))
                             .child(match face {
                                 Some(face) => img(face.clone())
                                     .size_full()
@@ -3964,7 +3972,7 @@ impl Editor {
                                     .id("settlement-map")
                                     .relative()
                                     .w_full()
-                                    .h(px(fit * 702.5 / 892. + 2.))
+                                    .h(px(fit_height + 2.))
                                     .occlude()
                                     .rounded(px(6.))
                                     .border_1()
@@ -4080,7 +4088,7 @@ impl Editor {
                             .child(
                                 col()
                                     .id("settlement-results")
-                                    .h(px((fit * 702.5 / 892. - 135.).clamp(190., 465.)))
+                                    .h(px((fit_height - 135.).clamp(190., 465.)))
                                     .overflow_y_scroll()
                                     .occlude()
                                     .gap_1()
@@ -4124,7 +4132,7 @@ impl Editor {
     }
 
     fn map_px(&self, at_fit: f32) -> Pixels {
-        px(at_fit * self.zoom)
+        px(at_fit * self.marker_scale())
     }
 
     fn map_pin(&self, center_x: f32, center_y: f32, diameter_at_fit: f32) -> Div {
@@ -4147,7 +4155,7 @@ impl Editor {
             .whitespace_nowrap()
             .bg(rgb(INK))
             .px(self.map_px(padding_at_fit))
-            .text_size(ui_length(11. * self.zoom))
+            .text_size(ui_length(11. * self.marker_scale()))
             .line_height(relative(1.35))
     }
 
@@ -4709,6 +4717,9 @@ fn restored_window_bounds(cx: &App) -> WindowBounds {
         WindowBounds::Windowed(bounds)
     }
 }
+
+/// The settlement map's closest zoom.
+const MAX_MAP_ZOOM: f32 = 5.;
 
 fn render_app_icon(side: u32) -> Option<Arc<RenderImage>> {
     use image::{Frame, ImageFormat, RgbaImage, imageops};
