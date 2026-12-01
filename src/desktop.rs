@@ -2094,61 +2094,6 @@ impl Editor {
         .into_any_element()
     }
 
-    /// The edited character's portrait. Clicking it opens their Portrait tab.
-    fn character_portrait_button(&self, cx: &mut Context<Self>) -> Stateful<Div> {
-        let character = self.character();
-        let armour = character
-            .starting_ancillaries
-            .get("armour")
-            .map(String::as_str);
-        let art = self
-            .assigned_portrait(character)
-            .and_then(|(portrait, gallery)| gallery.image(portrait, armour));
-        let has_art = art.is_some();
-        let factor = self.text_size.factor();
-        // Stretches to the height of the character sheet beside it. The artwork is
-        // positioned absolutely so its natural size never makes the header taller.
-        control(
-            "character-portrait",
-            matches!(self.popup, Some((Popup::Portrait, _))),
-        )
-            .relative()
-            .w(px(130. * factor))
-            .h_auto()
-            .flex_shrink_0()
-            .p_0()
-            .overflow_hidden()
-            .bg(rgb(INK))
-            .child(
-                div()
-                    .absolute()
-                    .inset_0()
-                    .size_full()
-                    .flex()
-                    .child(if has_art {
-                        picture(art, "◇", ObjectFit::Contain)
-                    } else {
-                        col()
-                            .size_full()
-                            .items_center()
-                            .justify_center()
-                            .gap_1()
-                            .child(div().text_color(rgb(MUTED)).child("◇"))
-                            .child(caption("Choose portrait"))
-                            .into_any_element()
-                    }),
-            )
-            .tooltip(|window, cx| {
-                gpui_component::tooltip::Tooltip::new("Change portrait").build(window, cx)
-            })
-            .on_click(cx.listener(|this, _, window, cx| {
-                this.open_popup(Popup::Portrait, window, cx);
-                this.clear_search(window, cx);
-                this.motion += 1;
-                cx.notify();
-            }))
-    }
-
     fn founder_identity(&self, cx: &mut Context<Self>) -> Div {
         panel()
             .gap_5()

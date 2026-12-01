@@ -128,7 +128,7 @@ impl Editor {
                     .bottom_0()
                     .left(px(PORTRAIT_LEFT * factor))
                     .w(px(PORTRAIT_WIDTH * factor))
-                    .child(self.character_portrait_button(cx).size_full()),
+                    .child(self.sheet_portrait(cx)),
             )
             .child(self.equipment_column(cx))
             // Room for the rest of the portrait beside the equipment column.
@@ -207,6 +207,46 @@ impl Editor {
             )
     }
 
+    /// The large portrait behind the character sheet, without a frame. Clicking it opens
+    /// the portrait popup.
+    fn sheet_portrait(&self, cx: &mut Context<Self>) -> Stateful<Div> {
+        let character = self.character();
+        let armour = character
+            .starting_ancillaries
+            .get("armour")
+            .map(String::as_str);
+        let art = self
+            .assigned_portrait(character)
+            .and_then(|(portrait, gallery)| gallery.image(portrait, armour));
+        div()
+            .id("sheet-portrait")
+            .relative()
+            .size_full()
+            .cursor_pointer()
+            .child(
+                div()
+                    .absolute()
+                    .inset_0()
+                    .size_full()
+                    .flex()
+                    .when_some(art.clone(), |frame, art| {
+                        frame.child(picture(Some(art), "◇", ObjectFit::Contain))
+                    })
+                    .when(art.is_none(), |frame| {
+                        frame
+                            .items_center()
+                            .justify_center()
+                            .child(caption("Choose portrait"))
+                    }),
+            )
+            .tooltip(|window, cx| {
+                gpui_component::tooltip::Tooltip::new("Change portrait").build(window, cx)
+            })
+            .on_click(cx.listener(|this, _, window, cx| {
+                this.open_popup(super::Popup::Portrait, window, cx);
+            }))
+    }
+
     /// The character's equipment, one round button per slot in the game's order. Each shows
     /// the equipped item; hovering shows its details and clicking opens that slot's items
     /// for this character's class.
@@ -231,17 +271,15 @@ impl Editor {
                 let ring = item
                     .and_then(|item| RARITIES.iter().find(|(raw, ..)| *raw == item.rarity))
                     .map_or(LINE, |(_, _, tone)| *tone);
-                let label = crate::config::SLOTS
-                    .iter()
-                    .find(|(key, _)| *key == slot)
-                    .map_or(slot, |(_, label)| label)
-                    .to_uppercase();
                 let name = item.map_or_else(|| "Campaign default".to_owned(), |item| item.title.clone());
                 col()
                     .id(SharedString::from(format!("sheet-slot-{slot}")))
                     .w_full()
                     .items_center()
                     .cursor_pointer()
+                    // The portrait lies underneath; keep its click and hover card from
+                    // firing through the button.
+                    .occlude()
                     .child(
                         div()
                             .size(px(SLOT_SIZE * factor))
@@ -255,14 +293,8 @@ impl Editor {
                             .child(picture(icon, "◇", ObjectFit::Contain)),
                     )
                     .child(
-                        caption(label)
-                            .pt_1()
-                            .text_size(ui_length(11.))
-                            .font_weight(FontWeight::BOLD)
-                            .text_color(rgb(PAPER)),
-                    )
-                    .child(
                         caption(name)
+                            .pt_1()
                             .w_full()
                             .text_center()
                             .truncate()
@@ -277,6 +309,7 @@ impl Editor {
                         button.tooltip(move |_, cx| cx.new(|_| card.clone()).into())
                     })
                     .on_click(cx.listener(move |this, _, window, cx| {
+                        cx.stop_propagation();
                         this.slot = slot;
                         this.equipment_filters.eligible_only();
                         this.open_popup(super::Popup::Equipment(slot), window, cx);
