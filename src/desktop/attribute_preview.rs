@@ -61,37 +61,85 @@ impl Editor {
             .map_err(|e| format!("{e:#}"))
     }
 
-    pub(super) fn attribute_preview(&self, cx: &mut Context<Self>) -> Div {
-        let panel = col()
+    /// The header above the character tabs, laid out like the in-game character panel:
+    /// portrait, class, name, career, attributes with bars, and traits.
+    pub(super) fn character_sheet(&self, cx: &mut Context<Self>) -> Div {
+        let (name, legendary) = match &self.officer_editor {
+            Some(editor) => {
+                let officer = &self.config.officers[editor.index];
+                (
+                    format!("{} {}", officer.surname, officer.forename),
+                    officer.legendary,
+                )
+            }
+            None => (
+                format!("{} {}", self.config.surname, self.config.forename),
+                self.config.legendary_founder,
+            ),
+        };
+        let character = self.character();
+        let class = CLASSES
+            .iter()
+            .find(|class| class.0 == character.subtype)
+            .map_or("Unknown class", |class| class.1);
+        let mut role = String::new();
+        if self.officer_editor.is_none() {
+            role.push_str("Founder · ");
+        }
+        if legendary {
+            role.push_str("Legendary ");
+        }
+        role.push_str(class);
+        let career = character.starting_career.as_ref().map(|key| {
+            self.available_careers()
+                .and_then(|careers| careers.as_ref().ok())
+                .and_then(|careers| careers.iter().find(|career| &career.key == key))
+                .map_or_else(|| "Unavailable career".to_owned(), |career| career.title.clone())
+        });
+        row_ui()
             .flex_shrink_0()
-            .px(px(PAGE_PAD))
-            .py_2()
-            .gap_1()
-            .bg(rgb(INK))
-            .border_t_1()
-            .border_color(rgb(LINE));
-        let preview = match self.current_attributes() {
-            Ok(stats) => stats,
-            Err(why) => return panel.child(body("Starting attributes")).child(caption(why)),
-        };
-        let details = self.attribute_breakdown;
-        let unique_build = self
-            .officer_editor
-            .as_ref()
-            .map_or(self.config.legendary_founder, |e| {
-                self.config.officers[e.index].legendary
-            });
-        let below_legendary = unique_build && preview.total.iter().all(|&value| value < 100.);
-        let heading = if preview.rolled_traits {
-            "Known starting attributes"
-        } else {
-            "Starting attributes"
-        };
+            .gap_5()
+            .items_start()
+            .flex_wrap()
+            .child(self.character_portrait_button(cx))
+            .child(
+                col()
+                    .flex_1()
+                    .min_w(ui_length(280.))
+                    .max_w(ui_length(520.))
+                    .gap_1()
+                    .child(
+                        caption(role.to_uppercase())
+                            .text_size(ui_length(13.))
+                            .text_color(rgb(PAPER)),
+                    )
+                    .child(self.heading(name.to_uppercase(), 34.))
+                    .child(
+                        body(career.map_or_else(
+                            || "CLASS DEFAULT BACKGROUND".to_owned(),
+                            |title| title.to_uppercase(),
+                        ))
+                        .font_weight(FontWeight::SEMIBOLD)
+                        .text_color(rgb(PAPER)),
+                    )
+                    .child(self.attribute_bars(cx)),
+            )
+            .child(self.trait_column(cx))
+    }
+
+    /// Attribute rows in the game's order, each with its element badge, bar and value.
+    /// Hovering a row lists where its points come from.
+    fn attribute_bars(&self, cx: &mut Context<Self>) -> Div {
+        // The game lists Expertise, Resolve, Cunning, Instinct, then Authority.
+        const ORDER: [usize; 5] = [1, 2, 4, 3, 0];
+        const GLYPHS: [&str; 5] = ["土", "金", "木", "火", "水"];
+        const SCALE: f64 = 150.;
         let modes = row_ui().gap_1().children(
             [(Mode::Romance, "Romance"), (Mode::Historical, "Records")].map(|(mode, label)| {
                 control(format!("attributes-{label}"), self.attribute_mode == mode)
-                    .h(ui_length(24.))
+                    .h(ui_length(22.))
                     .px_2()
+                    .text_size(ui_length(11.))
                     .child(label)
                     .on_click(cx.listener(move |this, _, _, cx| {
                         this.attribute_mode = mode;
@@ -99,86 +147,165 @@ impl Editor {
                     }))
             }),
         );
-        let colours = ATTRIBUTE_COLOURS;
-        let mut panel = panel.child(
+        let block = col().pt_2().gap_1();
+        let preview = match self.current_attributes() {
+            Ok(preview) => preview,
+            Err(why) => {
+                return block
+                    .child(row_ui().justify_between().child(caption("ATTRIBUTES")).child(modes))
+                    .child(caption(why));
+            }
+        };
+        let total: f64 = preview.total.iter().sum();
+        let rows = ORDER.map(|i| {
+            let attribute = Attribute::ALL[i];
+            let value = preview.total[i];
+            let colour = ATTRIBUTE_COLOURS[i];
+            let label = words(attribute.db_key("romance")).to_uppercase();
+            let lines: Vec<(String, String)> = preview
+                .sources()
+                .iter()
+                .filter(|(source, values)| *source == "Base" || values[i] != 0.)
+                .map(|(source, values)| {
+                    let value = values[i];
+                    let text = if *source == "Base" {
+                        value.to_string()
+                    } else {
+                        format!("{value:+}")
+                    };
+                    ((*source).to_owned(), text)
+                })
+                .collect();
+            let card = super::hover_card::Breakdown::new(
+                words(attribute.db_key("romance")),
+                lines,
+                format!("{value}"),
+            );
             row_ui()
-                .items_center()
-                .justify_between()
-                .flex_wrap()
+                .id(SharedString::from(format!("attribute-bar-{i}")))
                 .gap_2()
+                .items_center()
                 .child(
-                    row_ui()
-                        .gap_2()
+                    div()
+                        .size(ui_length(26.))
+                        .flex_shrink_0()
+                        .rounded_full()
+                        .border_1()
+                        .border_color(rgb(PAPER))
+                        .bg(rgb(colour))
+                        .flex()
                         .items_center()
-                        .flex_wrap()
-                        .child(self.heading(heading, 18.))
-                        .when(preview.rolled_traits, |r| {
-                            r.child(caption("Campaign rolls the officer’s traits"))
-                        })
-                        .when(below_legendary, |r| {
-                            r.child(caption("Preview below Legendary threshold (100)"))
-                        }),
+                        .justify_center()
+                        .text_size(ui_length(13.))
+                        .text_color(rgb(0xffffff))
+                        .child(GLYPHS[i]),
                 )
                 .child(
-                    row_ui().gap_2().child(modes).child(
-                        control("attribute-breakdown", details)
-                            .h(ui_length(24.))
-                            .px_2()
-                            .child(if details {
-                                "Hide breakdown"
-                            } else {
-                                "Show breakdown"
-                            })
-                            .on_click(cx.listener(|this, _, _, cx| {
-                                this.attribute_breakdown = !this.attribute_breakdown;
-                                cx.notify();
-                            })),
-                    ),
-                ),
-        );
-        const LABEL_WIDTH: f32 = 94.;
-        panel = panel.child(
-            row_ui()
-                .items_center()
-                .gap_2()
-                .when(details, |r| r.child(caption("Total").w(px(LABEL_WIDTH))))
-                .children(Attribute::ALL.into_iter().enumerate().map(|(i, attr)| {
-                    row_ui()
+                    col()
                         .flex_1()
                         .min_w_0()
-                        .items_center()
-                        .flex_wrap()
-                        .gap_1()
-                        .child(caption(words(attr.db_key("romance"))).text_color(rgb(colours[i])))
-                        .child(body(format!("{}", preview.total[i])).font_weight(FontWeight::BOLD))
-                })),
-        );
-        if details {
-            for (label, values) in preview.sources() {
-                panel = panel.child(
-                    row_ui()
-                        .items_center()
-                        .gap_2()
-                        .child(caption(label).w(px(LABEL_WIDTH)))
-                        .children(values.iter().map(|&v| {
-                            caption(if label == "Base" {
-                                v.to_string()
-                            } else if v == 0. {
-                                "—".into()
-                            } else {
-                                format!("{v:+}")
-                            })
-                            .flex_1()
-                            .min_w_0()
-                        })),
-                );
-            }
-            if (0..5).any(|i| {
-                preview.sources().iter().map(|(_, v)| v[i]).sum::<f64>() != preview.total[i]
-            }) {
-                panel = panel.child(caption("Totals include the campaign’s attribute limits."));
-            }
-        }
-        panel
+                        .child(
+                            caption(label)
+                                .text_size(ui_length(11.))
+                                .text_color(rgb(PAPER)),
+                        )
+                        .child(
+                            row_ui()
+                                .items_center()
+                                .gap_2()
+                                .child(
+                                    div()
+                                        .flex_1()
+                                        .h(px(5.))
+                                        .rounded(px(2.))
+                                        .bg(rgb(0x4a4d47))
+                                        .child(
+                                            div()
+                                                .h_full()
+                                                .rounded(px(2.))
+                                                .w(relative((value / SCALE).clamp(0., 1.) as f32))
+                                                .bg(rgb(colour)),
+                                        ),
+                                )
+                                .child(
+                                    body(format!("{value}"))
+                                        .w(ui_length(34.))
+                                        .flex_shrink_0()
+                                        .text_color(rgb(PAPER))
+                                        .font_weight(FontWeight::BOLD),
+                                ),
+                        ),
+                )
+                .tooltip(card.builder())
+        });
+        block
+            .child(
+                row_ui()
+                    .justify_between()
+                    .items_center()
+                    .gap_2()
+                    .child(
+                        row_ui()
+                            .gap_2()
+                            .items_center()
+                            .child(caption("ATTRIBUTES"))
+                            .child(
+                                caption(format!("Total {total}"))
+                                    .text_color(rgb(GOLD)),
+                            )
+                            .when(preview.rolled_traits, |line| {
+                                line.child(caption("· campaign rolls traits"))
+                            }),
+                    )
+                    .child(modes),
+            )
+            .children(rows)
+    }
+
+    /// The character's starting traits. Hovering one shows its details.
+    fn trait_column(&self, cx: &mut Context<Self>) -> Div {
+        let picks = &self.character().starting_traits;
+        let traits = self
+            .character_catalog()
+            .ok()
+            .and_then(|catalog| catalog.traits.as_ref().ok());
+        let editor = cx.weak_entity();
+        col()
+            .w(ui_length(240.))
+            .gap_2()
+            .child(caption("TRAITS:").text_size(ui_length(13.)).text_color(rgb(PAPER)))
+            .when(picks.is_empty(), |column| {
+                column.child(caption("Campaign defaults"))
+            })
+            .children(picks.iter().map(|key| {
+                let item = traits.and_then(|traits| traits.iter().find(|item| &item.key == key));
+                let icon = item.and_then(|item| {
+                    self.catalog_art(item.icon_source, item.icon.as_deref()?)
+                });
+                let title = item.map_or_else(|| key.clone(), |item| item.title.clone());
+                row_ui()
+                    .id(SharedString::from(format!("sheet-trait-{key}")))
+                    .gap_3()
+                    .items_center()
+                    .child(div().size(ui_length(38.)).flex_shrink_0().child(picture(
+                        icon,
+                        "◇",
+                        ObjectFit::Contain,
+                    )))
+                    .child(
+                        body(title.to_uppercase())
+                            .font_weight(FontWeight::SEMIBOLD)
+                            .text_color(rgb(PAPER)),
+                    )
+                    .when(item.is_some(), |row| {
+                        row.tooltip(
+                            super::hover_card::HoverCard::new(
+                                editor.clone(),
+                                super::hover_card::Subject::Trait(key.clone()),
+                            )
+                            .builder(),
+                        )
+                    })
+            }))
     }
 }

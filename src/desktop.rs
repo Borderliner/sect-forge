@@ -251,7 +251,6 @@ struct Editor {
     slot: &'static str,
     equipment_filters: EquipmentFilters,
     attribute_mode: crate::startpos::Mode,
-    attribute_breakdown: bool,
     trait_category: Option<TraitCategory>,
     trait_view: CatalogView,
     career_view: CatalogView,
@@ -516,7 +515,6 @@ impl Editor {
             slot: "weapon",
             equipment_filters: EquipmentFilters::default(),
             attribute_mode: crate::startpos::Mode::Romance,
-            attribute_breakdown: false,
             trait_category: None,
             trait_view: CatalogView::Grid,
             career_view: CatalogView::Grid,
@@ -1996,36 +1994,20 @@ impl Editor {
         } else {
             col().gap_5()
         };
-        if let Some(e) = officer {
-            let o = &self.config.officers[e.index];
-            view = view.child(
-                row_ui()
-                    .items_end()
-                    .gap_3()
-                    .child(
+        if officer.is_some() {
+            view = view
+                .child(
+                    row_ui().child(
                         control("back-to-officers", false)
                             .child("← Starting officers")
                             .on_click(cx.listener(|s, _, window, cx| {
                                 s.return_to_officers(window, cx);
                             })),
-                    )
-                    .child(
-                        col()
-                            .gap_2()
-                            .child(self.character_portrait_button(cx))
-                            .child(self.heading(format!("{} {}", o.surname, o.forename), 28.)),
                     ),
-            );
+                )
+                .child(self.character_sheet(cx));
         } else {
-            view = view.child(
-                col()
-                    .gap_2()
-                    .child(self.character_portrait_button(cx))
-                    .child(self.heading(
-                        format!("Founder · {} {}", self.config.surname, self.config.forename),
-                        24.,
-                    )),
-            );
+            view = view.child(self.character_sheet(cx));
         }
         view.child(
             row_ui()
@@ -4242,16 +4224,6 @@ impl Render for Editor {
                                 |element, progress| element.opacity(0.78 + 0.22 * progress),
                             ))
                             .into_any_element()
-                    })
-                    .when(self.in_character_editor(), |workspace| {
-                        workspace.child(
-                            div()
-                                .id("attribute-preview-scroll")
-                                .flex_shrink_0()
-                                .max_h(relative(0.30))
-                                .overflow_y_scroll()
-                                .child(self.attribute_preview(cx)),
-                        )
                     })
                     .child(self.footer(cx)),
             )

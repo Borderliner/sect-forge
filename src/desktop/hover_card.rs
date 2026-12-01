@@ -166,3 +166,57 @@ impl Render for HoverCard {
         }
     }
 }
+
+/// A titled list of labelled values, such as where an attribute's points come from.
+#[derive(Clone)]
+pub(super) struct Breakdown {
+    title: String,
+    lines: Vec<(String, String)>,
+    total: String,
+}
+
+impl Breakdown {
+    pub(super) fn new(title: String, lines: Vec<(String, String)>, total: String) -> Self {
+        Self { title, lines, total }
+    }
+
+    pub(super) fn builder(self) -> impl Fn(&mut Window, &mut gpui::App) -> gpui::AnyView {
+        move |_, cx| cx.new(|_| self.clone()).into()
+    }
+}
+
+impl Render for Breakdown {
+    fn render(&mut self, _: &mut Window, _: &mut Context<Self>) -> impl IntoElement {
+        let line = |label: String, value: String| {
+            row_ui()
+                .w_full()
+                .justify_between()
+                .gap_3()
+                .child(caption(label))
+                .child(body(value).text_color(rgb(PAPER)))
+        };
+        frame()
+            .w(ui_length(220.))
+            .gap_1()
+            .child(
+                body(self.title.clone())
+                    .font_weight(gpui::FontWeight::SEMIBOLD)
+                    .text_color(rgb(PAPER)),
+            )
+            .children(
+                self.lines
+                    .iter()
+                    .map(|(label, value)| line(label.clone(), value.clone())),
+            )
+            .child(
+                row_ui()
+                    .w_full()
+                    .justify_between()
+                    .pt_1()
+                    .border_t_1()
+                    .border_color(rgb(LINE))
+                    .child(caption("Total"))
+                    .child(body(self.total.clone()).text_color(rgb(GOLD))),
+            )
+    }
+}
