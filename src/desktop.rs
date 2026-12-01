@@ -285,6 +285,7 @@ struct Editor {
     /// Career and equipment cards render in full only near the visible area.
     career_cards: lazy_cards::LazyCards,
     equipment_cards: lazy_cards::LazyCards,
+    trait_cards: lazy_cards::LazyCards,
     /// Size of the selected portrait panel, so hover cards can match it.
     preview_size: Option<gpui::Size<Pixels>>,
     motion: usize,
@@ -526,7 +527,7 @@ impl Editor {
             attribute_mode: crate::startpos::Mode::Romance,
             attribute_breakdown: false,
             trait_category: None,
-            trait_view: CatalogView::List,
+            trait_view: CatalogView::Grid,
             career_view: CatalogView::Grid,
             career_filters: Default::default(),
             portrait_filters: PortraitFilters::default(),
@@ -549,6 +550,7 @@ impl Editor {
             portrait_window: 0..PORTRAIT_WINDOW,
             career_cards: Default::default(),
             equipment_cards: Default::default(),
+            trait_cards: Default::default(),
             preview_size: None,
             motion: 0,
             fields,
@@ -2863,19 +2865,32 @@ impl Editor {
                             }))
                     })))
             .child(self.pagination(Catalog::Traits, page, cx))
-            .child(self.catalog_results(Catalog::Traits, col().gap_3()
-                .when(self.trait_view == CatalogView::Grid, |grid| grid.grid().grid_cols(columns))
-                .children(entries[page.range()].iter().map(|item| self.trait_card(item, traits, cx)))
+            .child(self.catalog_results(Catalog::Traits, col().gap_2()
+                .when(self.trait_view == CatalogView::Grid, |grid| grid.grid().grid_cols(columns).items_start())
+                .children(entries[page.range()].iter().enumerate().map(|(index, item)| {
+                    if self.trait_cards.shows(index) {
+                        self.trait_card(item, traits, cx)
+                    } else {
+                        self.trait_placeholder(item)
+                    }
+                }))
+                .on_children_prepainted(self.trait_cards.track(
+                    entries[page.range()].iter().map(|item| item.key.clone()).collect(),
+                    |editor| &mut editor.trait_cards,
+                    cx,
+                ))
             .when(entries.is_empty(), |element| element.child(notice("No matching traits.", MUTED)))
             ))
             .into_any_element()
     }
 
+    /// A trait card, laid out like the career cards. Only its button adds or removes it.
     fn trait_card(&self, item: &Trait, traits: &[Trait], cx: &mut Context<Self>) -> Stateful<Div> {
         let selected = self.character().starting_traits.contains(&item.key);
         let family = self.config.character_family();
         let issue = item.selection_issue(family, self.character(), traits);
-        let can_add = self.character().starting_traits.len() < 3 && issue.is_none();
+        let full = self.character().starting_traits.len() >= 3;
+        let can_add = !full && issue.is_none();
         let classes: Vec<_> = CLASSES
             .iter()
             .filter(|(subtype, ..)| item.fits(family, subtype))
@@ -2899,104 +2914,118 @@ impl Editor {
             .icon
             .as_deref()
             .and_then(|path| self.catalog_art(item.icon_source, path));
-        let grid = self.trait_view == CatalogView::Grid;
-        let marker = if selected {
-            "✓"
-        } else if can_add {
-            "+"
-        } else {
-            ""
-        };
-        control(format!("trait-{key}"), selected)
-            .w_full()
-            .h_auto()
-            .p_3()
-            .items_start()
-            .justify_start()
-            .gap_3()
-            .when(grid, |card| card.flex_col())
+        panel()
+            .id(SharedString::from(format!("trait-{key}")))
+            .min_w_0()
+            .px_3()
+            .py_2()
+            .gap_2()
+            .when(selected, |card| card.border_color(rgb(GOLD)))
             .when(!selected && !can_add, |card| card.opacity(0.62))
             .child(
                 row_ui()
-                    .justify_between()
-                    .when(grid, |header| header.w_full())
+                    .min_w_0()
+                    .gap_3()
+                    .items_start()
                     .child(div().size(px(38.)).flex_shrink_0().child(picture(
                         icon,
                         "◇",
                         ObjectFit::Contain,
                     )))
-                    .when(grid, |header| {
-                        header.child(
-                            div()
-                                .text_color(rgb(GOLD))
-                                .text_size(ui_length(16.))
-                                .child(marker),
-                        )
-                    }),
-            )
-            .child(
-                col()
-                    .flex_1()
-                    .min_w_0()
-                    .gap_2()
-                    .when(grid, |content| content.w_full())
-                    .child(
-                        row_ui()
-                            .items_center()
-                            .gap_2()
-                            .flex_wrap()
-                            .child(item.title.clone())
-                            .child(caption(kind))
-                            .child(caption(access))
-                            .when_some(category, |heading, (_, label, tone)| {
-                                heading.child(caption(*label).text_color(rgb(*tone)))
-                            }),
-                    )
-                    .when_some(issue, |content, reason| {
-                        content.child(caption(reason).text_color(rgb(GOLD)))
-                    })
-                    .when(!item.description.is_empty(), |content| {
-                        content.child(body(item.description.clone()))
-                    })
                     .child(
                         col()
+                            .flex_1()
+                            .min_w_0()
                             .gap_1()
-                            .font_weight(gpui::FontWeight::NORMAL)
-                            .text_size(ui_length(12.))
-                            .text_color(rgb(PAPER))
-                            .children(item.effects.iter().map(|effect| {
+                            .child(
+                                body(item.title.clone())
+                                    .text_color(rgb(PAPER))
+                                    .font_weight(gpui::FontWeight::SEMIBOLD),
+                            )
+                            .child(
                                 row_ui()
                                     .gap_2()
-                                    .items_start()
-                                    .child(div().flex_shrink_0().text_color(rgb(GOLD)).child("•"))
-                                    .child(div().flex_1().min_w_0().child(effect.clone()))
-                            }))
-                            .when(item.effects.is_empty(), |effects| {
-                                effects.child(caption("No listed gameplay modifiers"))
-                            }),
+                                    .flex_wrap()
+                                    .child(caption(kind))
+                                    .when_some(category, |line, (_, label, tone)| {
+                                        line.child(caption(*label).text_color(rgb(*tone)))
+                                    }),
+                            ),
+                    )
+                    .child(
+                        Button::new("select-trait")
+                            .outline()
+                            .small()
+                            .compact()
+                            .selected(selected)
+                            .disabled(!selected && !can_add)
+                            .label(if selected { "Remove" } else { "Select" })
+                            .when(!selected && full && issue.is_none(), |button| {
+                                button.tooltip("Three traits are already selected")
+                            })
+                            .on_click(cx.listener(move |this, _, _, cx| {
+                                let traits = &mut this.character_mut().starting_traits;
+                                if let Some(at) = traits.iter().position(|item| item == &key) {
+                                    traits.remove(at);
+                                } else if traits.len() < 3 {
+                                    traits.push(key.clone());
+                                } else {
+                                    return;
+                                }
+                                this.edited(cx);
+                            })),
                     ),
             )
-            .when(!grid, |card| {
-                card.child(
-                    div()
-                        .flex_shrink_0()
-                        .text_color(rgb(GOLD))
-                        .text_size(ui_length(16.))
-                        .child(marker),
-                )
+            .child(caption(access))
+            .when_some(issue, |card, reason| {
+                card.child(caption(reason).text_color(rgb(GOLD)))
             })
-            .on_click(cx.listener(move |this, _, _, cx| {
-                if selected {
-                    this.character_mut()
-                        .starting_traits
-                        .retain(|item| item != &key);
-                } else if can_add {
-                    this.character_mut().starting_traits.push(key.clone());
-                } else {
-                    return;
-                }
-                this.edited(cx);
-            }))
+            .when(!item.description.is_empty(), |card| {
+                card.child(body(item.description.clone()))
+            })
+            .child(
+                col()
+                    .gap_1()
+                    .font_weight(gpui::FontWeight::NORMAL)
+                    .text_size(ui_length(12.))
+                    .text_color(rgb(PAPER))
+                    .children(item.effects.iter().map(|effect| {
+                        row_ui()
+                            .gap_2()
+                            .items_start()
+                            .child(div().flex_shrink_0().text_color(rgb(GOLD)).child("•"))
+                            .child(div().flex_1().min_w_0().child(effect.clone()))
+                    }))
+                    .when(item.effects.is_empty(), |effects| {
+                        effects.child(caption("No listed gameplay modifiers"))
+                    }),
+            )
+    }
+
+    /// An empty card with the measured (or estimated) height of a trait card.
+    fn trait_placeholder(&self, item: &Trait) -> Stateful<Div> {
+        let height = self.trait_cards.height(&item.key).unwrap_or_else(|| {
+            let factor = self.text_size.factor();
+            let width = self.trait_cards.width().unwrap_or(300. * factor);
+            let lines = |text: &str| lazy_cards::lines(text, width, factor);
+            let description = if item.description.is_empty() {
+                0.
+            } else {
+                lines(&item.description) * 20.
+            };
+            let effects = item
+                .effects
+                .iter()
+                .map(|effect| lines(effect) * 17.)
+                .sum::<f32>()
+                .max(17.);
+            (80. + description + effects) * factor
+        });
+        panel()
+            .id(SharedString::from(format!("trait-{}", item.key)))
+            .min_w_0()
+            .p_0()
+            .h(px(height))
     }
 
     fn equipment(&self, window: &Window, cx: &mut Context<Self>) -> AnyElement {
@@ -3231,6 +3260,7 @@ impl Editor {
         self.portrait_window = 0..PORTRAIT_WINDOW;
         self.career_cards.reset();
         self.equipment_cards.reset();
+        self.trait_cards.reset();
         self.results_page = index;
         self.results_scroll.set_offset(point(px(0.), px(0.)));
     }
