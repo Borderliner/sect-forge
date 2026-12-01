@@ -34,6 +34,7 @@ struct Active {
     birth: Option<u32>,
     set: String,
     rank: Option<u8>,
+    unspent: Option<u8>,
     learned: Learned,
     ceos: Vec<String>,
 }
@@ -48,6 +49,7 @@ pub(crate) struct Build {
     female: bool,
     legendary: bool,
     rank: Option<u8>,
+    unspent: Option<u8>,
     subtype: String,
     attribute_set: String,
     ceos: StartingCeos,
@@ -204,6 +206,7 @@ impl CampaignCeos<'_> {
                     female: row["is_male"].as_bool() != Some(true),
                     legendary: row["unique"].as_bool() == Some(true),
                     rank,
+                    unspent: start.and_then(|start| start.unspent),
                     subtype: subtype.into(),
                     attribute_set: field(details, "attribute_set").into(),
                     ceos,
@@ -224,9 +227,33 @@ fn personal_item<'a>(key: &'a str, equipment: &EquipmentCatalog) -> &'a str {
 impl HistoricalBuilds {
     pub(crate) fn donor(&self, character: &CharacterBuild) -> Option<&Build> {
         let source = character.historical_source.as_ref()?;
-        self.0.get(&source.template)?[source.loadout_mode.index()]
+        self.donor_for_mode(character, source.loadout_mode)
+    }
+
+    fn donor_for_mode(&self, character: &CharacterBuild, mode: Mode) -> Option<&Build> {
+        let source = character.historical_source.as_ref()?;
+        self.0.get(&source.template)?[mode.index()]
             .as_ref()
             .filter(|build| build.subtype == character.subtype)
+    }
+
+    pub(crate) fn original_balance(
+        &self,
+        character: &CharacterBuild,
+        mode: Mode,
+        rank: u8,
+        tree: &SkillTree,
+    ) -> Option<u8> {
+        let donor = self.donor_for_mode(character, mode)?;
+        let original = donor.tree.as_ref()?;
+        if donor.rank == Some(rank)
+            && original.preset == tree.preset
+            && original.starting_points == tree.starting_points
+        {
+            donor.unspent
+        } else {
+            None
+        }
     }
 
     #[cfg(any(feature = "desktop", test))]
@@ -335,7 +362,7 @@ fn copy_tree(
         replacements: BTreeMap::new(),
         starting_points: BTreeMap::new(),
     };
-    if let Some(start) = start.filter(|s| active.is_some() && !s.learned.is_empty()) {
+    if let Some(start) = start.filter(|_| active.is_some()) {
         for node in preset.nodes(mode) {
             let (tier, indent) = node.position();
             let position = (node.skill().into(), tier as u32, (indent as f32).to_bits());
@@ -437,6 +464,10 @@ fn active_officers(world: &crate::caab::Document) -> Result<BTreeMap<&str, Activ
                 .and_then(|n| world.number(n))
                 .and_then(|n| u8::try_from(n).ok())
                 .filter(|n| (1..=10).contains(n)),
+            unspent: skills_fields
+                .get(4)
+                .and_then(|n| world.number(n))
+                .and_then(|n| u8::try_from(n).ok()),
             learned,
             ceos: fields
                 .first()

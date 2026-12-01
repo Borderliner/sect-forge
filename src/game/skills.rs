@@ -141,7 +141,7 @@ pub(crate) struct Prerequisites<'a> {
 }
 
 impl Prerequisites<'_> {
-    fn met(&self, learned: &BTreeSet<&str>) -> bool {
+    pub(crate) fn met(&self, learned: &BTreeSet<&str>) -> bool {
         self.required.is_subset(learned)
             && self.alternatives.intersection(learned).count() >= self.minimum
     }

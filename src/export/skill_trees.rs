@@ -1,24 +1,34 @@
-use std::collections::BTreeMap;
+use std::collections::{BTreeMap, BTreeSet};
 
 use anyhow::{Context, Result, ensure};
 use rpfm_lib::files::pack::Pack;
 
 use crate::{
     caab::{Edit, integer},
-    config::{CharacterBuild, SkillTree},
+    config::{CAMPAIGN, CharacterBuild, SkillTree},
     game::{
         self, Row, db_path, field, set,
         skills::{self, Preset, SkillCatalog},
     },
     startpos::Mode,
     trom,
+    unlocks::Sources,
 };
+
+#[derive(Debug)]
+pub(super) struct OpeningSkills {
+    pub unspent: u8,
+    pub purchases: Vec<(String, i64)>,
+}
+
+pub(super) type OpeningSkillPlans = BTreeMap<String, BTreeMap<Mode, OpeningSkills>>;
 
 #[derive(Default)]
 pub(super) struct SkillTrees {
     sets: Vec<Row>,
     nodes: Vec<Row>,
     links: Vec<Row>,
+    pub opening: OpeningSkillPlans,
 }
 
 pub(super) fn tree_key(character: &str, mode: Mode) -> String {
@@ -38,12 +48,24 @@ impl SkillTrees {
         build: &CharacterBuild,
         character: &str,
         starting_rank: u8,
+        original_balances: BTreeMap<Mode, (u8, u8)>,
     ) -> Result<()> {
         for (&mode, project) in &build.skill_trees {
             let preset = catalog
                 .resolve(project, mode, starting_rank)
                 .with_context(|| format!("Set {character}'s {} skill tree", mode.label()))?;
             let key = tree_key(character, mode);
+            let plan = original_balances.get(&mode).and_then(|&(budget, unspent)| {
+                opening_points(
+                    preset,
+                    catalog,
+                    project,
+                    mode,
+                    starting_rank,
+                    budget,
+                    unspent,
+                )
+            });
             let mut set_row = preset.row.clone();
             set(&mut set_row, "key", key.as_str());
             // Generation templates and the founder record reference these sets directly.
@@ -61,7 +83,10 @@ impl SkillTrees {
                 set(
                     &mut row,
                     "points_on_creation",
-                    node.starting_points(Some(project)),
+                    plan.as_ref().map_or_else(
+                        || node.starting_points(Some(project)),
+                        |(initial, _)| initial[node.key()],
+                    ),
                 );
                 ids.insert(node.key(), id);
                 self.nodes.push(row);
@@ -74,11 +99,17 @@ impl SkillTrees {
                 set(&mut row, "child_key", child.as_str());
                 self.links.push(row);
             }
+            if let Some((_, plan)) = plan {
+                self.opening
+                    .entry(character.into())
+                    .or_default()
+                    .insert(mode, plan);
+            }
         }
         Ok(())
     }
 
-    pub fn write(self, retail: &Pack, pack: &mut Pack, faction: &str) -> Result<()> {
+    pub fn write(self, retail: &Pack, pack: &mut Pack, faction: &str) -> Result<OpeningSkillPlans> {
         for (table, rows) in [
             (skills::SETS, self.sets),
             (skills::NODES, self.nodes),
@@ -93,8 +124,128 @@ impl SkillTrees {
                 &db_path(table, "data__"),
             )?;
         }
-        Ok(())
+        Ok(self.opening)
     }
+}
+
+pub(super) fn rank_budgets(source: &Sources<'_>) -> Result<BTreeMap<u8, u8>> {
+    let rows = source.effective(
+        "character_experience_skill_tiers",
+        &[
+            "agent_key",
+            "skill_rank",
+            "optional_campaign_key",
+            "for_army",
+            "for_navy",
+        ],
+    )?;
+    let mut tiers = BTreeMap::new();
+    for row in &rows {
+        let agent = field(row, "agent_key");
+        let campaign = field(row, "optional_campaign_key");
+        if !matches!(agent, "" | "general")
+            || !matches!(campaign, "" | CAMPAIGN)
+            || row["for_army"].as_bool() != Some(false)
+            || row["for_navy"].as_bool() != Some(false)
+        {
+            continue;
+        }
+        let rank: u8 = row["skill_rank"].as_i64().unwrap_or(-1).try_into()?;
+        let points: u8 = row["skill_points"].as_i64().unwrap_or(-1).try_into()?;
+        let specificity = (!campaign.is_empty(), !agent.is_empty());
+        if tiers
+            .get(&rank)
+            .is_none_or(|(current, _)| specificity > *current)
+        {
+            tiers.insert(rank, (specificity, points));
+        }
+    }
+    let first = tiers
+        .keys()
+        .next()
+        .copied()
+        .context("Missing general skill ranks")?;
+    let mut budgets = BTreeMap::new();
+    let mut total = 0u8;
+    for rank in 1..=10 {
+        let Some((_, points)) = tiers.get(&(first + rank - 1)) else {
+            break;
+        };
+        total = total
+            .checked_add(*points)
+            .context("Invalid general skill point award")?;
+        budgets.insert(rank, total);
+    }
+    Ok(budgets)
+}
+
+fn opening_points<'a>(
+    preset: &'a Preset,
+    catalog: &SkillCatalog,
+    project: &SkillTree,
+    mode: Mode,
+    rank: u8,
+    budget: u8,
+    unspent: u8,
+) -> Option<(BTreeMap<&'a str, i64>, OpeningSkills)> {
+    let to_spend = budget.checked_sub(unspent)?;
+    if to_spend == 0 {
+        return None;
+    }
+
+    let nodes: Vec<_> = preset.nodes(mode).collect();
+    let mut initial: BTreeMap<_, _> = nodes
+        .iter()
+        .map(|node| (node.key(), node.starting_points(Some(project))))
+        .collect();
+    let mut levels: BTreeSet<_> = initial
+        .iter()
+        .filter_map(|(&node, &points)| (points > 0).then_some(node))
+        .collect();
+    let rules = preset.prerequisites(mode);
+    let mut eligible = nodes
+        .iter()
+        .filter(|node| {
+            let skill = node.chosen(Some(project));
+            node.visible()
+                && initial[node.key()] > 0
+                && catalog
+                    .skills
+                    .get(skill)
+                    .is_some_and(|s| s.rank < i64::from(rank))
+                && nodes
+                    .iter()
+                    .filter(|n| n.chosen(Some(project)) == skill)
+                    .count()
+                    == 1
+        })
+        .collect::<Vec<_>>();
+    // Prefer keeping the preset's innate points. Working backwards guarantees each
+    // purchased node has its prerequisites when replayed in the opposite order.
+    eligible.sort_by_key(|node| node.points() > 0);
+    let mut purchases = Vec::new();
+    for _ in 0..to_spend {
+        let node = eligible.iter().copied().find(|node| {
+            let key = node.key();
+            if initial[key] == 0 {
+                return false;
+            }
+            if initial[key] == 1 {
+                levels.remove(key);
+            }
+            let can_relearn = rules.get(key).is_none_or(|rule| rule.met(&levels));
+            levels.insert(key);
+            can_relearn
+        })?;
+        let points = initial.get_mut(node.key())?;
+        purchases.push((node.chosen(Some(project)).into(), *points));
+        *points -= 1;
+        if *points == 0 {
+            levels.remove(node.key());
+        }
+    }
+    purchases.reverse();
+    Some((initial, OpeningSkills { unspent, purchases }))
 }
 
 pub(super) fn patch_founder(

@@ -36,6 +36,12 @@ fn copy_installed_historical_officer_builds() -> Result<()> {
         let attributes = ceos.attributes()?;
         let skills = game.skill_trees(overlays.as_slice().as_flattened())?;
         let builds = ceos.historical_builds(&equipment, Some(&skills))?;
+        let budgets = super::skill_trees::rank_budgets(&unlocks::Sources::new(
+            &game.pack,
+            overlays.into_iter().flatten(),
+        ))?;
+        assert_eq!(budgets[&1], 0);
+        assert_eq!(budgets[&rank], rank - 1);
         let mut config = Config {
             sect_name: format!("Template Test {trom} {expanded}"),
             trom_compat: trom,
@@ -135,15 +141,41 @@ fn copy_installed_historical_officer_builds() -> Result<()> {
                 );
                 let tree = &officer.skill_trees[&mode];
                 let preset = skills.resolve(tree, mode, officer.starting_rank.unwrap_or(1))?;
+                let expected_balance = match index {
+                    0 => Some(0),
+                    2 if expanded => Some(1),
+                    2 => Some(0),
+                    _ => None,
+                };
+                let mut deferred = 0;
                 for (node, skill) in preset.starting(mode, tree) {
-                    assert!(
-                        nodes
-                            .iter()
-                            .any(|row| field(row, "character_skill_node_set_key") == tree_key
+                    let starting = nodes
+                        .iter()
+                        .find(|row| {
+                            field(row, "character_skill_node_set_key") == tree_key
                                 && field(row, "character_skill_key") == skill
-                                && row["points_on_creation"].as_i64()
-                                    == Some(node.starting_points(Some(tree))))
+                                && row["tier"] == node.row["tier"]
+                                && row["indent"] == node.row["indent"]
+                        })
+                        .and_then(|row| row["points_on_creation"].as_i64())
+                        .context("Missing exported starting skill")?;
+                    let intended = node.starting_points(Some(tree));
+                    assert!(starting <= intended);
+                    deferred += intended - starting;
+                }
+                if let Some(balance) = expected_balance {
+                    assert!(
+                        rules.contains(&format!(
+                            "[\"{key}\"] = {{ [\"historical\"] = {{ unspent = {balance}"
+                        )),
+                        "missing plan for {trom} {expanded} {key} {mode:?}"
                     );
+                    assert_eq!(
+                        deferred,
+                        i64::from(budgets[&officer.starting_rank.unwrap()] - balance)
+                    );
+                } else {
+                    assert_eq!(deferred, 0);
                 }
             }
         }

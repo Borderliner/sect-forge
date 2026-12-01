@@ -131,20 +131,47 @@ pub fn build(game: &Game, config: Config, output: &Path, report: impl Fn(&str)) 
         .any(|character| !character.skill_trees.is_empty())
         .then(|| game.skill_trees(campaign_packs.as_slice().as_flattened()))
         .transpose()?;
+    let (equipment, trait_keys, historical_builds) =
+        starting_loadout(game, &config, campaign_packs, skill_catalog.as_ref())?;
     let founder_key = format!("{key}_leader");
-    if let Some(catalog) = &skill_catalog {
+    let opening_skills = if let Some(catalog) = &skill_catalog {
+        let budgets = if historical_builds.is_some() {
+            skill_trees::rank_budgets(&unlocks::Sources::new(
+                &game.pack,
+                campaign_packs.into_iter().flatten(),
+            ))?
+        } else {
+            BTreeMap::new()
+        };
         let mut trees = skill_trees::SkillTrees::default();
-        trees.copy(catalog, &config.character, &founder_key, 1)?;
+        trees.copy(catalog, &config.character, &founder_key, 1, BTreeMap::new())?;
         for (index, officer) in config.officers.iter().enumerate() {
+            let rank = officer.starting_rank.unwrap_or(1);
+            let balances = officer
+                .skill_trees
+                .iter()
+                .filter_map(|(&mode, tree)| {
+                    let unspent = historical_builds.as_ref()?.original_balance(
+                        &officer.character,
+                        mode,
+                        rank,
+                        tree,
+                    )?;
+                    Some((mode, (*budgets.get(&rank)?, unspent)))
+                })
+                .collect();
             trees.copy(
                 catalog,
                 &officer.character,
                 &Officer::key(&key, index),
-                officer.starting_rank.unwrap_or(1),
+                rank,
+                balances,
             )?;
         }
-        trees.write(&game.pack, &mut pack, &key)?;
-    }
+        trees.write(&game.pack, &mut pack, &key)?
+    } else {
+        BTreeMap::new()
+    };
     let recruits = if config.historical_officers.is_empty() {
         RecruitCatalog::new()
     } else {
@@ -175,7 +202,6 @@ pub fn build(game: &Game, config: Config, output: &Path, report: impl Fn(&str)) 
     let playstyle = warlord
         .map(|entry| warlord_sources.playstyle(entry))
         .transpose()?;
-    let (equipment, trait_keys) = starting_loadout(game, &config, campaign_packs)?;
     report("Preparing character artwork");
     let mut artwork = character_artwork(
         game,
@@ -314,6 +340,7 @@ pub fn build(game: &Game, config: Config, output: &Path, report: impl Fn(&str)) 
         &equipment,
         &recruits,
         &trait_keys,
+        &opening_skills,
     )?;
     add_loc(&mut pack, &format!("text/db/{key}.loc"), loc)?;
     pack.set_dependencies(dependencies.into_iter().map(|name| (true, name)).collect());
@@ -1144,7 +1171,12 @@ fn starting_loadout(
     game: &Game,
     config: &Config,
     campaign_packs: Option<[&Pack; 2]>,
-) -> Result<(game::EquipmentCatalog, Vec<String>)> {
+    skills: Option<&game::skills::SkillCatalog>,
+) -> Result<(
+    game::EquipmentCatalog,
+    Vec<String>,
+    Option<game::historical_builds::HistoricalBuilds>,
+)> {
     let characters = std::iter::once((&config.forename, &config.character))
         .chain(config.officers.iter().map(|o| (&o.forename, &o.character)));
     let has_traits = characters
@@ -1153,8 +1185,11 @@ fn starting_loadout(
     let has_items = characters
         .clone()
         .any(|(_, c)| !c.starting_ancillaries.is_empty());
-    if !has_traits && !has_items {
-        return Ok((BTreeMap::new(), Vec::new()));
+    let has_historical = characters
+        .clone()
+        .any(|(_, c)| c.historical_source.is_some());
+    if !has_traits && !has_items && !has_historical {
+        return Ok((BTreeMap::new(), Vec::new(), None));
     }
     let catalog = game.campaign_ceos(campaign_packs)?;
     let traits = if has_traits {
@@ -1167,10 +1202,8 @@ fn starting_loadout(
     } else {
         BTreeMap::new()
     };
-    let donors = characters
-        .clone()
-        .any(|(_, character)| character.historical_source.is_some())
-        .then(|| catalog.historical_builds(&items, None))
+    let donors = has_historical
+        .then(|| catalog.historical_builds(&items, skills))
         .transpose()?;
     for (name, character) in characters {
         let donor = donors.as_ref().and_then(|donors| donors.donor(character));
@@ -1202,7 +1235,11 @@ fn starting_loadout(
             );
         }
     }
-    Ok((items, traits.into_iter().map(|trait_| trait_.key).collect()))
+    Ok((
+        items,
+        traits.into_iter().map(|trait_| trait_.key).collect(),
+        donors,
+    ))
 }
 
 fn scripts(
@@ -1213,6 +1250,7 @@ fn scripts(
     selected: &game::EquipmentCatalog,
     recruits: &RecruitCatalog,
     trait_keys: &[String],
+    opening_skills: &skill_trees::OpeningSkillPlans,
 ) -> Result<()> {
     add(
         pack,
@@ -1295,6 +1333,30 @@ fn scripts(
         .map(|(template, recruit)| format!("{{\"{template}\", \"{}\"}}", recruit.subtype))
         .collect::<Vec<_>>()
         .join(", ");
+    let opening = opening_skills
+        .iter()
+        .map(|(template, plans)| {
+            let modes = plans
+                .iter()
+                .map(|(mode, plan)| {
+                    let purchases = plan
+                        .purchases
+                        .iter()
+                        .map(|(skill, level)| format!("{{\"{skill}\", {level}}}"))
+                        .collect::<Vec<_>>()
+                        .join(", ");
+                    format!(
+                        "[\"{}\"] = {{ unspent = {}, purchases = {{ {purchases} }} }}",
+                        mode.key(),
+                        plan.unspent
+                    )
+                })
+                .collect::<Vec<_>>()
+                .join(", ");
+            format!("[\"{template}\"] = {{ {modes} }}")
+        })
+        .collect::<Vec<_>>()
+        .join(", ");
     for (marker, value) in [
         ("__FACTION_KEY__", key),
         ("__STARTING_TRAITS__", traits.as_str()),
@@ -1306,6 +1368,7 @@ fn scripts(
         ),
         ("__STARTING_OFFICERS__", officers.as_str()),
         ("__HISTORICAL_OFFICERS__", historical.as_str()),
+        ("__OPENING_SKILLS__", opening.as_str()),
         ("__STARTING_RELATIONSHIPS__", relationships.as_str()),
         ("__STARTING_ANCILLARIES__", equipment.as_str()),
         ("__START_REGION__", site.key.as_str()),
