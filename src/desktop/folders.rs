@@ -18,6 +18,8 @@ use crate::config::{Config, app_dir};
 pub(super) enum Folder {
     Project,
     Export,
+    /// The project file last opened or saved, reopened on launch.
+    LastProject,
 }
 
 impl Folder {
@@ -25,6 +27,7 @@ impl Folder {
         root.join(match self {
             Self::Project => "project-folder.json",
             Self::Export => "export-folder.json",
+            Self::LastProject => "last-project.json",
         })
     }
 

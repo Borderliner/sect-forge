@@ -555,6 +555,7 @@ impl Editor {
             pack_search,
             subscriptions,
         };
+        editor.reopen_last_project(window, cx);
         editor.load_game(cx);
         #[cfg(any(windows, target_os = "macos"))]
         editor.check_for_update(cx);
@@ -925,26 +926,7 @@ impl Editor {
                 .update_in(cx, |editor, window, cx| {
                     match result {
                         Ok(Some((config, path))) => {
-                            for (index, value) in [
-                                (0, &config.sect_name),
-                                (3, &config.primary_colour),
-                                (4, &config.secondary_colour),
-                            ] {
-                                let input = &editor.fields[index];
-                                input.update(cx, |input, cx| {
-                                    input.set_value(value.to_owned(), window, cx)
-                                });
-                            }
-                            editor.sync_founder_fields(&config, window, cx);
-                            editor.officer_editor = None;
-                            editor.founder_tab = CharacterTab::Identity;
-                            editor.court_view = CourtView::Roster;
-                            editor.officer_notice = None;
-                            editor.relationship_editor.clear_selection();
-                            if let Some(warlord) = config.warlord() {
-                                editor.playstyle_family = warlord.family;
-                            }
-                            editor.config = config;
+                            editor.use_project(config, &path, window, cx);
                             editor.load_campaign_roster(cx);
                             editor.load_expanded(cx);
                             editor.clear_galleries();
@@ -952,7 +934,6 @@ impl Editor {
                             editor.clear_search(window, cx);
                             editor.exported = None;
                             editor.export_status = None;
-                            editor.remember_project_folder(&path);
                         }
                         Ok(None) => {}
                         Err(error) => editor.export_status = Some(format!("{error:#}")),
@@ -984,6 +965,55 @@ impl Editor {
         .detach();
     }
 
+    /// Puts a project's settings into the editor and remembers it for the next launch.
+    fn use_project(
+        &mut self,
+        config: Config,
+        path: &Path,
+        window: &mut Window,
+        cx: &mut Context<Self>,
+    ) {
+        for (index, value) in [
+            (0, &config.sect_name),
+            (3, &config.primary_colour),
+            (4, &config.secondary_colour),
+        ] {
+            let input = &self.fields[index];
+            input.update(cx, |input, cx| input.set_value(value.to_owned(), window, cx));
+        }
+        self.sync_founder_fields(&config, window, cx);
+        self.officer_editor = None;
+        self.founder_tab = CharacterTab::Identity;
+        self.court_view = CourtView::Roster;
+        self.officer_notice = None;
+        self.relationship_editor.clear_selection();
+        if let Some(warlord) = config.warlord() {
+            self.playstyle_family = warlord.family;
+        }
+        self.config = config;
+        self.remember_project_folder(path);
+    }
+
+    /// Reopens the project last opened or saved. Called before the game loads, which then
+    /// reads the campaign data and portraits this project uses.
+    fn reopen_last_project(&mut self, window: &mut Window, cx: &mut Context<Self>) {
+        let Some(path) = Folder::LastProject.load().filter(|path| path.is_file()) else {
+            return;
+        };
+        match folders::read_project(&path) {
+            Ok(config) => {
+                self.use_project(config, &path, window, cx);
+                self.export_status = Some(format!("Reopened {}", filename(&path)));
+            }
+            Err(error) => {
+                self.export_status = Some(format!(
+                    "Could not reopen {}: {error:#}",
+                    filename(&path)
+                ));
+            }
+        }
+    }
+
     fn remember_project_folder(&mut self, file: &Path) {
         if let Some(folder) = file.parent() {
             self.project_folder = Some(folder.to_owned());
@@ -991,6 +1021,9 @@ impl Editor {
                 self.export_status =
                     Some(format!("Could not remember the project folder: {error:#}"));
             }
+        }
+        if let Err(error) = Folder::LastProject.remember(file) {
+            self.export_status = Some(format!("Could not remember the project: {error:#}"));
         }
     }
 
