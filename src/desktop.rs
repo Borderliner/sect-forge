@@ -43,6 +43,7 @@ mod equipment_picker;
 mod folders;
 mod founder_options;
 mod game_font;
+mod hover_card;
 mod map_portraits;
 mod portrait_picker;
 use portrait_picker::Gallery;
@@ -2623,7 +2624,11 @@ impl Editor {
                 |t| t.selection_issue(self.config.character_family(), self.character(), traits),
             );
             let key = key.clone();
+            let card = item.map(|_| {
+                hover_card::HoverCard::new(cx.weak_entity(), hover_card::Subject::Trait(key.clone()))
+            });
             control(format!("remove-{key}"), true)
+                .when_some(card, |chip, card| chip.tooltip(card.builder()))
                 .gap_2()
                 .child(div().size(px(22.)).child(picture(
                     item.and_then(|t| self.catalog_art(t.icon_source, t.icon.as_deref()?)),

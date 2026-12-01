@@ -9,7 +9,7 @@ use crate::{
 };
 
 use super::{
-    CARD, Editor, GOLD, JADE, LINE, MUTED, PAPER, RARITIES, body, caption, col, control, panel,
+    Editor, GOLD, JADE, MUTED, PAPER, RARITIES, body, caption, col, control, panel,
     picture, row_ui,
 };
 
@@ -433,15 +433,7 @@ struct EquipmentTooltip {
 
 impl Render for EquipmentTooltip {
     fn render(&mut self, _: &mut Window, cx: &mut Context<Self>) -> impl IntoElement {
-        let card = col()
-            .max_w(ui_length(380.))
-            .p_3()
-            .gap_2()
-            .bg(rgb(CARD))
-            .border_1()
-            .border_color(rgb(LINE))
-            .rounded(px(6.))
-            .shadow_lg();
+        let card = super::hover_card::frame();
         let Some(editor) = self.editor.upgrade() else {
             return card;
         };

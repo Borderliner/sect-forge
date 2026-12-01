@@ -240,7 +240,23 @@ impl Editor {
                     .min_h(ui_length(26.))
                     .flex_wrap()
                     .child(caption("In-game background"))
-                    .child(body(current.to_owned()).text_color(rgb(tone)))
+                    .child(
+                        gpui::div()
+                            .id("current-career")
+                            .child(body(current.to_owned()).text_color(rgb(tone)))
+                            .when_some(
+                                selected.filter(|key| careers.iter().any(|c| c.key == *key)),
+                                |text, key| {
+                                    text.tooltip(
+                                        super::hover_card::HoverCard::new(
+                                            cx.weak_entity(),
+                                            super::hover_card::Subject::Career(key.to_owned()),
+                                        )
+                                        .builder(),
+                                    )
+                                },
+                            ),
+                    )
                     .when(selected.is_some(), |row| {
                         row.child(
                             Button::new("default-career")
