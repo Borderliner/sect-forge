@@ -475,7 +475,7 @@ impl Roster {
                 }
                 Tie::Parent => {
                     let (parent_age, child_age) = aa.zip(ba).context(
-                        "Both ages must be known. Set each custom officer’s age under Starting officers.",
+                        "Both ages must be known. Set each custom officer’s age under Roster.",
                     )?;
                     ensure!(
                         parent_age > child_age,

@@ -376,7 +376,7 @@ impl Editor {
                 .context("The saved officer is missing.")?;
             ensure!(
                 self.config.officer_count() < MAX_OFFICERS,
-                "Choose up to {MAX_OFFICERS} starting officers."
+                "Choose up to {MAX_OFFICERS} roster officers."
             );
             ensure!(
                 self.saved_officer_position(id).is_none() && self.founder_library_id() != Some(id),
@@ -584,7 +584,7 @@ impl Editor {
                     .gap_2()
                     .when(entries.is_empty(), |c| {
                         c.child(body(if self.saved_officers.entries.is_empty() {
-                            "Save a custom officer from Starting officers or save your founder under Personal details."
+                            "Save a custom officer from the Roster or save your founder under Personal details."
                         } else {
                             "No saved officers match your search."
                         }))

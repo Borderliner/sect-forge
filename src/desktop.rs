@@ -198,7 +198,7 @@ impl Page {
     // The founder is edited from Starting officers, so has no entry of its own.
     const ALL: [(Self, &'static str, &'static str); 5] = [
         (Self::Identity, "Identity", "◇"),
-        (Self::Officers, "Starting officers", "♖"),
+        (Self::Officers, "Roster", "♖"),
         (Self::Relationships, "Relationships", "∞"),
         (Self::Settlement, "Starting settlement", "⌖"),
         (Self::Review, "Review & export", "⇧"),
@@ -2291,7 +2291,7 @@ impl Editor {
                                 .child(if self.library_edit.is_some() {
                                     "← Officer Library"
                                 } else {
-                                    "← Starting officers"
+                                    "← Roster"
                                 })
                                 .on_click(cx.listener(|s, _, window, cx| {
                                     s.leave_character(Leave::Back, window, cx);
@@ -4737,11 +4737,11 @@ impl Editor {
                     MUTED
                 }))
                 .child(match self.page {
-                    Page::Identity => "Starting officers →",
+                    Page::Identity => "Roster →",
                     Page::Founder => "Done editing founder",
                     Page::Officers if self.officer_editor.is_some() => "Done editing officer",
                     Page::Officers if self.court_view != CourtView::Roster => {
-                        "Back to starting officers"
+                        "Back to roster"
                     }
                     Page::Officers => "Set relationships →",
                     Page::Relationships => "Choose settlement →",
@@ -4749,7 +4749,7 @@ impl Editor {
                     Page::Review if self.exporting => "Building pack…",
                     Page::Review => "Export mod pack ↗",
                     Page::Library if self.officer_editor.is_some() => "Done editing officer",
-                    Page::Library => "Starting officers →",
+                    Page::Library => "Roster →",
                 })
                 .on_click(cx.listener(
                     move |this, _, window, cx| match this.page {

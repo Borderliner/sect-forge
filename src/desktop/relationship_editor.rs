@@ -120,7 +120,7 @@ impl Editor {
             people.push((
                 p.clone(),
                 self.person_name(&p, roster),
-                "Starting officer".into(),
+                "Roster officer".into(),
             ));
         }
         let start = people.len();
@@ -131,7 +131,7 @@ impl Editor {
                 people.push((
                     Person::Historical(k.clone()),
                     recruit.name.clone(),
-                    "Historical starting officer".into(),
+                    "Historical roster officer".into(),
                 ));
             }
         }
@@ -141,7 +141,7 @@ impl Editor {
                 Person::Historical(key.clone()),
                 h.name.clone(),
                 if self.config.historical_officers.contains(key) {
-                    format!("Historical starting officer · {}{age}", h.faction)
+                    format!("Historical roster officer · {}{age}", h.faction)
                 } else {
                     format!("{}{age}", h.faction)
                 },

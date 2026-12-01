@@ -634,7 +634,7 @@ impl Config {
         );
         ensure!(
             self.officer_count() <= MAX_OFFICERS,
-            "Choose up to {MAX_OFFICERS} starting officers."
+            "Choose up to {MAX_OFFICERS} roster officers."
         );
         ensure!(
             self.historical_officers

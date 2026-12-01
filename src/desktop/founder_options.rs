@@ -674,7 +674,7 @@ impl Editor {
         if self.court_view == CourtView::Historical {
             let mut picker = self.catalog_column().gap_2().child(
                 row_ui().gap_3().items_center().flex_wrap()
-                    .child(control("back-to-roster", false).child("← Starting officers")
+                    .child(control("back-to-roster", false).child("← Roster")
                         .on_click(cx.listener(|s, _, window, cx| {
                             s.return_to_officers(window, cx);
                         })))
@@ -781,7 +781,7 @@ impl Editor {
         col()
             .gap_3()
             .child(self.header(
-                "Starting officers",
+                "Roster",
                 "These officers join your court on turn one.",
             ))
             .child(
