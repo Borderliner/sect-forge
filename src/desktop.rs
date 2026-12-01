@@ -271,6 +271,8 @@ struct Editor {
     playstyle_family: WarlordFamily,
     inspecting: Option<String>,
     hovered_portrait: Option<usize>,
+    /// Window bounds of the hovered tile and of the visible portrait grid.
+    hover_geometry: Option<(Bounds<Pixels>, Bounds<Pixels>)>,
     /// Size of the selected portrait panel, so hover cards can match it.
     preview_size: Option<gpui::Size<Pixels>>,
     motion: usize,
@@ -530,6 +532,7 @@ impl Editor {
             playstyle_family: WarlordFamily::Han,
             inspecting: None,
             hovered_portrait: None,
+            hover_geometry: None,
             preview_size: None,
             motion: 0,
             fields,
@@ -2328,16 +2331,16 @@ impl Editor {
                             cx.notify();
                         }
                     }));
-                let hover = (self.hovered_portrait == Some(index)).then(|| {
-                    self.portrait_hover_card(item, gallery, current, armour)
-                });
+                let hover = (self.hovered_portrait == Some(index))
+                    .then(|| self.portrait_hover_card(item, gallery, current, armour))
+                    .flatten();
                 col()
                     .w(ui_length(PORTRAIT_TILE))
                     .child(tile)
                     .when_some(hover, |cell, card| cell.child(card))
             })
             .collect::<Vec<_>>();
-        let previous_hover = self.hovered_portrait;
+        let previous_hover = (self.hovered_portrait, self.hover_geometry);
         let editor = cx.weak_entity();
         let grid = row_ui()
             .gap_2()
@@ -2346,18 +2349,19 @@ impl Editor {
             .on_children_prepainted(move |tiles, window, cx| {
                 // Use the clipped, scrolled tile bounds so the preview also follows a stationary pointer.
                 let pointer = window.mouse_position();
-                let hovered = if window.is_window_hovered()
-                    && window.content_mask().bounds.contains(&pointer)
-                {
+                let viewport = window.content_mask().bounds;
+                let hovered = if window.is_window_hovered() && viewport.contains(&pointer) {
                     tiles.iter().position(|bounds| bounds.contains(&pointer))
                 } else {
                     None
                 };
-                if hovered != previous_hover {
+                let geometry = hovered.map(|index| (tiles[index], viewport));
+                if (hovered, geometry) != previous_hover {
                     let editor = editor.clone();
                     cx.defer(move |cx| {
                         let _ = editor.update(cx, |editor, cx| {
                             editor.hovered_portrait = hovered;
+                            editor.hover_geometry = geometry;
                             cx.notify();
                         });
                     });
@@ -2438,15 +2442,27 @@ impl Editor {
         gallery: &Gallery,
         current: bool,
         armour: Option<&str>,
-    ) -> impl IntoElement {
-        let factor = self.text_size.factor();
-        // Tiles are sized in rems, which follow the text size setting.
-        let tile_width = PORTRAIT_TILE * factor;
-        let tile_height = PORTRAIT_IMAGE + 50. * factor;
-        let size = self
+    ) -> Option<impl IntoElement> {
+        let preview = self
             .preview_size
             .unwrap_or_else(|| size(px(270.), px(400.)));
-        let (width, height) = (f32::from(size.width), f32::from(size.height));
+        let (mut width, mut height) = (f32::from(preview.width), f32::from(preview.height));
+        // Stay inside the visible grid so the search box and filters stay reachable,
+        // shrinking the card proportionally when the grid is shorter than the preview.
+        let margin = 8.;
+        let (tile, viewport) = self.hover_geometry?;
+        let room = f32::from(viewport.size.height) - 2. * margin;
+        if height > room && room > 0. {
+            width *= room / height;
+            height = room;
+        }
+        let top = f32::from(viewport.top()) + margin;
+        let bottom = f32::from(viewport.bottom()) - margin - height;
+        let y = (f32::from(tile.center().y) - height / 2.).clamp(top, bottom.max(top));
+        // Keep clear of the selected preview beside the grid, too.
+        let left = f32::from(viewport.left()) + margin;
+        let right = f32::from(viewport.right()) - margin - width;
+        let x = (f32::from(tile.center().x) - width / 2.).clamp(left, right.max(left));
         let status = if current {
             "Selected"
         } else if item.can_export && gallery.complete(item) {
@@ -2459,19 +2475,16 @@ impl Editor {
             .flatten()
             .collect::<Vec<_>>()
             .join(" · ");
-        deferred(
+        Some(deferred(
             anchored()
-                .position_mode(gpui::AnchoredPositionMode::Local)
-                .position(point(
-                    px((tile_width - width) / 2.),
-                    px((tile_height - height) / 2.),
-                ))
-                .snap_to_window_with_margin(px(8.))
+                .position_mode(gpui::AnchoredPositionMode::Window)
+                .position(point(px(x), px(y)))
+                .snap_to_window_with_margin(px(margin))
                 .child(
                     // Mirrors the layout of `portrait_preview`.
                     col()
-                        .w(size.width)
-                        .h(size.height)
+                        .w(px(width))
+                        .h(px(height))
                         .bg(rgb(CARD))
                         .border_1()
                         .border_color(rgb(if current { GOLD } else { 0x806742 }))
@@ -2504,7 +2517,7 @@ impl Editor {
                         ),
                 ),
         )
-        .with_priority(1)
+        .with_priority(1))
     }
 
     /// Records the selected portrait panel's size after layout.
@@ -4068,6 +4081,12 @@ impl Render for Editor {
         row_ui()
             .tab_group()
             .size_full()
+            // Re-check the hovered portrait as the pointer moves, so its card never lingers.
+            .on_mouse_move(cx.listener(|editor, _, _, cx| {
+                if editor.hovered_portrait.is_some() {
+                    cx.notify();
+                }
+            }))
             .bg(rgb(INK))
             .text_color(rgb(PAPER))
             .font_family("DM Sans")
