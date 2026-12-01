@@ -2207,7 +2207,26 @@ impl Editor {
         let Some(saved) = self.saved_officers.get(id) else {
             return;
         };
-        let mut officer = saved.clone();
+        let officer = saved.clone();
+        self.edit_library_officer(id, officer, window, cx);
+    }
+
+    /// Starts a new officer for the library on the character screen. It is saved to the
+    /// library when Done saves it.
+    fn create_saved_officer(&mut self, window: &mut Window, cx: &mut Context<Self>) {
+        let id = uuid::Uuid::new_v4();
+        self.edit_library_officer(id, founder_options::new_officer(id), window, cx);
+        // Not in the library yet, so Done always offers to save it.
+        self.character_baseline = Some((None, String::new()));
+    }
+
+    fn edit_library_officer(
+        &mut self,
+        id: uuid::Uuid,
+        mut officer: crate::config::Officer,
+        window: &mut Window,
+        cx: &mut Context<Self>,
+    ) {
         officer.library_id = Some(id);
         self.end_library_edit(cx);
         let mut stand_in = self.config.clone();

@@ -435,7 +435,14 @@ impl Editor {
                     .items_center()
                     .flex_wrap()
                     .child(self.heading("Officer Library", 28.).flex_1())
-                    .child(caption(format!("{} / {MAX_OFFICERS} court slots", self.config.officer_count()))),
+                    .child(caption(format!("{} / {MAX_OFFICERS} court slots", self.config.officer_count())))
+                    .child(
+                        Button::new("create-saved-officer")
+                            .label("Create new officer")
+                            .on_click(cx.listener(|s, _, window, cx| {
+                                s.create_saved_officer(window, cx)
+                            })),
+                    ),
             )
             .child(body("Saved characters are available across projects. Add a copy to your court or make one your founder."))
             .child(self.search_box())

@@ -16,6 +16,24 @@ use gpui::prelude::*;
 use gpui_component::select::{SearchableVec, Select, SelectEvent, SelectState};
 use gpui_component::{Disableable, Selectable, Sizable, button::ButtonVariants};
 
+/// A new custom officer with a random name and default build, as Create officer and the
+/// library's Create new officer start them.
+pub(super) fn new_officer(library_id: uuid::Uuid) -> Officer {
+    Officer {
+        surname: name_generator::family_name("").into(),
+        forename: name_generator::given_name(Gender::Male, "").into(),
+        title: String::new(),
+        female: false,
+        age: Some(DEFAULT_OFFICER_AGE),
+        attributes: Default::default(),
+        legendary: false,
+        character: crate::config::CharacterBuild {
+            library_id: Some(library_id),
+            ..Default::default()
+        },
+    }
+}
+
 /// The officer a card opens: one in this project's court, or a saved library copy.
 #[derive(Clone, Copy)]
 pub(super) enum CardOpens {
@@ -797,19 +815,7 @@ impl Editor {
                                     return;
                                 }
                                 let i = s.config.officers.len();
-                                s.config.officers.push(Officer {
-                                    surname: name_generator::family_name("").into(),
-                                    forename: name_generator::given_name(Gender::Male, "").into(),
-                                    title: String::new(),
-                                    female: false,
-                                    age: Some(DEFAULT_OFFICER_AGE),
-                                    attributes: Default::default(),
-                                    legendary: false,
-                                    character: crate::config::CharacterBuild {
-                                        library_id: Some(uuid::Uuid::new_v4()),
-                                        ..Default::default()
-                                    },
-                                });
+                                s.config.officers.push(new_officer(uuid::Uuid::new_v4()));
                                 s.edit_officer(i, window, cx);
                                 s.edited(cx);
                             })),
