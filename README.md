@@ -202,6 +202,10 @@ pwsh -File tools/version.ps1 major  # Breaking change
 
 For a GitHub release, build both release binaries with `cargo build --release --locked --bins`. Run `pwsh -File tools/update-manifest.ps1` and upload the generated `sect-forge-update.json` alongside `sect-forge.exe`.
 
+### Experimental macOS build
+
+In **Actions → Build macOS app**, choose **Run workflow**. Leave the source ref blank to build the selected branch, or enter a tag or commit SHA. Download **Sect-Forge-macOS-arm64** from the completed run and open the ZIP inside it to extract `Sect Forge.app`. This is an Apple Silicon test build with an ad hoc signature. Steam game discovery and in-game pack loading still need verification on a Mac.
+
 <details>
 <summary><strong>Source and credits</strong></summary>
 
