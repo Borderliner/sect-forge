@@ -273,6 +273,9 @@ struct Editor {
     hovered_portrait: Option<usize>,
     /// Window bounds of the hovered tile and of the visible portrait grid.
     hover_geometry: Option<(Bounds<Pixels>, Bounds<Pixels>)>,
+    /// The portrait tile under the pointer by hit test, so menus and popovers above the
+    /// grid hide its hover card.
+    hovered_tile: Option<String>,
     /// Size of the selected portrait panel, so hover cards can match it.
     preview_size: Option<gpui::Size<Pixels>>,
     motion: usize,
@@ -533,6 +536,7 @@ impl Editor {
             inspecting: None,
             hovered_portrait: None,
             hover_geometry: None,
+            hovered_tile: None,
             preview_size: None,
             motion: 0,
             fields,
@@ -658,6 +662,7 @@ impl Editor {
         self.gallery_epoch += 1;
         self.inspecting = None;
         self.hovered_portrait = None;
+        self.hovered_tile = None;
     }
 
     fn browse_portraits(&mut self, path: Option<PathBuf>, cx: &mut Context<Self>) {
@@ -667,6 +672,7 @@ impl Editor {
         self.source_error = None;
         self.inspecting = None;
         self.hovered_portrait = None;
+        self.hovered_tile = None;
         self.set_results_page(0);
         self.refresh_galleries(cx);
         cx.notify();
@@ -2322,6 +2328,17 @@ impl Editor {
                                     }),
                             ),
                     )
+                    .on_hover({
+                        let key = key.clone();
+                        cx.listener(move |this, hovered: &bool, _, cx| {
+                            if *hovered {
+                                this.hovered_tile = Some(key.clone());
+                            } else if this.hovered_tile.as_ref() == Some(&key) {
+                                this.hovered_tile = None;
+                            }
+                            cx.notify();
+                        })
+                    })
                     .on_click(cx.listener(move |this, _, window, cx| {
                         if playable {
                             this.inspecting = None;
@@ -2331,7 +2348,8 @@ impl Editor {
                             cx.notify();
                         }
                     }));
-                let hover = (self.hovered_portrait == Some(index))
+                let hover = (self.hovered_portrait == Some(index)
+                    && self.hovered_tile.as_deref() == Some(item.key.as_str()))
                     .then(|| self.portrait_hover_card(item, gallery, current, armour))
                     .flatten();
                 col()
@@ -3117,6 +3135,7 @@ impl Editor {
 
     fn set_results_page(&mut self, index: usize) {
         self.hovered_portrait = None;
+        self.hovered_tile = None;
         self.results_page = index;
         self.results_scroll.set_offset(point(px(0.), px(0.)));
     }
