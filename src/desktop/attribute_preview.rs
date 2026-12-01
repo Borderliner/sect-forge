@@ -265,7 +265,7 @@ impl Editor {
             }))
     }
 
-    /// Toggles legendary status. Hovering explains what it does.
+    /// A switch for legendary status. Hovering explains what it does.
     fn legendary_radio(&self, legendary: bool, cx: &mut Context<Self>) -> Stateful<Div> {
         let who = if self.officer_editor.is_some() {
             "this officer"
@@ -276,24 +276,29 @@ impl Editor {
             "Marks {who} as unique and boosts their default primary attribute. The game \
              grants the Legendary badge at a current attribute of 100 or more."
         );
-        let editor = cx.weak_entity();
-        div()
+        // The same sliding switch the Personal details form used, without its labels.
+        row_ui()
             .id("legendary-toggle")
-            .child(
-                gpui_component::radio::Radio::new("legendary-radio")
-                    .label("Legendary")
-                    .checked(legendary)
-                    .on_click(move |checked, _, cx| {
-                        let checked = *checked;
-                        let _ = editor.update(cx, |this, cx| {
-                            match this.officer_editor.as_ref().map(|e| e.index) {
-                                Some(index) => this.config.officers[index].legendary = checked,
-                                None => this.config.legendary_founder = checked,
-                            }
-                            this.edited(cx);
-                        });
-                    }),
-            )
+            .flex_shrink_0()
+            .w(px(33.))
+            .h(px(19.))
+            .px(px(3.))
+            .items_center()
+            .cursor_pointer()
+            .when(legendary, |switch| switch.justify_end())
+            .bg(rgb(if legendary { 0x4c663e } else { 0x343b31 }))
+            .rounded_full()
+            .child(dot(if legendary { 0xd1e5c2 } else { 0x989c90 }, 13.))
+            .on_click(cx.listener(|this, _, _, cx| {
+                match this.officer_editor.as_ref().map(|e| e.index) {
+                    Some(index) => {
+                        let officer = &mut this.config.officers[index];
+                        officer.legendary = !officer.legendary;
+                    }
+                    None => this.config.legendary_founder = !this.config.legendary_founder,
+                }
+                this.edited(cx);
+            }))
             .tooltip(super::hover_card::Note::new(description).builder())
     }
 
