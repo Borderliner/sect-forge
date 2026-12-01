@@ -16,9 +16,8 @@ use crate::{
 };
 
 /// Node size and the gaps between columns and rows, at the default text size.
-const NODE: f32 = 46.;
-const COLUMN_GAP: f32 = 34.;
-const ROW_GAP: f32 = 26.;
+const NODE: f32 = 58.;
+const ROW_GAP: f32 = 30.;
 const IDLE_LINK: u32 = 0x5a5a52;
 const DESCRIPTION: u32 = 0xc8a85a;
 
@@ -76,7 +75,16 @@ impl Editor {
         rows.sort_by(f64::total_cmp);
         rows.dedup();
         let factor = self.text_size.factor();
-        let (size, column_gap, row_gap) = (NODE * factor, COLUMN_GAP * factor, ROW_GAP * factor);
+        // Columns spread so the tree spans the attributes and traits above it exactly.
+        let size = NODE * factor;
+        let row_gap = ROW_GAP * factor;
+        let column_gap = if columns.len() > 1 {
+            ((super::attribute_preview::SHEET_DETAILS_WIDTH * factor - columns.len() as f32 * size)
+                / (columns.len() - 1) as f32)
+                .max(8. * factor)
+        } else {
+            0.
+        };
         let cell = |node: &Node| {
             let (tier, indent) = node.position();
             let column = columns.iter().position(|c| *c == indent).unwrap_or_default();

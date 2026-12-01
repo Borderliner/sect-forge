@@ -24,8 +24,17 @@ const TITLE_HEIGHT: f32 = 24.;
 
 /// In-game attribute bar and badge colours, in `Attribute::ALL` order
 /// (Authority, Expertise, Resolve, Instinct, Cunning).
-const BAR_COLOURS: [u32; 5] = [0xb8902e, 0x6c6c9c, 0x6b8f3a, 0xa83c2c, 0x2f6ea6];
-const BADGE_COLOURS: [u32; 5] = [0xc4952c, 0x3f4177, 0x6a8b2c, 0xb3432e, 0x2b6aa8];
+const BAR_COLOURS: [u32; 5] = [0x967524, 0x55557c, 0x56742d, 0x8a3124, 0x255885];
+const BADGE_COLOURS: [u32; 5] = [0xa07a22, 0x33355f, 0x557024, 0x913526, 0x22558a];
+/// The thick gold ring the game draws around an attribute's badge above 100.
+const OVER_100_RING: u32 = 0xd8b24a;
+
+/// Fixed widths of the attributes and traits beside each other; the skill tree spans
+/// exactly both, so the traits end at the tree's right edge. At the default text size.
+const STATS_WIDTH: f32 = 330.;
+const TRAITS_WIDTH: f32 = 220.;
+const STATS_GAP: f32 = 20.;
+pub(super) const SHEET_DETAILS_WIDTH: f32 = STATS_WIDTH + STATS_GAP + TRAITS_WIDTH;
 
 /// Attribute colours in `Attribute::ALL` order, matching each attribute's class.
 pub(super) const ATTRIBUTE_COLOURS: [u32; 5] = [
@@ -226,13 +235,12 @@ impl Editor {
                     )
                     .child(
                         row_ui()
-                            .gap_5()
+                            .gap(px(STATS_GAP * factor))
                             .items_start()
                             .child(
                                 div()
-                                    .flex_1()
-                                    .min_w(ui_length(240.))
-                                    .max_w(ui_length(440.))
+                                    .w(px(STATS_WIDTH * factor))
+                                    .flex_shrink_0()
                                     .child(self.attribute_bars(cx)),
                             )
                             .child(self.trait_column(cx)),
@@ -465,8 +473,10 @@ impl Editor {
                         .size(ui_length(30.))
                         .flex_shrink_0()
                         .rounded_full()
-                        .border_2()
-                        .border_color(rgb(0xd8c9a3))
+                        // As in the game: a thick gold ring only above 100.
+                        .when(value > 100., |badge| {
+                            badge.border(px(3.)).border_color(rgb(OVER_100_RING))
+                        })
                         .bg(rgb(BADGE_COLOURS[i]))
                         .flex()
                         .items_center()
@@ -604,7 +614,7 @@ impl Editor {
         let editor = cx.weak_entity();
         // Same top padding and title height as the attributes block, so the titles line up.
         col()
-            .w(ui_length(210.))
+            .w(px(TRAITS_WIDTH * self.text_size.factor()))
             .flex_shrink_0()
             .pt_1()
             .gap_1()
