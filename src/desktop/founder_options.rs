@@ -1061,6 +1061,40 @@ impl Editor {
             .into_any_element()
     }
 
+    /// The officer's career over a Roster card's attributes. Hovering it shows the
+    /// career's details, as on the character screen.
+    fn roster_career(&self, scope: &str, o: &Officer, cx: &mut Context<Self>) -> Stateful<Div> {
+        let found = o.starting_career.as_ref().and_then(|key| {
+            self.available_careers()
+                .and_then(|careers| careers.as_ref().ok())
+                .and_then(|careers| careers.iter().find(|career| &career.key == key))
+        });
+        let title = match (&o.starting_career, found) {
+            (None, _) => "Class default background".to_owned(),
+            (Some(_), Some(career)) => career.title.clone(),
+            (Some(_), None) => "Unavailable career".to_owned(),
+        };
+        let subject = found.map(|career| super::hover_card::Subject::OfficerCareer {
+            key: career.key.clone(),
+            subtype: o.subtype.clone(),
+            legendary: o.legendary,
+        });
+        gpui::div()
+            .id(SharedString::from(format!("{scope}-career")))
+            .child(
+                body(title.to_uppercase())
+                    .text_size(ui_length(16.))
+                    .font_weight(gpui::FontWeight::EXTRA_BOLD)
+                    .text_color(rgb(PAPER))
+                    .truncate(),
+            )
+            .when_some(subject, |text, subject| {
+                text.tooltip(
+                    super::hover_card::HoverCard::new(cx.weak_entity(), subject).builder(),
+                )
+            })
+    }
+
     /// A Roster card: the portrait with name, class and age, and beside it the attribute
     /// table with the card's buttons under it. No traits, so two lists fit side by side.
     pub(super) fn roster_card(
@@ -1142,6 +1176,11 @@ impl Editor {
                             .min_w_0()
                             .max_w(px(super::attribute_preview::STATS_WIDTH * factor))
                             .gap_2()
+                            .child(
+                                self.roster_career(scope, o, cx)
+                                    // Clear of the founder badge in the card's corner.
+                                    .when(founder, |career| career.mr(px(96. * factor))),
+                            )
                             .child(self.attribute_block(
                                 self.officer_attributes(
                                     o,

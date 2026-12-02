@@ -81,7 +81,15 @@ pub(super) fn description(text: &str) -> Div {
 
 #[derive(Clone)]
 pub(super) enum Subject {
+    /// A career, as the character on the character screen would have it.
     Career(String),
+    /// A career, for an officer shown elsewhere such as a Roster card: their class and
+    /// whether they are legendary.
+    OfficerCareer {
+        key: String,
+        subtype: String,
+        legendary: bool,
+    },
     Trait(String),
 }
 
@@ -118,7 +126,18 @@ pub(super) fn subject_details(editor: &Editor, subject: &Subject, wide: bool) ->
     let width = |card: Div, hover: f32| if wide { card.w_full() } else { card.w(ui_length(hover)) };
     {
         match subject {
-            Subject::Career(key) => {
+            Subject::Career(_) | Subject::OfficerCareer { .. } => {
+                let (key, subtype, legendary) = match subject {
+                    Subject::OfficerCareer { key, subtype, legendary } => {
+                        (key, subtype.as_str(), *legendary)
+                    }
+                    Subject::Career(key) => (
+                        key,
+                        editor.character().subtype.as_str(),
+                        editor.member().legendary,
+                    ),
+                    Subject::Trait(_) => unreachable!(),
+                };
                 let Some(career) = editor
                     .available_careers()
                     .and_then(|careers| careers.as_ref().ok())
@@ -126,16 +145,14 @@ pub(super) fn subject_details(editor: &Editor, subject: &Subject, wide: bool) ->
                 else {
                     return card;
                 };
-                let character = editor.character();
-                let legendary = editor.member().legendary;
                 let class = super::CLASSES
                     .iter()
-                    .find(|class| class.0 == character.subtype)
+                    .find(|class| class.0 == subtype)
                     .map_or("", |class| class.1);
                 let class_text = editor
                     .library
                     .as_ref()
-                    .and_then(|library| library.class_text.get(&character.subtype));
+                    .and_then(|library| library.class_text.get(subtype));
                 let heading = |text: String| {
                     body(text)
                         .font_weight(gpui::FontWeight::BOLD)
