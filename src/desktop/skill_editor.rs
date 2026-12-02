@@ -1,36 +1,11 @@
 use std::collections::BTreeMap;
 
-use gpui_component::{
-    IndexPath,
-    button::ButtonVariants as _,
-    select::{SearchableVec, Select, SelectEvent, SelectItem, SelectState},
-};
+use gpui_component::button::ButtonVariants as _;
 
 use super::*;
 use crate::{config::SkillTree, game::skills::SkillCatalog, startpos::Mode};
 
-#[derive(Clone)]
-struct Choice {
-    key: String,
-    label: String,
-    search: String,
-}
-
-impl SelectItem for Choice {
-    type Value = String;
-
-    fn title(&self) -> SharedString {
-        self.label.clone().into()
-    }
-
-    fn value(&self) -> &String {
-        &self.key
-    }
-
-    fn matches(&self, query: &str) -> bool {
-        matches_text(query, &[&self.label, &self.search])
-    }
-}
+use super::catalog::{Choice, choose};
 
 fn skill_variant(key: &str) -> String {
     let label = key.split('_').find_map(|part| match part {
@@ -51,38 +26,6 @@ fn skill_variant(key: &str) -> String {
         (Some(label), None) => label.into(),
         _ => key.trim_start_matches("3k_main_skill_").into(),
     }
-}
-
-fn choose(
-    window: &mut Window,
-    cx: &mut Context<Editor>,
-    id: String,
-    options: Vec<Choice>,
-    current: &str,
-    placeholder: &'static str,
-    on_change: impl Fn(&mut Editor, &str, &mut Context<Editor>) + 'static,
-) -> AnyElement {
-    let selected = options
-        .iter()
-        .position(|choice| choice.key == current)
-        .map(IndexPath::new);
-    let editor = cx.weak_entity();
-    let picker = window.use_keyed_state(SharedString::from(id), cx, move |window, cx| {
-        cx.subscribe(
-            &cx.entity(),
-            move |_, _, event: &SelectEvent<SearchableVec<Choice>>, cx| {
-                if let SelectEvent::Confirm(Some(key)) = event {
-                    let _ = editor.update(cx, |this, cx| on_change(this, key, cx));
-                }
-            },
-        )
-        .detach();
-        SelectState::new(SearchableVec::new(options), selected, window, cx).searchable(true)
-    });
-    Select::new(&picker)
-        .placeholder(placeholder)
-        .w_full()
-        .into_any_element()
 }
 
 impl Editor {

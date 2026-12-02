@@ -36,6 +36,9 @@ impl Editor {
         entries.sort_by_key(|entry| &entry.name);
         col()
             .gap_3()
+            .child(body(
+                "Some warlord-specific campaign panels and scripted actions are experimental.",
+            ))
             .child(
                 row_ui()
                     .justify_between()

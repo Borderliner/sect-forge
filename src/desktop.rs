@@ -38,7 +38,9 @@ use crate::{
 };
 
 mod attribute_preview;
+mod campaign_setup;
 mod catalog;
+use campaign_setup::{Campaign, CampaignPreview};
 mod equipment_picker;
 mod folders;
 mod founder_options;
@@ -252,6 +254,7 @@ struct Editor {
     library: Option<Library>,
     expanded_map: Option<Result<ExpandedMap, String>>,
     expanded_loading: bool,
+    campaign_preview: Option<CampaignPreview>,
     /// The step the game loader is on, written by its background thread.
     load_stage: Arc<std::sync::Mutex<String>>,
     /// Whether a timer is redrawing the loading overlay.
@@ -522,6 +525,7 @@ impl Editor {
             library: None,
             expanded_map: None,
             expanded_loading: false,
+            campaign_preview: None,
             load_stage: Default::default(),
             load_ticker: false,
             source: None,
@@ -690,6 +694,7 @@ impl Editor {
                             editor.workshop = workshop;
                             editor.relationship_editor = Default::default();
                             editor.load_campaign_roster(cx);
+                            editor.expanded_loading = false;
                             if let Some(Ok(map)) = editor.expanded_map.take() {
                                 for id in map.art {
                                     editor.artwork.discard(id);
@@ -920,6 +925,7 @@ impl Editor {
     fn change_page(&mut self, page: Page, window: &mut Window, cx: &mut Context<Self>) {
         self.end_library_edit(cx);
         if self.page != page {
+            self.campaign_preview = None;
             if self.officer_editor.take().is_some() {
                 self.restore_portrait_source(cx);
             }
@@ -1053,6 +1059,7 @@ impl Editor {
         // Opening a project ends any library edit; the stand-in is simply dropped.
         self.library_edit = None;
         self.founder_draft = None;
+        self.campaign_preview = None;
         for (index, value) in [
             (0, &config.sect_name),
             (1, &config.primary_colour),
@@ -1251,7 +1258,11 @@ impl Editor {
     }
 
     fn load_expanded(&mut self, cx: &mut Context<Self>) {
-        if !self.config.expanded_compat
+        if !(self.config.expanded_compat
+            || self
+                .campaign_preview
+                .as_ref()
+                .is_some_and(|p| p.target == Campaign::Expanded))
             || self.loading
             || self.expanded_loading
             || self.expanded_map.is_some()
@@ -1269,6 +1280,7 @@ impl Editor {
             return;
         };
         self.expanded_loading = true;
+        let installation = game.clone();
         let work = cx.background_executor().spawn(async move {
             let pack = Arc::new(game::open_pack(&path)?);
             anyhow::ensure!(
@@ -1289,6 +1301,13 @@ impl Editor {
             let result = work.await;
             entity
                 .update(cx, |editor, cx| {
+                    if !editor
+                        .library
+                        .as_ref()
+                        .is_some_and(|lib| Arc::ptr_eq(&lib.game, &installation))
+                    {
+                        return;
+                    }
                     editor.expanded_loading = false;
                     editor.expanded_map = Some(match result {
                         Ok((packs, map, pins, careers, catalog)) => Ok(ExpandedMap {
@@ -1301,7 +1320,6 @@ impl Editor {
                         Err(error) => Err(format!("{error:#}")),
                     });
                     if editor.config.expanded_compat {
-                        editor.remove_incompatible_equipment();
                         editor.refresh_galleries(cx);
                     }
                     cx.notify();
@@ -1311,30 +1329,9 @@ impl Editor {
         .detach();
     }
 
-    fn expanded_base(&mut self, enabled: bool, cx: &mut Context<Self>) {
-        self.relationship_editor.clear_selection();
-        self.clear_galleries();
-        self.config.expanded_compat = enabled;
-        self.city_filter = "All";
-        if enabled {
-            self.config.trom_compat = false;
-            self.load_expanded(cx);
-        } else if self.config.settlement().is_none() {
-            self.config.start_region = HEPU.into();
-        }
-        self.remove_incompatible_equipment();
-        self.refresh_galleries(cx);
-    }
-
     fn starting_sites(&self) -> &[Settlement] {
-        if self.config.expanded_compat {
-            self.expanded_map
-                .as_ref()
-                .and_then(|result| result.as_ref().ok())
-                .map_or(&[], |map| map.map.sites.as_slice())
-        } else {
-            &SETTLEMENTS
-        }
+        self.sites_for(Campaign::of(&self.config))
+            .unwrap_or_default()
     }
 
     fn starting_site(&self) -> Option<&Settlement> {
@@ -1343,85 +1340,8 @@ impl Editor {
             .find(|site| site.key == self.config.start_region)
     }
 
-    /// A compact 190 Expanded switch for the map's toolbar; hovering explains it.
-    fn expanded_switch(&self, cx: &mut Context<Self>) -> Stateful<Div> {
-        let enabled = self.config.expanded_compat;
-        let note = if self.expanded_loading {
-            "Reading the installed map and settlement ownership…"
-        } else if self.expanded_map.as_ref().is_some_and(Result::is_ok)
-            || expanded::packs(&self.workshop).is_ok()
-        {
-            "190 Expanded compatibility: use Extra Regions, including starts in Korea and the northwest."
-        } else {
-            "190 Expanded compatibility requires Extra Regions and Factions & Characters from Workshop."
-        };
-        row_ui()
-            .id("expanded-switch")
-            .gap_2()
-            .items_center()
-            .px_2()
-            .h(ui_length(30.))
-            .rounded(px(5.))
-            .border_1()
-            .border_color(rgb(LINE))
-            .cursor_pointer()
-            .child(
-                row_ui()
-                    .w(px(28.))
-                    .h(px(16.))
-                    .px(px(2.))
-                    .items_center()
-                    .when(enabled, |pill| pill.justify_end())
-                    .bg(rgb(if enabled { 0x4c663e } else { 0x343b31 }))
-                    .rounded_full()
-                    .child(dot(if enabled { 0xd1e5c2 } else { 0x989c90 }, 11.)),
-            )
-            .child(caption("190 Expanded").text_color(rgb(if enabled { JADE } else { MUTED })))
-            .tooltip(hover_card::Note::new(note.to_owned()).builder())
-            .on_click(cx.listener(|this, _, _, cx| {
-                this.expanded_base(!this.config.expanded_compat, cx);
-                this.edited(cx);
-            }))
-    }
-
-    fn expanded_toggle(&self, cx: &mut Context<Self>) -> Stateful<Div> {
-        let status = if self.expanded_loading {
-            "Reading the installed map and settlement ownership…"
-        } else if self.expanded_map.as_ref().is_some_and(Result::is_ok)
-            || expanded::packs(&self.workshop).is_ok()
-        {
-            "Use Extra Regions, including starts in Korea and the northwest."
-        } else {
-            "Requires Extra Regions and Factions & Characters from Workshop."
-        };
-        self.toggle(
-            "expanded-compat",
-            "190 Expanded compatibility",
-            status,
-            self.config.expanded_compat,
-            |this, cx| this.expanded_base(!this.config.expanded_compat, cx),
-            cx,
-        )
-    }
-
     fn character_catalog(&self) -> Result<&CharacterCatalog, &str> {
-        let data = self.library.as_ref().ok_or("Reading character data…")?;
-        let catalog = if self.config.expanded_compat {
-            &self
-                .expanded_map
-                .as_ref()
-                .ok_or("Reading 190 Expanded character data…")?
-                .as_ref()
-                .map_err(String::as_str)?
-                .catalog
-        } else if self.config.trom_compat {
-            data.trom_catalog
-                .as_ref()
-                .ok_or("Install both TROM packs to browse TROM character data.")?
-        } else {
-            &data.catalog
-        };
-        catalog.as_ref().map_err(String::as_str)
+        self.catalog_for(Campaign::of(&self.config))
     }
 
     fn equipment_catalog(&self) -> Result<&EquipmentCatalog, &str> {
@@ -1445,40 +1365,6 @@ impl Editor {
         match (source, overlays) {
             (1, Some([id, _])) | (2, Some([_, id])) => Some(asset(id, path)),
             _ => self.art(path),
-        }
-    }
-
-    fn remove_incompatible_equipment(&mut self) {
-        let Ok(catalog) = self.equipment_catalog() else {
-            return;
-        };
-        let historical = self
-            .character_catalog()
-            .ok()
-            .and_then(|c| c.historical.as_ref().ok());
-        let invalid = std::iter::once(&self.config.founder.character)
-            .chain(self.config.officers.iter().map(|o| &o.character))
-            .enumerate()
-            .flat_map(|(i, c)| {
-                let donor = historical.and_then(|catalog| catalog.donor(c));
-                c.starting_ancillaries
-                    .iter()
-                    .filter_map(move |(slot, key)| {
-                        (!catalog.get(key).is_some_and(|item| {
-                            item.fits(c.element())
-                                || donor.is_some_and(|donor| donor.permits_gear(key, item))
-                        }))
-                        .then(|| (i, slot.clone()))
-                    })
-            })
-            .collect::<Vec<_>>();
-        for (i, slot) in invalid {
-            let character = if i == 0 {
-                &mut self.config.founder.character
-            } else {
-                &mut self.config.officers[i - 1].character
-            };
-            character.starting_ancillaries.remove(&slot);
         }
     }
 
@@ -1902,12 +1788,30 @@ impl Editor {
             .child(body(description))
     }
 
-    fn identity(&self, window: &Window, cx: &mut Context<Self>) -> AnyElement {
+    fn identity(&self, window: &mut Window, cx: &mut Context<Self>) -> AnyElement {
         let stacked = window.viewport_size().width < px(920. * self.text_size.factor());
         col().gap_6()
-            .child(self.header("Faction identity", "Choose your colours and the kind of campaign you want to play."))
+            .child(self.header("Faction identity", "Choose your campaign, playstyle, and faction colours."))
+            .child(self.campaign_selector(window, cx))
             .child(row_ui().gap_6().items_start().when(stacked, |row| row.flex_col())
                 .child(col().flex_1().min_w_0().gap_5().when(stacked, |col| col.w_full().flex_none())
+                    .child(panel().gap_4().child(self.heading("Campaign rules", 30.))
+                        .child(row_ui().gap_2().flex_wrap().children([Variant::Sect, Variant::Cult, Variant::Warlord].map(|variant| {
+                            let selected = self.config.variant == variant;
+                            control(format!("variant-{}", variant.label()), selected).flex_1().min_w_0().h_auto().px_3().py_3()
+                                .flex_col().items_start().gap_1()
+                                .child(self.heading(variant.label(), 26.))
+                                .on_click(cx.listener(move |this, _, _, cx| { this.select_variant(variant, cx); }))
+                                .on_key_down(cx.listener(move |this, event: &gpui::KeyDownEvent, _, cx| {
+                                    if matches!(event.keystroke.key.as_str(), "enter" | "space") {
+                                        this.select_variant(variant, cx);
+                                    }
+                                }))
+                        })))
+                        .child(self.playstyle_briefing())
+                        .when(self.config.variant == Variant::Warlord, |panel| panel.child(self.warlord_picker(cx)))
+                        .child(self.toggle("sect-mode", "Sect Mode", if self.config.variant == Variant::Warlord { "Limit territorial control to one commandery." } else { "Hold one commandery and research paid alternatives to imported building materials." }, self.config.sect_mode,
+                            |this, _| this.config.sect_mode = !this.config.sect_mode, cx)))
                     .child(panel().gap_4().child(self.heading("Banner", 30.))
                         .child(self.faction_name_field(cx))
                         .child(row_ui().gap_4().child(self.colour_field(0, "Primary colour")).child(self.colour_field(1, "Secondary colour")))
@@ -1916,34 +1820,12 @@ impl Editor {
                                 control(format!("palette-{primary}"), self.config.primary_colour == primary && self.config.secondary_colour == secondary)
                                     .gap_0().px_2().child(dot(colour(primary, LINE), 16.)).child(dot(colour(secondary, LINE), 12.))
                                     .on_click(cx.listener(move |this, _, window, cx| {
-                                        for (index, colour) in [(3, primary), (4, secondary)] {
+                                        for (index, colour) in [(1, primary), (2, secondary)] {
                                             this.fields[index].update(cx, |input, cx| input.set_value(colour, window, cx));
                                         }
                                         this.edited(cx);
                                     }))
-                            }))))
-                    .child(panel().gap_4().child(self.heading("Campaign rules", 30.))
-                        .child(row_ui().gap_2().flex_wrap().children([Variant::Sect, Variant::Cult, Variant::Warlord].map(|variant| {
-                            let selected = self.config.variant == variant;
-                            control(format!("variant-{}", variant.label()), selected).flex_1().min_w_0().h_auto().px_3().py_3()
-                                .flex_col().items_start().gap_1()
-                                .child(self.heading(variant.label(), 26.))
-                                .child(div().text_size(ui_length(12.)).font_weight(gpui::FontWeight::NORMAL).text_color(rgb(MUTED))
-                                    .child(match variant {
-                                        Variant::Sect => "Found chapters, raise donations, and back a patron.",
-                                        Variant::Cult => "Take raid contracts and expand the Bandit Network.",
-                                        Variant::Warlord => "Lead your own faction with a 190 CE warlord’s playstyle. Some unique campaign panels are experimental.",
-                                    }))
-                                .on_click(cx.listener(move |this, _, _, cx| { this.select_variant(variant, cx); }))
-                                .on_key_down(cx.listener(move |this, event: &gpui::KeyDownEvent, _, cx| {
-                                    if matches!(event.keystroke.key.as_str(), "enter" | "space") {
-                                        this.select_variant(variant, cx);
-                                    }
-                                }))
-                        })))
-                        .when(self.config.variant == Variant::Warlord, |panel| panel.child(self.warlord_picker(cx)))
-                        .child(self.toggle("sect-mode", "Sect Mode", if self.config.variant == Variant::Warlord { "Limit territorial control to one commandery." } else { "Hold one commandery and research paid alternatives to imported building materials." }, self.config.sect_mode,
-                            |this, _| this.config.sect_mode = !this.config.sect_mode, cx))))
+                            })))))
                 .child(self.banner(cx).when(stacked, |banner| banner.w_full())))
             .into_any_element()
     }
@@ -2399,7 +2281,17 @@ impl Editor {
                                 .on_ok(move |_, _, cx| {
                                     let _ = editor.update(cx, |this, cx| {
                                         this.character_mut().subtype = class.into();
-                                        this.remove_incompatible_equipment();
+                                        if let Ok(catalog) = this.character_catalog() {
+                                            let removed = campaign_setup::incompatible_slots(
+                                                this.character(),
+                                                catalog,
+                                            );
+                                            for slot in removed {
+                                                this.character_mut()
+                                                    .starting_ancillaries
+                                                    .remove(&slot);
+                                            }
+                                        }
                                         this.set_results_page(0);
                                         this.edited(cx);
                                     });
@@ -2414,13 +2306,7 @@ impl Editor {
         let Some(_) = &self.library else {
             return self.game_notice(cx);
         };
-        let campaign = if self.config.trom_compat {
-            "TROM"
-        } else if self.config.expanded_compat {
-            "190 Expanded"
-        } else {
-            "Vanilla"
-        };
+        let campaign = Campaign::of(&self.config).label();
         let source_label = self.source.as_ref().map_or(campaign, |path| filename(path));
         let header = self
             .catalog_column()
@@ -3201,7 +3087,7 @@ impl Editor {
                 stage
             });
         }
-        if self.expanded_loading {
+        if self.expanded_loading && self.config.expanded_compat {
             return Some("Loading the 190 Expanded map and characters".into());
         }
         if !self.pending_galleries.is_empty() {
@@ -3209,11 +3095,15 @@ impl Editor {
         }
         if self.founder_draft.is_none()
             && !matches!(self.court_view, CourtView::PickFounder(_))
+            && matches!(
+                self.page,
+                Page::Officers | Page::Relationships | Page::Library
+            )
             && self
                 .relationship_editor
                 .rosters
-                .values()
-                .any(Option::is_none)
+                .get(&Campaign::of(&self.config).flags())
+                .is_some_and(Option::is_none)
         {
             return Some("Reading historical characters".into());
         }
@@ -4326,7 +4216,7 @@ impl Editor {
         if let Some(site) = site {
             map = map.child(self.site_marker(site, width, height, true, cx));
         }
-        // The map takes the page: no heading, and the 190 Expanded switch sits in the toolbar.
+        // Keep the map toolbar focused on the displayed settlements.
         col()
             .gap_3()
             .child(
@@ -4335,7 +4225,7 @@ impl Editor {
                     .items_center()
                     .justify_between()
                     .child(
-                        row_ui().gap_2().items_center().child(self.expanded_switch(cx)).children(
+                        row_ui().gap_2().items_center().children(
                             ["All", "Unoccupied", "Han Empire"]
                                 .into_iter()
                                 .chain(self.config.expanded_compat.then_some("Rebel-held"))
@@ -4675,18 +4565,13 @@ impl Editor {
             .iter()
             .find(|class| class.0 == self.config.founder.subtype)
             .unwrap_or(&CLASSES[0]);
-        let packs = trom::packs(&self.workshop);
-        let compatibility = if packs.is_ok() {
-            "TROM 5.2 Parts 1 and 2 detected."
-        } else {
-            "Requires both TROM 5.2 Workshop packs."
-        };
         col().gap_5()
             .child(self.header("Review & export", "Build a mod pack for a new 190 CE Romance or Records campaign."))
             .child(row_ui().gap_5().items_start()
                 .child(col().flex_1().min_w_0().gap_4()
                     .child(panel().gap_3()
                         .child(self.heading("Campaign", 28.))
+                        .child(summary_line("Campaign base", Campaign::of(&self.config).label().into()))
                         .child(summary_line("Faction", self.config.sect_name.clone()))
                         .child(summary_line("Founder", if self.config.founder_pending { "Empty seat".into() } else { format!("{} · {} · Age {}", self.config.founder.name(), class.1, self.config.founder_age()) }))
                         .child(summary_line("Settlement", site.map_or_else(|| "Choose a starting settlement".into(), |site| format!("{} · {}", site.name, site.owner_label()))))
@@ -4695,20 +4580,6 @@ impl Editor {
                         .child(summary_line("Territory", if self.config.sect_mode { "One commandery" } else { "Unlimited" }.into())))
                     .child(panel().gap_3()
                         .child(self.heading("Pack settings", 28.))
-                        .child(self.toggle("trom", "TROM compatibility", compatibility, self.config.trom_compat,
-                            |this, cx| {
-                                this.clear_galleries();
-                                this.config.trom_compat = !this.config.trom_compat;
-                                this.relationship_editor.clear_selection();
-                                if this.config.trom_compat {
-                                    this.config.expanded_compat = false;
-                                    this.city_filter = "All";
-                                    if this.config.settlement().is_none() { this.config.start_region = HEPU.into(); }
-                                }
-                                this.remove_incompatible_equipment();
-                                this.refresh_galleries(cx);
-                            }, cx))
-                        .child(self.expanded_toggle(cx))
                         .child(col().gap_2().child(caption("Output folder"))
                             .child(row_ui().gap_2().items_center()
                                 .child(div().flex_1().min_w_0().text_size(ui_length(12.)).text_color(rgb(MUTED)).child(self.output.display().to_string()))
@@ -5061,7 +4932,10 @@ impl Render for Editor {
                             .justify_between()
                             .border_b_1()
                             .border_color(rgb(LINE))
-                            .child(caption("190 CE · RISE OF THE WARLORDS"))
+                            .child(caption(format!(
+                                "190 CE · {}",
+                                Campaign::of(self.project_config()).label()
+                            )))
                             .child(
                                 row_ui()
                                     .gap_2()

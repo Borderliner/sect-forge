@@ -31,7 +31,7 @@
 
 ## Quick start
 
-1. **Set your identity.** Download `sect-forge.exe` from the [latest release](https://github.com/Borderliner/sect-forge/releases/latest) and launch it. Sect Forge finds your Steam installation and Workshop packs. Use **Game folder…** to point it at another installation. Name your faction, choose its colours, and select **Sect**, **Cult**, or **Warlord**.
+1. **Set your identity.** Download `sect-forge.exe` from the [latest release](https://github.com/Borderliner/sect-forge/releases/latest) and launch it. Sect Forge finds your Steam installation and Workshop packs. Use **Game folder…** to point it at another installation. Choose **Vanilla**, **TROM**, or **190 Expanded** at the top of **Identity**. Pick a **Sect**, **Cult**, or **Warlord** playstyle, then name your faction and choose its colours. Switching previews equipment removals and any selections that need attention. If the starting city is unavailable, choose its replacement before applying the switch.
 2. **Fill the founder's seat.** On **Identity** or **Roster**, select **Create founder**, **Choose from library**, or **Copy historical character**. All three open the character sheet so you can edit the founder's identity, portrait, attributes, career, traits, and equipment. Click **Choose founder** to seat them, or **Cancel** to leave the seat empty. A historical copy uses the selected campaign and Romance or Records loadout. The original character keeps their place in the campaign.
    Use **Starting officers** and **Relationships** in the sidebar to set up your court and starting ties.
 3. **Pick a settlement.** Choose a marker on the 190 CE map or search by name, owner, or settlement type. Use the mouse wheel or the **+** and **−** buttons to zoom. Warlord portraits, settlement markers, and their names grow with the map. Click the zoom percentage to return to 100%.
@@ -54,7 +54,7 @@ Sect Forge remembers the last folder where you opened or saved a project, separa
 | **Equipment** | All five slots stay pinned while you browse. Hover over an equipped item to see its stats. Select a slot to open its details or restore its campaign default. The weapon slot lists the types your founder’s or officer’s class can equip in the selected campaign. Unique armours that supply a 3D outfit show a note, including any gender or mode restrictions on that appearance. Filter by weapon type, class, game mode, rarity, or binding. **Can equip** shows items available to that character. Click a missing set piece to find it. |
 | **Settlement** | Browse 88 base-game starts or open the installed 190 Expanded map to choose eligible settlements in Korea and the northwest. |
 
-In **Portrait**, choose **Workshop** to browse an art pack alongside the selected campaign. Enable **TROM compatibility** or **190 Expanded compatibility** under **Review & export → Pack settings** to match Workshop artwork to that campaign’s characters. The same picker works for the founder and starting officers.
+In **Portrait**, choose **Workshop** to browse an art pack alongside the selected campaign. Choose **TROM** or **190 Expanded** under **Identity → Campaign** to match Workshop artwork to that campaign’s characters. The same picker works for the founder and starting officers.
 
 Hover over a tile for a larger preview, then click to select it. The picker shows complete illustrations and assembles layered faces with their campaign outfits. The larger preview uses your selected armour when its artwork has a matching layer. Duplicate illustrations share a tile, and you can search by their alternate names. When a complete Workshop illustration lacks a character record and its model cannot be identified, click the tile and choose the in-game male or female model.
 
@@ -119,13 +119,13 @@ Turn Sect Mode off for unrestricted expansion and normal building resource requi
 
 ### TROM 5.2
 
-Install both TROM Workshop parts and select **TROM compatibility · 5.2** in **Review & export**. Enable the generated `!sects_<name>_trom.pack` above both parts in your mod manager. Sect Forge checks TROM Part 1's 190 CE start positions and places the faction in its selected settlement in both campaign modes.
+Install both TROM Workshop parts and select **TROM** on **Identity**. Enable the generated `!sects_<name>_trom.pack` above both parts in your mod manager. Sect Forge checks TROM Part 1's 190 CE start positions and places the faction in its selected settlement in both campaign modes.
 
 Enable one generated faction pack at a time. Other mods that replace the same campaign start or research screen can conflict. Close the game before overwriting an existing pack.
 
 ### 190 Expanded
 
-Install both [190 Expanded’s Extra Regions](https://steamcommunity.com/sharedfiles/filedetails/?id=3240150507) and [190 Expanded Factions & Characters](https://steamcommunity.com/sharedfiles/filedetails/?id=2875547086), along with their Workshop requirements. Turn on **190 Expanded compatibility** on **Starting settlement** or **Review & export**. The picker uses the installed map and offers eligible Han, unoccupied, and rebel-held settlements in Korea, the northwest, and the rest of the expanded campaign. The **Warlords** layer shows the installed campaign’s leaders in their faction colours, including the Korean kingdoms. Hover over a pin to identify its leader and faction. Hollow squares mark unavailable settlements, including other warlords’ cities. Only the coloured settlement dots and the results list can select a start.
+Install both [190 Expanded’s Extra Regions](https://steamcommunity.com/sharedfiles/filedetails/?id=3240150507) and [190 Expanded Factions & Characters](https://steamcommunity.com/sharedfiles/filedetails/?id=2875547086), along with their Workshop requirements. Choose **190 Expanded** on **Identity**. The picker uses the installed map and offers eligible Han, unoccupied, and rebel-held settlements in Korea, the northwest, and the rest of the expanded campaign. The **Warlords** layer shows the installed campaign’s leaders in their faction colours, including the Korean kingdoms. Hover over a pin to identify its leader and faction. Hollow squares mark unavailable settlements, including other warlords’ cities. Only the coloured settlement dots and the results list can select a start.
 
 ![The 190 Expanded settlement picker with Pyongyang selected on the Korean Peninsula](docs/media/190-expanded-map.jpg)
 

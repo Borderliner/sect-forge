@@ -159,18 +159,7 @@ impl Editor {
     }
 
     pub(super) fn available_careers(&self) -> Option<&Result<Vec<Career>, String>> {
-        let library = self.library.as_ref()?;
-        if self.config.expanded_compat {
-            self.expanded_map
-                .as_ref()?
-                .as_ref()
-                .ok()
-                .map(|expanded| &expanded.careers)
-        } else if self.config.trom_compat {
-            library.trom_careers.as_ref()
-        } else {
-            Some(&library.careers)
-        }
+        self.careers_for(super::Campaign::of(&self.config))
     }
 
     pub(super) fn career_picker(
