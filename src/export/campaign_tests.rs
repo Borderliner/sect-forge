@@ -257,6 +257,28 @@ fn check_character_catalog(
                 || t.key == "3k_ytr_ceo_trait_physical_wound")
     );
     let items = data.equipment()?;
+    for (book, bonus) in [
+        ("earth", "+10 resolve"),
+        ("heaven", "+10 expertise"),
+        ("people", "+10 authority"),
+    ] {
+        let item = &items[&format!("3k_ytr_ancillary_accessory_book_of_{book}")];
+        assert!(item.stats.effects.iter().any(|effect| effect == bonus));
+    }
+    if expanded {
+        assert!(
+            items["3k_main_ancillary_weapon_crossbow_common"]
+                .stats
+                .effects
+                .iter()
+                .any(|effect| effect == "+10 cunning")
+        );
+        for rarity in ["refined", "exceptional", "unique"] {
+            let item = &items[&format!("3k_main_ancillary_weapon_sword_and_shield_{rarity}")];
+            assert!(item.fits("metal") && !item.fits("wood"));
+        }
+        assert!(!items["3k_mtu_ancillary_weapon_invincible"].fits("wood"));
+    }
     let stats = data.attributes()?;
     for (class, ..) in CLASSES {
         let mut build = CharacterBuild {
@@ -432,6 +454,8 @@ fn export_against_installed_campaigns() -> Result<()> {
     let sample: Config = serde_json::from_str(include_str!("../../configs/white_lotus.json"))?;
     assert!(!sample.adult_historical_recruits);
     const SPEAR: &str = "3k_ironic_ancillary_weapon_pang_de_spear_unique";
+    const YOUNG_DRAGON: &str = "3k_mtu_ancillary_weapon_young_dragon";
+    const CLEAVER: &str = "3k_main_ancillary_weapon_cleaver_of_mountains_unique";
     const PROGRESSION: &str = "script/campaign/_shared/3k_campaign_progression_extended.lua";
     const LIU_BEI: &str = "3k_main_template_historical_liu_bei_hero_earth";
     const GONGSUN_ZAN: &str = "3k_main_template_historical_gongsun_zan_hero_fire";
@@ -597,11 +621,18 @@ fn export_against_installed_campaigns() -> Result<()> {
             .starting_ancillaries
             .insert("armour".into(), EMPRESS_ARMOUR.into());
         config.officers.push(empress);
+        let weapon = if trom_compat {
+            YOUNG_DRAGON
+        } else if expanded_compat {
+            SPEAR
+        } else {
+            CLEAVER
+        };
+        config
+            .starting_ancillaries
+            .insert("weapon".into(), weapon.into());
         if expanded_compat {
             config.start_region = "ironic_region_lelang_capital".into();
-            config
-                .starting_ancillaries
-                .insert("weapon".into(), SPEAR.into());
             config
                 .starting_ancillaries
                 .insert("accessory".into(), BOOK_OF_HEAVEN.into());
@@ -915,8 +946,10 @@ fn export_against_installed_campaigns() -> Result<()> {
             );
         }
         assert!(rules.contains(&format!(r#"{{"{ZHAO_ARMOUR}", "3k_main_ceo_category_ancillary_armour", true, "3k_main_ceo_permissions_ancillary_armour_character_specific_zhao_yun"}}"#)));
+        assert!(rules.contains(&format!(
+            r#"{{"{weapon}", "3k_main_ceo_category_ancillary_weapon", false, ""}}"#
+        )));
         if expanded_compat {
-            assert!(rules.contains(SPEAR));
             let [_, characters] = expanded::packs(&game::workshop_packs())?;
             let native = String::from_utf8(raw(&game::open_pack(&characters)?, PROGRESSION)?)?;
             let generated = String::from_utf8(raw(&pack, PROGRESSION)?)?;

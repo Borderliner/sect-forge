@@ -268,28 +268,6 @@ impl CampaignCeos<'_> {
                     .and_then(|r| r.first())
                     .and_then(|n| doc.text(n))
                     .is_some_and(|owner| owner != key);
-            let unavailable = if dynasties {
-                Some("Dynasty Mode equipment")
-            } else if alias {
-                Some("Transfer variant. Choose the matching personal item.")
-            } else if key == "3k_main_ancillary_accessory_the_emperor" || node.is_empty() {
-                Some("Campaign event equipment")
-            } else if slot == "weapon"
-                && available_permissions.as_slice()
-                    == ["3k_main_ceo_permissions_ancillary_weapon_enable"]
-                && !LEGACY_EQUIPMENT.contains_key(key)
-            {
-                // Faction ownership permission can put a weapon in the inventory without
-                // authorizing any character to equip it. Battle data only identifies its type.
-                Some("Requires a character-specific weapon setup")
-            } else if LEGACY_EQUIPMENT.contains_key(key)
-                || (!available_permissions.is_empty()
-                    && (!character_owned || permission.is_some() || !class_access.is_empty()))
-            {
-                None
-            } else {
-                Some("Requires a different character or campaign setup")
-            };
             let classes = LEGACY_EQUIPMENT
                 .get(key)
                 .map(|item| item.classes.as_str())
@@ -300,10 +278,14 @@ impl CampaignCeos<'_> {
                     if slot != "weapon" {
                         return "";
                     }
-                    let weapon = variant("romance")
+                    let (weapon, animation) = variant("romance")
                         .or_else(|| variant("historical"))
-                        .map(|r| field(r, "primary_melee_weapon"))
-                        .unwrap_or("");
+                        .map_or(("", ""), |record| {
+                            (
+                                field(record, "primary_melee_weapon"),
+                                field(record, "man_animation"),
+                            )
+                        });
                     if weapon.contains("staff") || key.contains("ball_mace") {
                         "wood"
                     } else if weapon.contains("_dw")
@@ -314,10 +296,35 @@ impl CampaignCeos<'_> {
                         "wood fire"
                     } else if weapon.contains("_1h") {
                         "earth metal water"
+                    } else if animation.contains("_dw") {
+                        "earth metal"
                     } else {
                         ""
                     }
                 });
+            let unavailable = if dynasties {
+                Some("Dynasty Mode equipment")
+            } else if alias {
+                Some("Transfer variant. Choose the matching personal item.")
+            } else if key == "3k_main_ancillary_accessory_the_emperor" || node.is_empty() {
+                Some("Campaign event equipment")
+            } else if slot == "weapon"
+                && available_permissions.as_slice()
+                    == ["3k_main_ceo_permissions_ancillary_weapon_enable"]
+                && (classes.is_empty() || modes.is_none())
+                && !LEGACY_EQUIPMENT.contains_key(key)
+            {
+                // Faction-owned weapons can use the normal class rules when their battle
+                // record identifies a weapon family. Some overhaul items lack that record.
+                Some("Weapon class could not be determined in this campaign")
+            } else if LEGACY_EQUIPMENT.contains_key(key)
+                || (!available_permissions.is_empty()
+                    && (!character_owned || permission.is_some() || !class_access.is_empty()))
+            {
+                None
+            } else {
+                Some("Requires a different character or campaign setup")
+            };
             let icon = presentation(4).replace('\\', "/").to_ascii_lowercase();
             let icon = if icon.starts_with("ui/") {
                 icon
@@ -357,8 +364,10 @@ impl CampaignCeos<'_> {
                     modes: supported_modes,
                     sets: Vec::new(),
                     stats: EquipmentStats {
+                        // Transfer and alternate-category items can reuse another CEO's effects.
                         effects: effects
-                            .get(node)
+                            .get(presentation(0))
+                            .or_else(|| effects.get(node))
                             .or_else(|| effects.get(key))
                             .cloned()
                             .unwrap_or_default(),

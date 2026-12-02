@@ -1,6 +1,6 @@
 [package]
 name = "sect-forge"
-version = "0.38.6"
+version = "0.38.7"
 edition = "2024"
 default-run = "sect-forge"
 
