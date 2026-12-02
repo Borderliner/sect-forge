@@ -1,3 +1,6 @@
 /backup_ak_startpos/
 /screenshots/
 /target/
+
+# macOS Finder metadata
+.DS_Store
