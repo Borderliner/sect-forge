@@ -4,7 +4,7 @@
 
 use std::{collections::HashMap, ops::Range};
 
-use gpui::{App, Bounds, Context, Pixels, Window};
+use gpui::{App, Bounds, Context, Pixels, ScrollHandle, Window, point, px};
 
 use super::Editor;
 
@@ -50,6 +50,24 @@ impl LazyCards {
     /// An `on_children_prepainted` callback that follows which cards are near the visible
     /// area and records the heights of cards that rendered in full. `keys` lists the
     /// cards in child order; `cards` picks this list's state out of the editor.
+    /// `track`, which also brings the card at `selected` into view when a popup opens.
+    pub fn track_revealing(
+        &self,
+        keys: Vec<String>,
+        cards: fn(&mut Editor) -> &mut LazyCards,
+        selected: Option<usize>,
+        scroll: &ScrollHandle,
+        passes: u8,
+        cx: &mut Context<Editor>,
+    ) -> impl Fn(Vec<Bounds<Pixels>>, &mut Window, &mut App) + 'static {
+        let reveal = reveal_selection(passes, selected, scroll.clone(), cx);
+        let track = self.track(keys, cards, cx);
+        move |bounds, window, cx| {
+            reveal(&bounds, window, cx);
+            track(bounds, window, cx);
+        }
+    }
+
     pub fn track(
         &self,
         keys: Vec<String>,
@@ -99,6 +117,62 @@ impl LazyCards {
                 });
             });
         }
+    }
+}
+
+/// Frames a popup's list gets to bring the selected card into view once it opens. Cards
+/// above it change height as they render in full, which moves it, so it aims again until
+/// it stays put.
+pub(super) const REVEAL_PASSES: u8 = 20;
+
+/// Frames the card must stay in view before the reveal ends, since cards measured in the
+/// frame that brought it into view can still push it out.
+const REVEAL_SETTLE: u8 = 2;
+
+/// Room left above a revealed card.
+const REVEAL_MARGIN: f32 = 8.;
+
+/// An `on_children_prepainted` step that scrolls the list so the card at `target` (the
+/// selected one) is in full view, while the editor has reveal passes left. `passes` is the
+/// count when the list rendered; each frame uses one. The reveal ends once the card has
+/// stayed in view (or as close as the list can bring it) for a couple of frames, or when
+/// it is not in the list.
+pub(super) fn reveal_selection(
+    passes: u8,
+    target: Option<usize>,
+    scroll: ScrollHandle,
+    cx: &mut Context<Editor>,
+) -> impl Fn(&[Bounds<Pixels>], &mut Window, &mut App) + 'static + use<> {
+    let editor = cx.weak_entity();
+    move |cards, window, cx| {
+        if passes == 0 {
+            return;
+        }
+        let viewport = window.content_mask().bounds;
+        let offset = scroll.offset();
+        let aim = target.and_then(|index| cards.get(index)).and_then(|card| {
+            if card.top() >= viewport.top() && card.bottom() <= viewport.bottom() {
+                return None;
+            }
+            let y = (offset.y - (card.top() - viewport.top() - px(REVEAL_MARGIN)))
+                .clamp(-scroll.max_offset().height, px(0.));
+            ((y - offset.y).abs() > px(0.5)).then(|| point(offset.x, y))
+        });
+        let editor = editor.clone();
+        let scroll = scroll.clone();
+        cx.defer(move |cx| {
+            let _ = editor.update(cx, |editor, cx| {
+                editor.reveal_passes = match (target, aim) {
+                    (None, _) => 0,
+                    (Some(_), Some(aim)) => {
+                        scroll.set_offset(aim);
+                        passes - 1
+                    }
+                    (Some(_), None) => passes.min(REVEAL_SETTLE) - 1,
+                };
+                cx.notify();
+            });
+        });
     }
 }
 

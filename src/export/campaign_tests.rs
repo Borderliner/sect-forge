@@ -477,7 +477,6 @@ fn export_against_installed_campaigns() -> Result<()> {
         assert!(liu.male && liu.age.is_some() && !liu.faction.is_empty());
         // 190 - 49 coincides with a donor identifier.
         let mut config = Config {
-            founder_age: 49,
             historical_officers: [EMPRESS_HE, GUAN_YU, DENG_AI, LIU_CHENG, CAO_PI]
                 .map(str::to_owned)
                 .into(),
@@ -537,11 +536,13 @@ fn export_against_installed_campaigns() -> Result<()> {
             expanded_compat,
             ..sample.clone()
         };
-        config.character.starting_traits = vec![
+        config.founder.age = Some(49);
+        config.founder.character.starting_traits = vec![
             COMMITTED.into(),
             "3k_main_ceo_trait_physical_one-eyed".into(),
         ];
         config
+            .founder
             .starting_ancillaries
             .insert("armour".into(), ZHAO_ARMOUR.into());
         for mode in Mode::ALL {
@@ -556,7 +557,7 @@ fn export_against_installed_campaigns() -> Result<()> {
                 .choices(zhao, starting, None, mode, 1)
                 .find(|(key, _)| *key != starting.skill())
                 .context("Replacement starting skill")?;
-            config.character.skill_trees.insert(
+            config.founder.character.skill_trees.insert(
                 mode,
                 SkillTree {
                     starting_points: BTreeMap::new(),
@@ -590,7 +591,8 @@ fn export_against_installed_campaigns() -> Result<()> {
                 },
             );
         }
-        let mut empress = Config::default().founder_as_officer(true);
+        let mut empress = Config::default().founder;
+        empress.female = true;
         empress.subtype = "3k_general_earth".into();
         empress.art_set = empress.default_portrait().into();
         empress
@@ -600,9 +602,11 @@ fn export_against_installed_campaigns() -> Result<()> {
         if expanded_compat {
             config.start_region = "ironic_region_lelang_capital".into();
             config
+                .founder
                 .starting_ancillaries
                 .insert("weapon".into(), SPEAR.into());
             config
+                .founder
                 .starting_ancillaries
                 .insert("accessory".into(), BOOK_OF_HEAVEN.into());
             config.officers[0]
@@ -610,7 +614,7 @@ fn export_against_installed_campaigns() -> Result<()> {
                 .insert("weapon".into(), BLUE_BLADE.into());
         }
         const RED_HARE: &str = "3k_main_ancillary_mount_red_hare";
-        config.character.art_set = "3k_main_art_set_historical_zhao_yun_general".into();
+        config.founder.character.art_set = "3k_main_art_set_historical_zhao_yun_general".into();
         config.officers[0]
             .starting_ancillaries
             .insert("mount".into(), RED_HARE.into());
@@ -720,7 +724,7 @@ fn export_against_installed_campaigns() -> Result<()> {
             let founder = world.record("PERSISTENT_CHARACTER", 10, &format!("{key}_leader"))?;
             let founder_tree = super::skill_trees::tree_key(&format!("{key}_leader"), mode);
             let officer_tree = super::skill_trees::tree_key(&officer_key, mode);
-            let preset = skill_catalog.resolve(&config.skill_trees[&mode], mode, 1)?;
+            let preset = skill_catalog.resolve(&config.founder.skill_trees[&mode], mode, 1)?;
             let saved = world.one(founder, "CAMPAIGN_SKILLS")?;
             assert_eq!(world.text(&saved.fields()[1]), Some(founder_tree.as_str()));
             let learned = world.one(saved, "CAMPAIGN_SKILLS_BLOCK")?;
@@ -731,7 +735,7 @@ fn export_against_installed_campaigns() -> Result<()> {
                     .filter_map(|group| world.text(&group[0]))
                     .collect::<Vec<_>>(),
                 preset
-                    .starting(mode, &config.skill_trees[&mode])
+                    .starting(mode, &config.founder.skill_trees[&mode])
                     .map(|(_, skill)| skill)
                     .collect::<Vec<_>>()
             );

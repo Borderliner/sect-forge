@@ -127,10 +127,7 @@ pub(super) fn subject_details(editor: &Editor, subject: &Subject, wide: bool) ->
                     return card;
                 };
                 let character = editor.character();
-                let legendary = match &editor.officer_editor {
-                    Some(officer) => editor.config.officers[officer.index].legendary,
-                    None => editor.config.legendary_founder,
-                };
+                let legendary = editor.member().legendary;
                 let class = super::CLASSES
                     .iter()
                     .find(|class| class.0 == character.subtype)

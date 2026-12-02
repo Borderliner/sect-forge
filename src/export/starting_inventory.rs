@@ -23,7 +23,7 @@ pub(super) fn prepare(
 ) -> Result<Vec<u8>> {
     let mut requested = BTreeMap::new();
     for character in
-        std::iter::once(&config.character).chain(config.officers.iter().map(|o| &o.character))
+        std::iter::once(&config.founder.character).chain(config.officers.iter().map(|o| &o.character))
     {
         for key in character.starting_ancillaries.values() {
             let item = &items[key];

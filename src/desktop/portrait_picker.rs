@@ -977,8 +977,8 @@ mod tests {
                     assert!(row.matches_key(&old.key));
                 }
                 if i == 0 {
-                    config.art_set = row.key.clone();
-                    config.portrait_pack = Some(file.clone());
+                    config.founder.art_set = row.key.clone();
+                    config.founder.portrait_pack = Some(file.clone());
                 } else {
                     // Also exercise projects which saved the Workshop asset key before enabling compatibility.
                     let mut o: Officer = serde_json::from_value(

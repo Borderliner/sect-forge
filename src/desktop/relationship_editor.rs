@@ -70,7 +70,7 @@ impl Editor {
 
     fn person_name(&self, p: &Person, roster: &Roster) -> String {
         match p {
-            Person::Founder => format!("{} {}", self.config.surname, self.config.forename),
+            Person::Founder => self.config.founder.name(),
             Person::Officer(i) => self
                 .config
                 .officers
@@ -238,11 +238,8 @@ impl Editor {
                         else {
                             return;
                         };
-                        match s
-                            .founder_gender()
-                            .context("Wait for the founder portrait to load.")
-                            .and_then(|g| roster.validate(&s.config, g == Gender::Male, &links))
-                        {
+                        let male = s.founder_gender() == Gender::Male;
+                        match roster.validate(&s.config, male, &links) {
                             Ok(()) => {
                                 s.config.relationships = links;
                                 s.relationship_editor.pair[1] = None;

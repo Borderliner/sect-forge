@@ -6,12 +6,10 @@ use gpui_component::{Disableable, WindowExt as _, button::Button};
 use uuid::Uuid;
 
 use super::{
-    CINNABAR, CLASSES, Catalog, Editor, Gender, JADE, Page, body, caption, col,
+    CINNABAR, CLASSES, Catalog, Editor, JADE, Page, body, caption, col,
     control, folders, matches_text, row_ui,
 };
-use crate::config::{
-    Attribute, BASE_ART, DEFAULT_OFFICER_AGE, MAX_OFFICERS, Officer, app_dir,
-};
+use crate::config::{Attribute, DEFAULT_OFFICER_AGE, MAX_OFFICERS, Officer, Seat, app_dir};
 
 #[derive(Clone, Copy, PartialEq, Eq)]
 pub(super) enum CourtView {
@@ -30,7 +28,7 @@ mod tests {
     fn replaces_a_linked_build_after_project_reopens() -> Result<()> {
         let temp = tempfile::tempdir()?;
         let directory = temp.path().join("officers");
-        let mut officer = Config::default().founder_as_officer(false);
+        let mut officer = Config::default().founder;
         officer.title = "Jade Seal".into();
         officer.age = Some(68);
         officer.legendary = true;
@@ -77,7 +75,7 @@ mod tests {
 
         let temp = tempfile::tempdir()?;
         let directory = temp.path();
-        let mut original = Config::default().founder_as_officer(false);
+        let mut original = Config::default().founder;
         original.age = Some(25);
         let mut latest = original.clone();
         latest.age = Some(32);
@@ -121,7 +119,7 @@ mod tests {
     #[test]
     fn independent_new_officers_can_share_a_name() -> Result<()> {
         let temp = tempfile::tempdir()?;
-        let mut officer = Config::default().founder_as_officer(false);
+        let mut officer = Config::default().founder;
         let (first, _) = SavedOfficers::save(temp.path(), officer.clone())?;
         officer.age = Some(40);
         let (second, _) = SavedOfficers::save(temp.path(), officer.clone())?;
@@ -279,30 +277,6 @@ fn library_dir() -> std::path::PathBuf {
 }
 
 impl Editor {
-    pub(super) fn founder_snapshot(&self) -> Result<Officer> {
-        let female = match self.config.art_set.as_str() {
-            "" | BASE_ART if self.config.portrait_pack.is_none() => false,
-            _ => self.founder_gender().context(
-                "Load the current founder’s portrait in the selected campaign before saving or changing the founder.",
-            )? == Gender::Female,
-        };
-        Ok(self.config.founder_as_officer(female))
-    }
-
-    /// The founder as the library stores them. Gender comes from the portrait when its
-    /// gallery is loaded, else from the stored copy.
-    fn founder_for_library(&self) -> Officer {
-        let female = match self.founder_snapshot() {
-            Ok(founder) => founder.female,
-            Err(_) => self
-                .config
-                .library_id
-                .and_then(|id| self.saved_officers.get(id))
-                .is_some_and(|saved| saved.female),
-        };
-        self.config.founder_as_officer(female)
-    }
-
     /// Loads the officer library, the one store of characters every project uses.
     pub(super) fn load_library(&mut self) {
         match SavedOfficers::read(&library_dir()) {
@@ -318,7 +292,7 @@ impl Editor {
         let mut characters: Vec<Officer> = self.config.officers.clone();
         // A library edit borrows the project's founder; only its one officer is edited.
         if self.library_edit.is_none() {
-            characters.push(self.founder_for_library());
+            characters.push(self.config.founder.clone());
         }
         for officer in characters {
             if officer.library_id.is_none() {
@@ -356,21 +330,24 @@ impl Editor {
             *library_id = Some(id);
             had_id
         };
-        let founder = self.founder_for_library();
-        let mut founder_id = founder.library_id;
-        let linked = claim(&mut founder_id, legacy_id(&founder), &self.saved_officers);
-        self.config.character.library_id = founder_id;
-        if linked && let Some(saved) = founder_id.and_then(|id| self.saved_officers.get(id)) {
-            self.config.set_founder(saved.clone().with_founder_defaults());
-        }
-        for index in 0..self.config.officers.len() {
-            let officer = &mut self.config.officers[index];
+        // The founder first, then the court: each is an officer like the rest.
+        let seats = std::iter::once(Seat::Founder)
+            .chain((0..self.config.officers.len()).map(Seat::Court))
+            .collect::<Vec<_>>();
+        for seat in seats {
+            let officer = self.config.member_mut(seat);
             let legacy = legacy_id(officer);
             let linked = claim(&mut officer.character.library_id, legacy, &self.saved_officers);
             if linked
                 && let Some(saved) = officer.library_id.and_then(|id| self.saved_officers.get(id))
             {
-                *officer = saved.clone();
+                *officer = if seat == Seat::Founder {
+                    let mut founder = saved.clone().with_founder_defaults();
+                    founder.starting_rank = None;
+                    founder
+                } else {
+                    saved.clone()
+                };
             }
         }
         self.sync_library();
@@ -398,16 +375,14 @@ impl Editor {
         &mut self,
         officer: Officer,
         index: Option<usize>,
-        window: &mut Window,
         cx: &mut Context<Self>,
     ) {
         let result = (|| -> Result<String> {
-            let founder = self.founder_snapshot()?;
+            let founder = self.config.founder.clone();
             let name = officer.name();
             let random_age = officer.age.is_none();
             let default_portrait = officer.art_set.is_empty();
-            self.config.make_founder(officer, index, founder.female)?;
-            self.sync_founder_fields(&self.config, window, cx);
+            self.config.make_founder(officer, index)?;
             self.relationship_editor.clear_selection();
             // Stay on this page: the Faction leader card shows the new founder at once.
             self.restore_portrait_source(cx);
@@ -443,11 +418,8 @@ impl Editor {
     }
 
     fn founder_library_id(&self) -> Option<Uuid> {
-        self.config.library_id.or_else(|| {
-            self.founder_snapshot()
-                .ok()
-                .map(|founder| legacy_id(&founder))
-        })
+        let founder = &self.config.founder;
+        Some(founder.library_id.unwrap_or_else(|| legacy_id(founder)))
     }
 
     fn add_saved_officer(&mut self, id: Uuid, cx: &mut Context<Self>) {
@@ -481,7 +453,7 @@ impl Editor {
             .map_or_else(|| "this officer".to_owned(), Officer::name);
         // The Roster shares the library's characters, so one in use can't be deleted.
         let project = self.project_config();
-        let founder = project.library_id == Some(id);
+        let founder = project.founder.library_id == Some(id);
         if founder || project.officers.iter().any(|officer| officer.library_id == Some(id)) {
             let role = if founder { "the faction leader of" } else { "in the Roster of" };
             self.report_officer_action(
@@ -602,7 +574,7 @@ impl Editor {
             return entries;
         };
         let value = |officer: &Officer| {
-            self.officer_attributes(officer).ok().map(|preview| match stat {
+            self.officer_attributes(officer, false).ok().map(|preview| match stat {
                 Some(attribute) => {
                     let index = Attribute::ALL.iter().position(|a| *a == attribute).unwrap_or(0);
                     preview.total[index]
@@ -661,6 +633,16 @@ impl Editor {
                             .label("Create new officer")
                             .on_click(cx.listener(|s, _, window, cx| {
                                 s.create_saved_officer(window, cx)
+                            })),
+                    )
+                    .child(
+                        Button::new("copy-historical-officer")
+                            .label("Copy historical")
+                            .on_click(cx.listener(|s, _, window, cx| {
+                                s.court_view = CourtView::HistoricalTemplate;
+                                s.officer_notice = None;
+                                s.clear_search(window, cx);
+                                cx.notify();
                             })),
                     ),
             )
@@ -731,13 +713,13 @@ impl Editor {
                     "The current founder moves to the starting court."
                 })
                 .disabled(is_founder || full_for_promotion)
-                .on_click(cx.listener(move |s, _, window, cx| {
+                .on_click(cx.listener(move |s, _, _, cx| {
                     cx.stop_propagation();
                     if let Some(saved) = s.saved_officers.get(id) {
                         let index = s.saved_officer_position(id);
                         let mut officer = index.map_or(saved, |i| &s.config.officers[i]).clone();
                         officer.library_id = Some(id);
-                        s.promote_officer(officer, index, window, cx);
+                        s.promote_officer(officer, index, cx);
                     }
                 }))
                 .into_any_element(),
@@ -764,18 +746,16 @@ impl Editor {
 /// leaving with changes asks whether to keep them; Don't save puts the character back.
 impl Editor {
     /// The edited character as the officer library stores it, for spotting changes.
-    fn character_state(&self) -> Option<(Option<usize>, String)> {
-        let (index, mut officer) = match &self.officer_editor {
-            Some(editor) => (
-                Some(editor.index),
-                self.config.officers.get(editor.index)?.clone(),
-            ),
-            // Gender comes from the portrait, which the state already includes, so this
-            // needs no loaded gallery.
-            None => (None, self.config.founder_as_officer(false)),
-        };
+    fn character_state(&self) -> Option<(Seat, String)> {
+        let seat = self.officer_editor.as_ref()?.seat;
+        if let Seat::Court(index) = seat
+            && index >= self.config.officers.len()
+        {
+            return None;
+        }
+        let mut officer = self.config.member(seat).clone();
         officer.character.library_id = None;
-        Some((index, serde_json::to_string(&officer).ok()?))
+        Some((seat, serde_json::to_string(&officer).ok()?))
     }
 
     /// Remembers the edited character as it is now, so leaving only asks after changes.
@@ -797,35 +777,26 @@ impl Editor {
         let Some(saved) = self.character_snapshot.clone() else {
             return;
         };
-        match self.officer_editor.as_ref().map(|editor| editor.index) {
-            Some(index) => {
+        let Some(seat) = self.officer_editor.as_ref().map(|editor| editor.seat) else {
+            return;
+        };
+        match seat {
+            Seat::Court(index) => {
                 if let (Some(officer), Some(previous)) =
                     (self.config.officers.get_mut(index), saved.officers.get(index))
                 {
                     *officer = previous.clone();
                 }
             }
-            None => {
-                // Only the founder's own fields, so edits on other pages are kept. A
-                // portrait can also rename the faction, so that comes back too.
-                let config = &mut self.config;
-                config.forename = saved.forename.clone();
-                config.surname = saved.surname.clone();
-                config.founder_age = saved.founder_age;
-                config.founder_title = saved.founder_title.clone();
-                config.legendary_founder = saved.legendary_founder;
-                config.founder_attributes = saved.founder_attributes.clone();
-                config.character = saved.character.clone();
-                config.sect_name = saved.sect_name.clone();
-                let faction = saved.faction_key.clone();
-                // Name boxes hold their own text; show the restored names.
-                self.set_name(super::NameField::Faction, saved.sect_name.clone(), window, cx);
-                let current = self.config.clone();
-                self.sync_founder_fields(&current, window, cx);
-                self.config.faction_key = faction;
-                self.restore_portrait_source(cx);
+            Seat::Founder => {
+                // The founder's portrait can also rename the faction, so that comes back too.
+                self.config.founder = saved.founder.clone();
+                self.config.sect_name = saved.sect_name.clone();
+                self.show_faction_name(saved.sect_name.clone(), window, cx);
+                self.config.faction_key = saved.faction_key.clone();
             }
         }
+        self.restore_portrait_source(cx);
         self.mark_character_unchanged();
         self.edited(cx);
     }
@@ -837,8 +808,8 @@ impl Editor {
         }
         self.discard_character_changes(window, cx);
         // The officer's text boxes hold their own text; rebuild them from the restored one.
-        if let Some(index) = self.officer_editor.as_ref().map(|editor| editor.index) {
-            self.edit_officer(index, window, cx);
+        if let Some(seat) = self.officer_editor.as_ref().map(|editor| editor.seat) {
+            self.edit_officer(seat, window, cx);
         }
     }
 
@@ -850,8 +821,8 @@ impl Editor {
         window: &mut Window,
         cx: &mut Context<Self>,
     ) {
-        // The current page in the rail: from an officer that means its list; from the
-        // founder there is nowhere to go.
+        // The current page in the rail: from an officer, founder or not, that means its
+        // list.
         let leave = match leave {
             Leave::To(page) if page == self.page && self.officer_editor.is_some() => Leave::Back,
             Leave::To(page) if page == self.page => return,
@@ -861,16 +832,12 @@ impl Editor {
             self.go(leave, window, cx);
             return;
         }
-        let name = match self.officer_editor.as_ref() {
-            Some(editor) => self
-                .config
-                .officers
-                .get(editor.index)
-                .map_or_else(|| "This character".into(), Officer::name),
-            None => self
-                .founder_snapshot()
-                .map(|officer| officer.name())
-                .unwrap_or_else(|_| "This character".into()),
+        let name = match self.officer_editor.as_ref().map(|editor| editor.seat) {
+            Some(Seat::Court(index)) if index >= self.config.officers.len() => {
+                "This character".into()
+            }
+            Some(seat) => self.config.member(seat).name(),
+            None => "This character".into(),
         };
         let question = format!(
             "Save the changes to {name} before leaving? Don't save discards them."
@@ -922,6 +889,8 @@ impl Editor {
             Leave::Back if self.officer_editor.is_some() => self.return_to_officers(window, cx),
             Leave::Back => self.change_page(Page::Officers, window, cx),
             Leave::To(page) => {
+                // Another page starts at its top.
+                self.list_place = None;
                 self.change_page(page, window, cx);
                 if page == Page::Library {
                     self.open_officer_library(window, cx);
@@ -932,8 +901,8 @@ impl Editor {
     }
 }
 
-/// Where leaving the character screen goes: back to its parent (the officer list, or the
-/// officer list after the founder), or to a page picked in the rail.
+/// Where leaving the character screen goes: back to its parent (the Roster or the Officer
+/// Library), or to a page picked in the rail.
 #[derive(Clone, Copy)]
 pub(super) enum Leave {
     Back,

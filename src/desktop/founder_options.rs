@@ -9,7 +9,10 @@ use super::{
 };
 use crate::game::career_search::{self, CareerMatch, Direction, Scope, Sort};
 use crate::{
-    config::{DEFAULT_OFFICER_AGE, MAX_ATTRIBUTE, MAX_OFFICERS, MIN_ATTRIBUTE, Officer},
+    config::{
+        DEFAULT_OFFICER_AGE, MAX_ATTRIBUTE, MAX_FOUNDER_AGE, MAX_FOUNDER_TITLE, MAX_OFFICERS,
+        MIN_ATTRIBUTE, MIN_FOUNDER_AGE, Officer, Seat,
+    },
     portraits::words,
     startpos::Mode,
 };
@@ -36,19 +39,21 @@ pub(super) fn new_officer(library_id: uuid::Uuid) -> Officer {
     }
 }
 
-/// The officer a card opens: one in this project's court, or a saved library copy.
+/// The officer a card opens: one in this project (founder or court), or a saved library
+/// copy.
 #[derive(Clone, Copy)]
 pub(super) enum CardOpens {
-    Court(usize),
+    Project(Seat),
     Library(uuid::Uuid),
-    /// The founder, edited on the Founder page.
-    Founder,
 }
 
+/// The officer on the character screen, founder or court alike, with the text boxes of
+/// their personal details.
 pub(super) struct OfficerEditor {
-    pub(super) index: usize,
+    pub(super) seat: Seat,
     pub(super) tab: CharacterTab,
     pub(super) names: [Entity<InputState>; 2],
+    title: Entity<InputState>,
     age: Entity<InputState>,
     attributes: [Entity<InputState>; 5],
     _subscriptions: Vec<gpui::Subscription>,
@@ -58,13 +63,14 @@ impl Editor {
         window: &mut Window,
         cx: &mut Context<Self>,
         subscriptions: &mut Vec<gpui::Subscription>,
-        officer: Option<(usize, &Officer)>,
+        seat: Seat,
+        officer: &Officer,
     ) -> [Entity<InputState>; 5] {
         Attribute::ALL.map(|attribute| {
             let value = officer
-                .and_then(|(_, o)| o.attributes.get(&attribute))
+                .attributes
+                .get(&attribute)
                 .map_or_else(String::new, u16::to_string);
-            let index = officer.map(|(i, _)| i);
             let input = cx.new(|cx| {
                 InputState::new(window, cx)
                     .default_value(value)
@@ -81,13 +87,10 @@ impl Editor {
                 &input,
                 window,
                 move |editor, input, event: &InputEvent, window, cx| {
-                    let attributes = match index {
-                        Some(i) if editor.officer_editor.as_ref().is_some_and(|e| e.index == i) => {
-                            &mut editor.config.officers[i].attributes
-                        }
-                        Some(_) => return,
-                        None => &mut editor.config.founder_attributes,
-                    };
+                    if !editor.editing(seat) {
+                        return;
+                    }
+                    let attributes = &mut editor.config.member_mut(seat).attributes;
                     let value = input.read(cx).value();
                     let parsed = value
                         .parse::<u16>()
@@ -123,23 +126,23 @@ impl Editor {
         })
     }
 
+    /// Whether the character screen shows the officer in `seat`.
+    pub(super) fn editing(&self, seat: Seat) -> bool {
+        self.officer_editor
+            .as_ref()
+            .is_some_and(|editor| editor.seat == seat)
+    }
+
     /// The base attribute fields of the character being edited.
-    pub(super) fn active_attribute_inputs(&self) -> &[Entity<InputState>; 5] {
-        match &self.officer_editor {
-            Some(editor) => &editor.attributes,
-            None => &self.attribute_inputs,
-        }
+    pub(super) fn active_attribute_inputs(&self) -> Option<&[Entity<InputState>; 5]> {
+        self.officer_editor.as_ref().map(|editor| &editor.attributes)
     }
 
     /// Class default base attributes for the character being edited.
     pub(super) fn default_attributes(&self) -> Option<[i64; 5]> {
-        let (gender, legendary) = match &self.officer_editor {
-            Some(editor) => {
-                let officer = &self.config.officers[editor.index];
-                (Some(officer.female), officer.legendary)
-            }
-            None => (None, self.config.legendary_founder),
-        };
+        let officer = self.member();
+        let gender = (self.seat() != Seat::Founder).then_some(officer.female);
+        let legendary = officer.legendary;
         self.character_catalog()
             .ok()?
             .attributes
@@ -212,10 +215,12 @@ impl Editor {
         let topic = effect_picker.read(cx).selected_value().map(String::as_str);
         let filters = self.career_filters;
         let filtered = topic.is_some() || filters != Default::default();
-        let mut entries = filters.results(careers, &query, topic);
-        // The chosen career leads the list, as the chosen skill does in the skill popup.
-        entries.sort_by_key(|entry| Some(entry.career.key.as_str()) != selected);
+        // The chosen career keeps its place; opening the popup scrolls to it.
+        let entries = filters.results(careers, &query, topic);
         let page = self.catalog_page(Catalog::Careers, entries.len());
+        let chosen_index = entries[page.range()]
+            .iter()
+            .position(|entry| Some(entry.career.key.as_str()) == selected);
         let grid = self.career_view == CatalogView::Grid;
         // The selected career panel takes about a third of the width.
         let columns = if window.viewport_size().width < px(1150. * self.text_size.factor()) {
@@ -362,12 +367,15 @@ impl Editor {
                                 }
                             },
                         ))
-                        .on_children_prepainted(self.career_cards.track(
+                        .on_children_prepainted(self.career_cards.track_revealing(
                             entries[page.range()]
                                 .iter()
                                 .map(|entry| entry.career.key.clone())
                                 .collect(),
                             |editor| &mut editor.career_cards,
+                            chosen_index,
+                            &self.career_scroll,
+                            self.reveal_passes,
                             cx,
                         ))
                         .when(entries.is_empty(), |sheet| {
@@ -504,13 +512,10 @@ impl Editor {
             )
     }
 
-    pub(super) fn edit_officer(
-        &mut self,
-        index: usize,
-        window: &mut Window,
-        cx: &mut Context<Self>,
-    ) {
-        let o = &self.config.officers[index];
+    /// Opens the officer in `seat` on the character screen. The founder and the court use
+    /// the same screen.
+    pub(super) fn edit_officer(&mut self, seat: Seat, window: &mut Window, cx: &mut Context<Self>) {
+        let o = self.config.member(seat).clone();
         let mut subscriptions = Vec::new();
         let names = [&o.surname, &o.forename].map(|name| {
             cx.new(|cx| {
@@ -523,13 +528,8 @@ impl Editor {
             subscriptions.push(cx.subscribe(
                 input,
                 move |editor, input, event: &InputEvent, cx| {
-                    if matches!(event, InputEvent::Change)
-                        && editor
-                            .officer_editor
-                            .as_ref()
-                            .is_some_and(|e| e.index == index)
-                    {
-                        let officer = &mut editor.config.officers[index];
+                    if matches!(event, InputEvent::Change) && editor.editing(seat) {
+                        let officer = editor.config.member_mut(seat);
                         let name = if n == 0 {
                             &mut officer.surname
                         } else {
@@ -541,9 +541,23 @@ impl Editor {
                 },
             ));
         }
+        let title = cx.new(|cx| {
+            InputState::new(window, cx)
+                .default_value(o.title.clone())
+                .placeholder("e.g. Magistrate")
+                .validate(|value, _| value.chars().count() <= MAX_FOUNDER_TITLE)
+        });
+        subscriptions.push(cx.subscribe(&title, move |editor, input, event: &InputEvent, cx| {
+            if matches!(event, InputEvent::Change) && editor.editing(seat) {
+                editor.config.member_mut(seat).title = input.read(cx).value().to_string();
+                editor.edited(cx);
+            }
+        }));
+        // A court officer's age may be left to the game; the founder's is always set.
+        let random_age = seat != Seat::Founder;
         let age = cx.new(|cx| {
             InputState::new(window, cx)
-                .placeholder("Random")
+                .placeholder(if random_age { "Random" } else { "" })
                 .default_value(o.age.map_or_else(String::new, |a| a.to_string()))
                 .validate(|s, _| s.len() <= 2 && s.bytes().all(|b| b.is_ascii_digit()))
         });
@@ -551,24 +565,24 @@ impl Editor {
             &age,
             window,
             move |editor, input, event: &InputEvent, window, cx| {
-                if !editor
-                    .officer_editor
-                    .as_ref()
-                    .is_some_and(|e| e.index == index)
-                {
+                if !editor.editing(seat) {
                     return;
                 }
                 let value = input.read(cx).value();
-                let age = value.parse::<u8>().ok().filter(|a| (18..=80).contains(a));
+                let age = value
+                    .parse::<u8>()
+                    .ok()
+                    .filter(|a| (MIN_FOUNDER_AGE..=MAX_FOUNDER_AGE).contains(a));
+                let accepted = age.is_some() || (random_age && value.is_empty());
                 match event {
-                    InputEvent::Change if value.is_empty() || age.is_some() => {
-                        editor.config.officers[index].age = age;
+                    InputEvent::Change if accepted => {
+                        editor.config.member_mut(seat).age = age;
                         editor.edited(cx);
                     }
-                    InputEvent::Blur | InputEvent::PressEnter { .. }
-                        if !value.is_empty() && age.is_none() =>
-                    {
-                        let previous = editor.config.officers[index]
+                    InputEvent::Blur | InputEvent::PressEnter { .. } if !accepted => {
+                        let previous = editor
+                            .config
+                            .member(seat)
                             .age
                             .map_or_else(String::new, |a| a.to_string());
                         input.update(cx, |input, cx| input.set_value(previous, window, cx));
@@ -577,11 +591,12 @@ impl Editor {
                 }
             },
         ));
-        let attributes = Self::attribute_inputs(window, cx, &mut subscriptions, Some((index, o)));
+        let attributes = Self::attribute_inputs(window, cx, &mut subscriptions, seat, &o);
         self.officer_editor = Some(OfficerEditor {
-            index,
+            seat,
             tab: CharacterTab::Identity,
             names,
+            title,
             age,
             attributes,
             _subscriptions: subscriptions,
@@ -593,9 +608,16 @@ impl Editor {
         cx.notify();
     }
 
+    /// Personal details, the same for the founder and the court: name, title, age, gender
+    /// and, for court officers, starting rank.
     pub(super) fn officer_details(&self, editor: &OfficerEditor, cx: &mut Context<Self>) -> Div {
-        let index = editor.index;
-        let o = &self.config.officers[index];
+        let seat = editor.seat;
+        let o = self.config.member(seat);
+        let age_label = if seat == Seat::Founder {
+            format!("Starting age · {MIN_FOUNDER_AGE}–{MAX_FOUNDER_AGE}")
+        } else {
+            format!("Starting age · {MIN_FOUNDER_AGE}–{MAX_FOUNDER_AGE}, blank for random")
+        };
         panel()
             .gap_4()
             .child(
@@ -617,7 +639,7 @@ impl Editor {
                                                 let Some(editor) = &s.officer_editor else {
                                                     return;
                                                 };
-                                                let o = &s.config.officers[editor.index];
+                                                let o = s.config.member(editor.seat);
                                                 let name = if n == 0 {
                                                     name_generator::family_name(&o.surname)
                                                 } else {
@@ -640,16 +662,25 @@ impl Editor {
                 ),
             )
             .child(
+                col()
+                    .gap_1()
+                    .child(caption("Character title"))
+                    .child(Input::new(&editor.title).w_full())
+                    .child(body(
+                        "As founder, shown on campaign selection and loading screens.",
+                    )),
+            )
+            .child(
                 row_ui()
                     .gap_3()
                     .items_center()
-                    .child(caption("Starting age · 18–80"))
+                    .child(caption(age_label))
                     .child(gpui::div().w(px(90.)).child(Input::new(&editor.age)))
                     .children([(false, "Male"), (true, "Female")].map(|(female, label)| {
                         control(label, o.female == female)
                             .child(label)
                             .on_click(cx.listener(move |s, _, _, cx| {
-                                let o = &mut s.config.officers[index];
+                                let o = s.config.member_mut(seat);
                                 if o.female != female {
                                     o.female = female;
                                     o.art_set.clear();
@@ -661,7 +692,7 @@ impl Editor {
                             }))
                     })),
             )
-            .when_some(o.starting_rank, |panel, rank| {
+            .when_some(o.starting_rank.filter(|_| seat != Seat::Founder), |panel, rank| {
                 panel.child(row_ui().items_center().gap_2()
                     .child(caption(format!("Starting rank · {rank}")))
                     .children([("officer-rank-down", -1, "−"), ("officer-rank-up", 1, "+")].map(|(id, step, label)| {
@@ -669,7 +700,7 @@ impl Editor {
                             .label(label)
                             .disabled(!(1..=10).contains(&(i16::from(rank) + step)))
                             .on_click(cx.listener(move |s, _, _, cx| {
-                                let rank = &mut s.config.officers[index].starting_rank;
+                                let rank = &mut s.config.member_mut(seat).starting_rank;
                                 *rank = Some((i16::from(rank.unwrap_or(1)) + step).clamp(1, 10) as u8);
                                 s.edited(cx);
                             }))
@@ -694,11 +725,16 @@ impl Editor {
                     .gap_3()
                     .items_center()
                     .flex_wrap()
+                    // Copying starts from the Officer Library, so it leads back there.
                     .child(
                         control("back-to-roster", false)
-                            .child("← Roster")
-                            .on_click(cx.listener(|s, _, window, cx| {
-                                s.return_to_officers(window, cx);
+                            .child(if copying { "← Officer Library" } else { "← Roster" })
+                            .on_click(cx.listener(move |s, _, window, cx| {
+                                if copying {
+                                    s.open_officer_library(window, cx);
+                                } else {
+                                    s.return_to_officers(window, cx);
+                                }
                             })),
                     )
                     .child(
@@ -712,14 +748,17 @@ impl Editor {
                         )
                         .flex_1(),
                     )
-                    .child(caption(format!(
-                        "{} / {MAX_OFFICERS} places filled",
-                        self.config.officer_count()
-                    ))),
+                    // The library is unlimited; only recruiting fills court places.
+                    .when(!copying, |row| {
+                        row.child(caption(format!(
+                            "{} / {MAX_OFFICERS} places filled",
+                            self.config.officer_count()
+                        )))
+                    }),
             );
             let builds = if copying {
                 picker = picker
-                    .child(body("Create a new editable officer from a historical build. The original character keeps their place in the campaign."))
+                    .child(body("Create a new officer in the library from a historical build. The original character keeps their place in the campaign."))
                     .child(row_ui().items_center().gap_2().child(caption("Copy loadout from"))
                         .children(Mode::ALL.into_iter().rev().map(|mode| {
                             control(format!("historical-copy-{}", mode.key()), self.attribute_mode == mode)
@@ -834,7 +873,8 @@ impl Editor {
                                             })
                                             .tooltip(key.clone())
                                             .disabled(
-                                                !selected
+                                                !copying
+                                                    && !selected
                                                     && self.config.officer_count() >= MAX_OFFICERS,
                                             )
                                             .on_click(cx.listener(move |s, _, window, cx| {
@@ -879,7 +919,6 @@ impl Editor {
                         .flex_1()
                         .min_w(ui_length(150.)),
                     )
-
                     .child(
                         Button::new("add-historical-officer")
                             .label("Recruit historical")
@@ -890,29 +929,19 @@ impl Editor {
                                 cx.notify();
                             })),
                     )
-                    .child(
-                        Button::new("copy-historical-officer")
-                            .label("Copy historical")
-                            .disabled(self.config.officer_count() >= MAX_OFFICERS)
-                            .on_click(cx.listener(|s, _, window, cx| {
-                                s.court_view = CourtView::HistoricalTemplate;
-                                s.officer_notice = None;
-                                s.clear_search(window, cx);
-                                cx.notify();
-                            })),
-                    ),
             )
             // The faction leader, always first and in a section of their own.
             .child(
                 col()
                     .gap_2()
                     .child(self.heading("Faction leader", 20.))
-                    .child({
-                        let founder = self
-                            .founder_snapshot()
-                            .unwrap_or_else(|_| self.config.founder_as_officer(false));
-                        self.officer_card("founder", &founder, CardOpens::Founder, Vec::new(), cx)
-                    }),
+                    .child(self.officer_card(
+                        "founder",
+                        &self.config.founder,
+                        CardOpens::Project(Seat::Founder),
+                        Vec::new(),
+                        cx,
+                    )),
             )
             .child(
                 col()
@@ -977,10 +1006,10 @@ impl Editor {
                         let buttons = vec![
                             control(format!("promote-officer-{index}"), false)
                                 .child("Make founder")
-                                .on_click(cx.listener(move |s, _, window, cx| {
+                                .on_click(cx.listener(move |s, _, _, cx| {
                                     cx.stop_propagation();
                                     if let Some(officer) = s.config.officers.get(index).cloned() {
-                                        s.promote_officer(officer, Some(index), window, cx);
+                                        s.promote_officer(officer, Some(index), cx);
                                     }
                                 }))
                                 .into_any_element(),
@@ -1001,7 +1030,7 @@ impl Editor {
                         self.officer_card(
                             &format!("officer-{index}"),
                             o,
-                            CardOpens::Court(index),
+                            CardOpens::Project(Seat::Court(index)),
                             buttons,
                             cx,
                         )
@@ -1013,10 +1042,11 @@ impl Editor {
 
     /// What clicking an officer card opens on the character screen.
     pub(super) fn open_card(&mut self, opens: CardOpens, window: &mut Window, cx: &mut Context<Self>) {
+        // Going back returns to this spot in the list.
+        self.remember_list_place(cx);
         match opens {
-            CardOpens::Court(index) => self.edit_officer(index, window, cx),
+            CardOpens::Project(seat) => self.edit_officer(seat, window, cx),
             CardOpens::Library(id) => self.edit_saved_officer(id, window, cx),
-            CardOpens::Founder => self.change_page(super::Page::Founder, window, cx),
         }
     }
 
@@ -1086,10 +1116,10 @@ impl Editor {
                                     .w(px(super::attribute_preview::STATS_WIDTH * factor))
                                     .flex_shrink_0()
                                     .child(self.attribute_block(
-                                        match opens {
-                                            CardOpens::Founder => self.founder_attributes(),
-                                            _ => self.officer_attributes(o),
-                                        },
+                                        self.officer_attributes(
+                                            o,
+                                            matches!(opens, CardOpens::Project(Seat::Founder)),
+                                        ),
                                         false,
                                         scope,
                                         cx,
@@ -1158,9 +1188,6 @@ impl Editor {
         window: &mut Window,
         cx: &mut Context<Self>,
     ) {
-        if self.config.officer_count() >= MAX_OFFICERS {
-            return;
-        }
         let result = (|| {
             let error = |e: &String| anyhow::anyhow!("{e}");
             let catalog = self
@@ -1185,7 +1212,8 @@ impl Editor {
                 given,
             )
             .into();
-            officer.library_id = Some(uuid::Uuid::new_v4());
+            let id = uuid::Uuid::new_v4();
+            officer.library_id = Some(id);
             officer.validate()?;
             let message = if omitted.is_empty() {
                 format!("Created {} from {name}.", officer.name())
@@ -1196,11 +1224,10 @@ impl Editor {
                     omitted.join(", "),
                 )
             };
-            let index = self.config.officers.len();
-            self.config.officers.push(officer);
-            self.court_view = CourtView::Roster;
-            self.edit_officer(index, window, cx);
-            self.edited(cx);
+            // A new library character, as from "Create new officer"; the court is untouched.
+            self.court_view = CourtView::Library;
+            self.edit_library_officer(id, officer, window, cx);
+            self.sync_library();
             Ok(message)
         })();
         self.report_officer_action(result, cx);

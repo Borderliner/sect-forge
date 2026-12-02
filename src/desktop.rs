@@ -28,8 +28,7 @@ use rpfm_lib::files::{Container, pack::Pack};
 
 use crate::{
     config::{
-        Attribute, CLASSES, Config, HEPU, MAX_FOUNDER_AGE, MAX_FOUNDER_TITLE, MIN_FOUNDER_AGE,
-        SETTLEMENTS, Settlement, Variant, WarlordFamily, output_dir,
+        Attribute, CLASSES, Config, HEPU, SETTLEMENTS, Seat, Settlement, Variant, WarlordFamily, output_dir,
     },
     expanded, export,
     game::{self, Career, EquipmentCatalog, Game, MAP_IMAGE, Trait, TraitCategory},
@@ -198,7 +197,6 @@ impl CharacterCatalog {
 #[derive(Clone, Copy, PartialEq, Eq)]
 enum Page {
     Identity,
-    Founder,
     Officers,
     Relationships,
     Settlement,
@@ -208,7 +206,6 @@ enum Page {
 }
 
 impl Page {
-    // The founder is edited from Starting officers, so has no entry of its own.
     const ALL: [(Self, &'static str, &'static str); 5] = [
         (Self::Identity, "Identity", "◇"),
         (Self::Officers, "Roster", "♖"),
@@ -238,21 +235,12 @@ enum CharacterTab {
     Identity,
 }
 
-#[derive(Clone, Copy)]
-enum NameField {
-    Faction = 0,
-    Family = 1,
-    Given = 2,
-}
-
-impl NameField {
-    fn label(self) -> &'static str {
-        match self {
-            Self::Faction => "Faction name",
-            Self::Family => "Family name",
-            Self::Given => "Given name",
-        }
-    }
+/// A list's scroll positions, results page and search text.
+struct ListPlace {
+    workspace: Point<Pixels>,
+    results: Point<Pixels>,
+    results_page: usize,
+    query: String,
 }
 
 struct Editor {
@@ -285,7 +273,6 @@ struct Editor {
     exporting: bool,
     export_status: Option<String>,
     page: Page,
-    founder_tab: CharacterTab,
     slot: &'static str,
     equipment_filters: EquipmentFilters,
     attribute_mode: crate::startpos::Mode,
@@ -305,6 +292,9 @@ struct Editor {
     workshop_page: usize,
     workspace_scroll: ScrollHandle,
     results_scroll: ScrollHandle,
+    /// Where the Roster or Officer Library list was when a card opened the character
+    /// screen, so going back returns to the same spot.
+    list_place: Option<ListPlace>,
     career_scroll: ScrollHandle,
     /// The open catalog popup, with the tab to return to afterwards.
     popup: Option<(Popup, CharacterTab)>,
@@ -318,9 +308,11 @@ struct Editor {
     popup_history: Vec<(String, Config)>,
     /// Focus for the open popup, so Escape reaches it even when nothing inside is focused.
     popup_focus: FocusHandle,
+    /// Frames left for the open popup's list to scroll its selected item into view.
+    reveal_passes: u8,
     /// The character on the character screen as opened or last saved, so leaving knows
     /// whether there are changes to confirm.
-    character_baseline: Option<(Option<usize>, String)>,
+    character_baseline: Option<(Seat, String)>,
     /// The project when that baseline was taken, so Don't save can put the character back.
     character_snapshot: Option<Config>,
     /// While a saved officer from the library is on the character screen, the editor works
@@ -356,11 +348,9 @@ struct Editor {
     /// Size of the selected portrait panel, so hover cards can match it.
     preview_size: Option<gpui::Size<Pixels>>,
     motion: usize,
-    fields: [Entity<InputState>; 5],
+    /// The faction name, then the primary and secondary colours.
+    fields: [Entity<InputState>; 3],
     colour_pickers: [Entity<ColorPickerState>; 2],
-    founder_age: Entity<InputState>,
-    founder_title: Entity<InputState>,
-    attribute_inputs: [Entity<InputState>; 5],
     officer_editor: Option<founder_options::OfficerEditor>,
     court_view: CourtView,
     saved_officers: officer_library::SavedOfficers,
@@ -431,17 +421,18 @@ impl Editor {
                 Some(Gender::Male),
                 &defaults.sect_name,
             ),
-            character: crate::config::CharacterBuild {
-                library_id: Some(uuid::Uuid::new_v4()),
-                art_set: "3k_main_art_set_historical_zhao_yun_general".into(),
-                ..Default::default()
+            founder: crate::config::Officer {
+                character: crate::config::CharacterBuild {
+                    library_id: Some(uuid::Uuid::new_v4()),
+                    art_set: "3k_main_art_set_historical_zhao_yun_general".into(),
+                    ..Default::default()
+                },
+                ..defaults.founder.clone()
             },
             ..defaults
         };
         let fields = [
             config.sect_name.as_str(),
-            config.surname.as_str(),
-            config.forename.as_str(),
             config.primary_colour.as_str(),
             config.secondary_colour.as_str(),
         ]
@@ -449,39 +440,15 @@ impl Editor {
         let colour_pickers = [&config.primary_colour, &config.secondary_colour].map(|hex| {
             cx.new(|cx| ColorPickerState::new(window, cx).default_value(rgb(colour(hex, LINE))))
         });
-        let founder_age = cx.new(|cx| {
-            InputState::new(window, cx)
-                .default_value(config.founder_age.to_string())
-                .validate(|text, _| {
-                    text.len() <= 2 && text.bytes().all(|byte| byte.is_ascii_digit())
-                })
-        });
-        let founder_title = cx.new(|cx| {
-            InputState::new(window, cx)
-                .default_value(config.founder_title.clone())
-                .placeholder("e.g. Magistrate")
-                .validate(|value, _| value.chars().count() <= MAX_FOUNDER_TITLE)
-        });
         let mut subscriptions = Vec::new();
         // Remember the window's size and place for the next launch.
         subscriptions.push(cx.observe_window_bounds(window, |_, window, cx| {
             save_window_bounds(window, cx);
         }));
-        let attribute_inputs = Self::attribute_inputs(window, cx, &mut subscriptions, None);
-
         let search = cx.new(|cx| InputState::new(window, cx).placeholder("Search by name"));
         let pack_search = cx.new(|cx| {
             InputState::new(window, cx).placeholder("Filter packs by name or Workshop ID")
         });
-        subscriptions.push(cx.subscribe(
-            &founder_title,
-            |editor, input, event: &InputEvent, cx| {
-                if matches!(event, InputEvent::Change) {
-                    editor.config.founder_title = input.read(cx).value().to_string();
-                    editor.edited(cx);
-                }
-            },
-        ));
         for (index, input) in fields.iter().enumerate() {
             subscriptions.push(cx.subscribe_in(
                 input,
@@ -489,12 +456,12 @@ impl Editor {
                 move |editor, input, event: &InputEvent, window, cx| {
                     if matches!(event, InputEvent::Change) {
                         let value = input.read(cx).value().to_string();
-                        if index >= 3 {
+                        if index >= 1 {
                             let hex = value.trim().trim_start_matches('#');
                             if hex.len() == 6
                                 && let Ok(colour) = u32::from_str_radix(hex, 16)
                             {
-                                editor.colour_pickers[index - 3].update(cx, |picker, cx| {
+                                editor.colour_pickers[index - 1].update(cx, |picker, cx| {
                                     picker.set_value(rgb(colour), window, cx);
                                 });
                             }
@@ -505,9 +472,7 @@ impl Editor {
                                 editor.config.faction_key = None;
                             }
                             0 => {}
-                            1 => editor.config.surname = value,
-                            2 => editor.config.forename = value,
-                            3 => editor.config.primary_colour = value,
+                            1 => editor.config.primary_colour = value,
                             _ => editor.config.secondary_colour = value,
                         }
                         editor.exported = None;
@@ -525,42 +490,13 @@ impl Editor {
                         let Rgba { r, g, b, .. } = Rgba::from(*colour);
                         let [r, g, b] = [r, g, b].map(|channel| (channel * 255.).round() as u8);
                         let hex = format!("{r:02X}{g:02X}{b:02X}");
-                        editor.fields[index + 3].update(cx, |input, cx| {
+                        editor.fields[index + 1].update(cx, |input, cx| {
                             input.set_value(hex, window, cx);
                         });
                     }
                 },
             ));
         }
-        subscriptions.push(cx.subscribe_in(
-            &founder_age,
-            window,
-            |editor, input, event: &InputEvent, window, cx| {
-                let value = input.read(cx).value();
-                let parsed = value.parse::<u8>().ok();
-                let range = MIN_FOUNDER_AGE..=MAX_FOUNDER_AGE;
-                let age = match event {
-                    InputEvent::Change => parsed.filter(|age| range.contains(age)),
-                    InputEvent::Blur | InputEvent::PressEnter { .. } => {
-                        let age = parsed
-                            .unwrap_or(editor.config.founder_age)
-                            .clamp(MIN_FOUNDER_AGE, MAX_FOUNDER_AGE);
-                        let text = age.to_string();
-                        if value.as_ref() != text {
-                            input.update(cx, |input, cx| input.set_value(text, window, cx));
-                        }
-                        Some(age)
-                    }
-                    InputEvent::Focus => None,
-                };
-                if let Some(age) = age
-                    && age != editor.config.founder_age
-                {
-                    editor.config.founder_age = age;
-                    editor.edited(cx);
-                }
-            },
-        ));
         subscriptions.push(cx.subscribe(&search, |editor, _, event, cx| {
             if matches!(event, InputEvent::Change) {
                 editor.set_results_page(0);
@@ -601,7 +537,6 @@ impl Editor {
             exporting: false,
             export_status: None,
             page: Page::Identity,
-            founder_tab: CharacterTab::Identity,
             slot: "weapon",
             equipment_filters: EquipmentFilters::default(),
             attribute_mode: crate::startpos::Mode::Romance,
@@ -618,11 +553,13 @@ impl Editor {
             workshop_page: 0,
             workspace_scroll: ScrollHandle::new(),
             results_scroll: ScrollHandle::new(),
+            list_place: None,
             career_scroll: ScrollHandle::new(),
             popup: None,
             popup_size: None,
             popup_history: Vec::new(),
             popup_focus: cx.focus_handle(),
+            reveal_passes: 0,
             character_baseline: None,
             character_snapshot: None,
             library_edit: None,
@@ -649,9 +586,6 @@ impl Editor {
             motion: 0,
             fields,
             colour_pickers,
-            founder_age,
-            founder_title,
-            attribute_inputs,
             officer_editor: None,
             court_view: CourtView::Roster,
             saved_officers: Default::default(),
@@ -829,7 +763,7 @@ impl Editor {
         // Officers' packs too, so the starting officers list can show their portraits.
         let mut needed = vec![
             self.source.clone(),
-            self.config.portrait_pack.clone(),
+            self.config.founder.portrait_pack.clone(),
             self.character().portrait_pack.clone(),
         ];
         for officer in &self.config.officers {
@@ -886,7 +820,7 @@ impl Editor {
                             editor.pending_galleries.remove(&path);
                             let wanted = [
                                 &editor.source,
-                                &editor.config.portrait_pack,
+                                &editor.config.founder.portrait_pack,
                                 &editor.character().portrait_pack,
                             ]
                             .contains(&&path)
@@ -1014,26 +948,12 @@ impl Editor {
         });
     }
 
-    fn sync_founder_fields(&self, config: &Config, window: &mut Window, cx: &mut Context<Self>) {
-        for (input, name) in self.fields[1..3]
-            .iter()
-            .zip([&config.surname, &config.forename])
-        {
-            input.update(cx, |input, cx| input.set_value(name.clone(), window, cx));
-        }
-        self.founder_age.update(cx, |input, cx| {
-            input.set_value(config.founder_age.to_string(), window, cx);
-        });
-        self.founder_title.update(cx, |input, cx| {
-            input.set_value(config.founder_title.clone(), window, cx);
-        });
-        for (input, attribute) in self.attribute_inputs.iter().zip(Attribute::ALL) {
-            let value = config
-                .founder_attributes
-                .get(&attribute)
-                .map_or_else(String::new, u16::to_string);
-            input.update(cx, |input, cx| input.set_value(value, window, cx));
-        }
+    /// Puts the faction name box back to the project's name, keeping its faction key.
+    fn show_faction_name(&mut self, name: String, window: &mut Window, cx: &mut Context<Self>) {
+        let faction = self.config.faction_key.clone();
+        self.fields[0].update(cx, |input, cx| input.set_value(name, window, cx));
+        // Typing a sect name clears the faction; keep the restored one.
+        self.config.faction_key = faction;
     }
 
     fn open_project(&mut self, window: &mut Window, cx: &mut Context<Self>) {
@@ -1119,15 +1039,13 @@ impl Editor {
         self.library_edit = None;
         for (index, value) in [
             (0, &config.sect_name),
-            (3, &config.primary_colour),
-            (4, &config.secondary_colour),
+            (1, &config.primary_colour),
+            (2, &config.secondary_colour),
         ] {
             let input = &self.fields[index];
             input.update(cx, |input, cx| input.set_value(value.to_owned(), window, cx));
         }
-        self.sync_founder_fields(&config, window, cx);
         self.officer_editor = None;
-        self.founder_tab = CharacterTab::Identity;
         self.court_view = CourtView::Roster;
         self.officer_notice = None;
         self.relationship_editor.clear_selection();
@@ -1267,18 +1185,29 @@ impl Editor {
         cx.notify();
     }
 
+    /// The seat of the officer on the character screen; the founder when none is open.
+    fn seat(&self) -> Seat {
+        self.officer_editor
+            .as_ref()
+            .map_or(Seat::Founder, |editor| editor.seat)
+    }
+
+    /// The officer on the character screen.
+    fn member(&self) -> &crate::config::Officer {
+        self.config.member(self.seat())
+    }
+
+    fn member_mut(&mut self) -> &mut crate::config::Officer {
+        let seat = self.seat();
+        self.config.member_mut(seat)
+    }
+
     fn character(&self) -> &crate::config::CharacterBuild {
-        match &self.officer_editor {
-            Some(e) => &self.config.officers[e.index].character,
-            None => &self.config.character,
-        }
+        &self.member().character
     }
 
     fn character_mut(&mut self) -> &mut crate::config::CharacterBuild {
-        match &self.officer_editor {
-            Some(e) => &mut self.config.officers[e.index].character,
-            None => &mut self.config.character,
-        }
+        &mut self.member_mut().character
     }
 
     fn restore_portrait_source(&mut self, cx: &mut Context<Self>) {
@@ -1513,7 +1442,7 @@ impl Editor {
             .character_catalog()
             .ok()
             .and_then(|c| c.historical.as_ref().ok());
-        let invalid = std::iter::once(&self.config.character)
+        let invalid = std::iter::once(&self.config.founder.character)
             .chain(self.config.officers.iter().map(|o| &o.character))
             .enumerate()
             .flat_map(|(i, c)| {
@@ -1531,7 +1460,7 @@ impl Editor {
             .collect::<Vec<_>>();
         for (i, slot) in invalid {
             let character = if i == 0 {
-                &mut self.config.character
+                &mut self.config.founder.character
             } else {
                 &mut self.config.officers[i - 1].character
             };
@@ -1557,7 +1486,7 @@ impl Editor {
     }
 
     fn selected_art(&self) -> Option<String> {
-        let founder = &self.config.character;
+        let founder = &self.config.founder.character;
         let (portrait, gallery) = self.assigned_portrait(founder)?;
         gallery.image(
             portrait,
@@ -1568,15 +1497,17 @@ impl Editor {
         )
     }
 
-    fn founder_gender(&self) -> Option<Gender> {
-        if let Some(model) = self.config.portrait_model {
-            return Some(model);
+    fn founder_gender(&self) -> Gender {
+        if self.config.founder.female {
+            Gender::Female
+        } else {
+            Gender::Male
         }
-        let (portrait, _) = self.assigned_portrait(&self.config.character)?;
-        Gender::from_label(portrait.gender)
     }
 
-    fn choose_founder(
+    /// Gives the officer on the character screen a portrait. A portrait of known gender sets
+    /// theirs, with a matching given name; the founder's also retitles the faction.
+    fn choose_portrait(
         &mut self,
         key: &str,
         pack: Option<PathBuf>,
@@ -1589,44 +1520,32 @@ impl Editor {
             .and_then(|gallery| gallery.find(key))
             .filter(|item| item.needs_model())
             .and(gender);
-        if let Some(e) = &self.officer_editor {
-            let o = &mut self.config.officers[e.index];
-            if o.art_set != key || o.portrait_pack != pack || o.portrait_model != model {
-                o.art_set = key.into();
-                o.portrait_pack = pack;
-                o.portrait_model = model;
-                if let Some(gender) = gender {
-                    let female = gender == Gender::Female;
-                    if o.female != female {
-                        o.female = female;
-                        let name = name_generator::given_name(gender, &o.forename);
-                        e.names[1].update(cx, |input, cx| input.set_value(name, window, cx));
-                    }
-                }
-                self.edited(cx);
-            }
-            return;
-        }
-        if self.config.art_set == key
-            && self.config.portrait_pack == pack
-            && self.config.portrait_model == model
-        {
+        let seat = self.seat();
+        let o = self.config.member_mut(seat);
+        if o.art_set == key && o.portrait_pack == pack && o.portrait_model == model {
             cx.notify();
             return;
         }
-        let previous_gender = self.founder_gender();
-        self.config.art_set = key.into();
-        self.config.portrait_pack = pack;
-        self.config.portrait_model = model;
+        o.art_set = key.into();
+        o.portrait_pack = pack;
+        o.portrait_model = model;
         if let Some(gender) = gender {
-            if gender == Gender::Female || previous_gender == Some(Gender::Female) {
-                let name = name_generator::given_name(gender, &self.config.forename);
-                self.set_name(NameField::Given, name, window, cx);
+            let female = gender == Gender::Female;
+            if o.female != female {
+                o.female = female;
+                let name = name_generator::given_name(gender, &o.forename);
+                match &self.officer_editor {
+                    Some(e) => e.names[1].update(cx, |input, cx| input.set_value(name, window, cx)),
+                    None => o.forename = name.into(),
+                }
             }
-            if let Cow::Owned(title) = name_generator::faction_title(&self.config.sect_name, gender)
+            // The founder leads the faction, whose title follows their gender.
+            if seat == Seat::Founder
+                && let Cow::Owned(title) =
+                    name_generator::faction_title(&self.config.sect_name, gender)
                 && title.chars().count() <= 64
             {
-                self.set_name(NameField::Faction, title, window, cx);
+                self.fields[0].update(cx, |input, cx| input.set_value(title, window, cx));
             }
         }
         self.edited(cx);
@@ -1669,72 +1588,41 @@ impl Editor {
                         div()
                             .flex_1()
                             .min_w_0()
-                            .child(Input::new(&self.fields[index + 3]).w_full()),
+                            .child(Input::new(&self.fields[index + 1]).w_full()),
                     ),
             )
     }
 
-    fn name_field(&self, field: NameField, cx: &mut Context<Self>) -> Div {
-        let label = field.label();
-        let needs_portrait = matches!(field, NameField::Given) && self.founder_gender().is_none();
+    fn faction_name_field(&self, cx: &mut Context<Self>) -> Div {
         col()
             .flex_1()
             .min_w_0()
             .gap_2()
-            .child(caption(label))
+            .child(caption("Faction name"))
             .child(
                 row_ui()
                     .items_center()
                     .gap_2()
+                    .child(div().flex_1().min_w_0().child(Input::new(&self.fields[0]).w_full()))
                     .child(
-                        div()
-                            .flex_1()
-                            .min_w_0()
-                            .child(Input::new(&self.fields[field as usize]).w_full()),
-                    )
-                    .child(
-                        Button::new(("reroll-name", field as usize))
+                        Button::new("reroll-faction-name")
                             .outline()
                             .compact()
                             .label("Reroll")
-                            .disabled(needs_portrait)
-                            .tooltip(if needs_portrait {
-                                "Choose a founder portrait to match the given name".into()
-                            } else {
-                                format!("Randomize {}", label.to_ascii_lowercase())
-                            })
-                            .on_click(cx.listener(move |this, _, window, cx| {
-                                this.reroll_name(field, window, cx)
+                            .tooltip("Randomize faction name")
+                            .on_click(cx.listener(|this, _, window, cx| {
+                                let current = this.fields[0].read(cx).value();
+                                let next = name_generator::faction_name(
+                                    this.config.variant,
+                                    Some(this.founder_gender()),
+                                    &current,
+                                );
+                                this.fields[0]
+                                    .update(cx, |input, cx| input.set_value(next, window, cx));
+                                this.edited(cx);
                             })),
                     ),
             )
-    }
-
-    fn reroll_name(&mut self, field: NameField, window: &mut Window, cx: &mut Context<Self>) {
-        let current = self.fields[field as usize].read(cx).value();
-        let gender = self.founder_gender();
-        let next = match field {
-            NameField::Faction => {
-                name_generator::faction_name(self.config.variant, gender, &current)
-            }
-            NameField::Family => name_generator::family_name(&current).into(),
-            NameField::Given => {
-                let Some(gender) = gender else { return };
-                name_generator::given_name(gender, &current).into()
-            }
-        };
-        self.set_name(field, next, window, cx);
-        self.edited(cx);
-    }
-
-    fn set_name(
-        &self,
-        field: NameField,
-        value: impl Into<SharedString>,
-        window: &mut Window,
-        cx: &mut Context<Self>,
-    ) {
-        self.fields[field as usize].update(cx, |input, cx| input.set_value(value, window, cx));
     }
 
     fn rail(&self, cx: &mut Context<Self>) -> Stateful<Div> {
@@ -1784,9 +1672,7 @@ impl Editor {
                     .gap_1()
                     .px_3()
                     .children(Page::ALL.map(|(page, title, glyph)| {
-                        // Editing the founder belongs to Starting officers.
-                        let selected = page == self.page
-                            || (page == Page::Officers && self.page == Page::Founder);
+                        let selected = page == self.page;
                         control(format!("nav-{title}"), selected)
                             .h(ui_length(43.))
                             .w_full()
@@ -2013,7 +1899,7 @@ impl Editor {
             .child(row_ui().gap_6().items_start().when(stacked, |row| row.flex_col())
                 .child(col().flex_1().min_w_0().gap_5().when(stacked, |col| col.w_full().flex_none())
                     .child(panel().gap_4().child(self.heading("Banner", 30.))
-                        .child(self.name_field(NameField::Faction, cx))
+                        .child(self.faction_name_field(cx))
                         .child(row_ui().gap_4().child(self.colour_field(0, "Primary colour")).child(self.colour_field(1, "Secondary colour")))
                         .child(row_ui().gap_2().items_center().flex_wrap()
                             .children([("A34434","D3AD6C"), ("326151","D2BA78"), ("34496D","D0D7DD"), ("644F73","CEADD4"), ("3E422C","B4AF75")].map(|(primary, secondary)| {
@@ -2157,7 +2043,7 @@ impl Editor {
                     .child(
                         div()
                             .text_size(ui_length(14.))
-                            .child(format!("{} {}", self.config.surname, self.config.forename)),
+                            .child(self.config.founder.name()),
                     )
                     .child(body(format!(
                         "{place}  ·  {}",
@@ -2219,10 +2105,39 @@ impl Editor {
             }))
     }
 
+    /// Remembers where the list is before a card opens the character screen.
+    fn remember_list_place(&mut self, cx: &mut Context<Self>) {
+        self.list_place = Some(ListPlace {
+            workspace: self.workspace_scroll.offset(),
+            results: self.results_scroll.offset(),
+            results_page: self.results_page,
+            query: self.search.read(cx).value().to_string(),
+        });
+    }
+
+    /// Puts the list back where it was when the character screen opened: the same search,
+    /// results page and scroll position.
+    fn restore_list_place(&mut self, window: &mut Window, cx: &mut Context<Self>) {
+        let Some(place) = self.list_place.take() else {
+            return;
+        };
+        self.search
+            .update(cx, |input, cx| input.set_value(place.query, window, cx));
+        // Changing the search text resets the results page and scroll once its event
+        // arrives, so put them back after that.
+        cx.defer_in(window, move |this, _, cx| {
+            this.set_results_page(place.results_page);
+            this.workspace_scroll.set_offset(place.workspace);
+            this.results_scroll.set_offset(place.results);
+            cx.notify();
+        });
+    }
+
     fn return_to_officers(&mut self, window: &mut Window, cx: &mut Context<Self>) {
         if self.library_edit.is_some() {
             self.end_library_edit(cx);
             self.open_officer_library(window, cx);
+            self.restore_list_place(window, cx);
             return;
         }
         if self.officer_editor.take().is_some() {
@@ -2231,6 +2146,7 @@ impl Editor {
         self.court_view = CourtView::Roster;
         self.officer_notice = None;
         self.clear_search(window, cx);
+        self.restore_list_place(window, cx);
         self.motion += 1;
         // The roster shows every officer's portrait.
         self.refresh_galleries(cx);
@@ -2238,8 +2154,13 @@ impl Editor {
     }
 
     fn in_character_editor(&self) -> bool {
-        self.page == Page::Founder
-            || (matches!(self.page, Page::Officers | Page::Library) && self.officer_editor.is_some())
+        (matches!(self.page, Page::Officers | Page::Library) && self.officer_editor.is_some())
+    }
+
+    /// An officer opened from the Roster is shown read-only; edits happen in the Officer
+    /// Library.
+    fn character_read_only(&self) -> bool {
+        self.page == Page::Officers && self.officer_editor.is_some() && self.library_edit.is_none()
     }
 
     /// The open project, even while a library officer is on the character screen.
@@ -2282,7 +2203,7 @@ impl Editor {
         stand_in.historical_officers.clear();
         let project = std::mem::replace(&mut self.config, stand_in);
         self.library_edit = Some((id, project));
-        self.edit_officer(0, window, cx);
+        self.edit_officer(Seat::Court(0), window, cx);
     }
 
     /// Ends a library edit, putting the real project back.
@@ -2301,7 +2222,7 @@ impl Editor {
     fn character_tab(&self) -> CharacterTab {
         self.officer_editor
             .as_ref()
-            .map_or(self.founder_tab, |editor| editor.tab)
+            .map_or(CharacterTab::Identity, |editor| editor.tab)
     }
 
     fn in_character_catalog(&self) -> bool {
@@ -2327,7 +2248,7 @@ impl Editor {
                     .gap_2()
                     .items_center()
                     .justify_between()
-                    .when(officer.is_some() || self.page == Page::Founder, |row| {
+                    .when(officer.is_some(), |row| {
                         row.child(
                             control("back-to-officers", false)
                                 .child(if self.library_edit.is_some() {
@@ -2341,70 +2262,20 @@ impl Editor {
                         )
                     })
                     // Undoes every edit since the screen was opened.
-                    .child(
-                        control("reset-character", false)
-                            .child("Reset")
-                            .on_click(cx.listener(|s, _, window, cx| {
-                                s.reset_character(window, cx);
-                            })),
-                    ),
+                    .when(!self.character_read_only(), |row| {
+                        row.child(
+                            control("reset-character", false)
+                                .child("Reset")
+                                .on_click(cx.listener(|s, _, window, cx| {
+                                    s.reset_character(window, cx);
+                                })),
+                        )
+                    }),
             )
             .child(self.character_sheet(cx));
         // Personal details, career, portrait, traits and equipment all open in popups from
         // the character sheet, so nothing shows below it.
         view.into_any_element()
-    }
-
-    fn founder_identity(&self, cx: &mut Context<Self>) -> Div {
-        panel()
-            .gap_5()
-            .child(
-                row_ui()
-                    .gap_4()
-                    .child(self.name_field(NameField::Family, cx))
-                    .child(self.name_field(NameField::Given, cx)),
-            )
-            .child(
-                col()
-                    .gap_2()
-                    .child(caption("Character title"))
-                    .child(Input::new(&self.founder_title).w_full())
-                    .child(body("Shown on campaign selection and loading screens.")),
-            )
-
-            .child(
-                col()
-                    .gap_2()
-                    .child(caption(format!(
-                        "Starting age · {MIN_FOUNDER_AGE}–{MAX_FOUNDER_AGE}"
-                    )))
-                    .child(
-                        row_ui()
-                            .id("founder-age")
-                            .items_center()
-                            .gap_1()
-                            .w(px(152.))
-                            .on_key_down(cx.listener(
-                                |this, event: &gpui::KeyDownEvent, window, cx| {
-                                    let step = match event.keystroke.key.as_str() {
-                                        "up" => 1,
-                                        "down" => -1,
-                                        _ => return,
-                                    };
-                                    this.step_founder_age(step, window, cx);
-                                    cx.stop_propagation();
-                                },
-                            ))
-                            .child(self.age_step_button(-1, cx))
-                            .child(
-                                div()
-                                    .flex_1()
-                                    .min_w_0()
-                                    .child(Input::new(&self.founder_age).w_full()),
-                            )
-                            .child(self.age_step_button(1, cx)),
-                    ),
-            )
     }
 
     /// Compact class buttons for the character sheet header, beside the class title.
@@ -2459,39 +2330,6 @@ impl Editor {
                         });
                     }))
             }))
-    }
-
-    fn age_step_button(&self, step: i8, cx: &mut Context<Self>) -> Button {
-        let (id, tooltip, sign, limit) = if step < 0 {
-            ("younger", "Decrease age", "−", MIN_FOUNDER_AGE)
-        } else {
-            ("older", "Increase age", "+", MAX_FOUNDER_AGE)
-        };
-        let disabled = self.config.founder_age == limit;
-        Button::new(id)
-            .w(ui_length(36.))
-            .disabled(disabled)
-            .tooltip(tooltip)
-            .child(
-                div()
-                    .text_size(ui_length(20.))
-                    .line_height(relative(1.))
-                    .text_color(rgb(if disabled { MUTED } else { PAPER }))
-                    .child(sign),
-            )
-            .on_click(
-                cx.listener(move |this, _, window, cx| this.step_founder_age(step, window, cx)),
-            )
-    }
-
-    fn step_founder_age(&mut self, step: i8, window: &mut Window, cx: &mut Context<Self>) {
-        let age = self
-            .config
-            .founder_age
-            .saturating_add_signed(step)
-            .clamp(MIN_FOUNDER_AGE, MAX_FOUNDER_AGE);
-        self.founder_age
-            .update(cx, |input, cx| input.set_value(age.to_string(), window, cx));
     }
 
     fn portraits(&self, cx: &mut Context<Self>) -> AnyElement {
@@ -2667,7 +2505,7 @@ impl Editor {
                     .on_click(cx.listener(move |this, _, window, cx| {
                         if playable {
                             this.inspecting = None;
-                            this.choose_founder(&key, from.clone(), gender, window, cx);
+                            this.choose_portrait(&key, from.clone(), gender, window, cx);
                         } else {
                             this.inspecting = Some(key.clone());
                             cx.notify();
@@ -2678,11 +2516,21 @@ impl Editor {
             .collect::<Vec<_>>();
         let previous_window = self.portrait_window.clone();
         let editor = cx.weak_entity();
+        // Opening the popup scrolls to the selected portrait.
+        let reveal = lazy_cards::reveal_selection(
+            self.reveal_passes,
+            visible
+                .iter()
+                .position(|item| Some(item.key.as_str()) == selected),
+            self.results_scroll.clone(),
+            cx,
+        );
         let grid = row_ui()
             .gap_3()
             .flex_wrap()
             .children(portraits)
             .on_children_prepainted(move |tiles, window, cx| {
+                reveal(&tiles, window, cx);
                 let viewport = window.content_mask().bounds;
                 let within = |screens: f32| {
                     let reach = viewport.size.height * screens;
@@ -2904,7 +2752,7 @@ impl Editor {
                                             .on_click(
                                                 cx.listener(move |this, _, window, cx| {
                                                     this.inspecting = None;
-                                                    this.choose_founder(
+                                                    this.choose_portrait(
                                                         &key,
                                                         source.clone(),
                                                         Some(model),
@@ -3344,10 +3192,8 @@ impl Editor {
 
     /// The edited character's starting equipment, including campaign defaults.
     fn worn_equipment(&self) -> std::collections::BTreeMap<String, String> {
-        let gender = self
-            .officer_editor
-            .as_ref()
-            .map(|editor| self.config.officers[editor.index].female);
+        // The founder's defaults come from the faction leader's template, not a gendered one.
+        let gender = (self.seat() != Seat::Founder).then_some(self.member().female);
         self.character_catalog()
             .ok()
             .and_then(|c| c.attributes.as_ref().ok())
@@ -3397,16 +3243,18 @@ impl Editor {
                         .any(|set| matches_text(&query, &[&set.title])))
             })
             .collect::<Vec<_>>();
-        // The equipped item leads the list, as the chosen skill does in the skill popup.
+        // The equipped item keeps its place; opening the popup scrolls to it.
         let equipped = worn.get(slot).map(String::as_str);
         entries.sort_by_cached_key(|(key, item)| {
             (
-                Some(key.as_str()) != equipped,
                 !(item.fits(element) || signature(key, item)),
                 item.title.to_lowercase(),
             )
         });
         let page = self.catalog_page(Catalog::Equipment, entries.len());
+        let equipped_index = entries[page.range()]
+            .iter()
+            .position(|(key, _)| Some(key.as_str()) == equipped);
         // The selected item panel takes about a third of the width.
         let columns = if window.viewport_size().width < px(1150. * self.text_size.factor()) {
             1
@@ -3480,12 +3328,15 @@ impl Editor {
                                         }
                                     },
                                 ))
-                                .on_children_prepainted(self.equipment_cards.track(
+                                .on_children_prepainted(self.equipment_cards.track_revealing(
                                     entries[page.range()]
                                         .iter()
                                         .map(|(key, _)| (*key).clone())
                                         .collect(),
                                     |editor| &mut editor.equipment_cards,
+                                    equipped_index,
+                                    &self.results_scroll,
+                                    self.reveal_passes,
                                     cx,
                                 )),
                         )
@@ -3632,15 +3483,18 @@ impl Editor {
     }
 
     fn set_character_tab(&mut self, tab: CharacterTab) {
-        match self.officer_editor.as_mut() {
-            Some(editor) => editor.tab = tab,
-            None => self.founder_tab = tab,
+        if let Some(editor) = self.officer_editor.as_mut() {
+            editor.tab = tab;
         }
     }
 
     /// Opens a catalog (careers or portraits) in a popup. The page behind shows Personal
     /// details, so the popup's search box and list have no twin on the page.
     fn open_popup(&mut self, kind: Popup, window: &mut Window, cx: &mut Context<Self>) {
+        // Every popup edits the character; the Roster's view has none.
+        if self.character_read_only() {
+            return;
+        }
         let back = match self.popup {
             Some((_, tab)) => tab,
             None => self.character_tab(),
@@ -3651,6 +3505,8 @@ impl Editor {
         self.set_character_tab(CharacterTab::Identity);
         self.set_results_page(0);
         self.clear_search(window, cx);
+        // The list scrolls to the current choice once it is laid out.
+        self.reveal_passes = lazy_cards::REVEAL_PASSES;
         self.popup_focus.focus(window);
         cx.notify();
     }
@@ -3735,6 +3591,7 @@ impl Editor {
         }
         self.popup_drag = None;
         self.popup_history.clear();
+        self.reveal_passes = 0;
         self.clear_search(window, cx);
         cx.notify();
     }
@@ -3763,9 +3620,10 @@ impl Editor {
         let Some((_, undone)) = self.popup_history.pop() else {
             return;
         };
-        let build = |config: &Config| match &self.officer_editor {
-            Some(editor) => config.officers.get(editor.index).map(|o| o.character.clone()),
-            None => Some(config.character.clone()),
+        let seat = self.seat();
+        let build = |config: &Config| match seat {
+            Seat::Founder => Some(config.founder.character.clone()),
+            Seat::Court(index) => config.officers.get(index).map(|o| o.character.clone()),
         };
         let undone = build(&undone);
         while self.popup_history.len() > 1
@@ -3780,25 +3638,20 @@ impl Editor {
             return;
         };
         self.config = previous;
-        // Name boxes hold their own text; show the restored names.
-        match &self.officer_editor {
-            Some(editor) => {
-                let officer = &self.config.officers[editor.index];
-                for (input, name) in editor
-                    .names
-                    .iter()
-                    .zip([officer.surname.clone(), officer.forename.clone()])
-                {
-                    input.update(cx, |input, cx| input.set_value(name, window, cx));
-                }
+        // Name boxes hold their own text; show the restored names. The founder's portrait
+        // can also have retitled the faction.
+        if let Some(editor) = &self.officer_editor {
+            let officer = self.config.member(editor.seat);
+            for (input, name) in editor
+                .names
+                .iter()
+                .zip([officer.surname.clone(), officer.forename.clone()])
+            {
+                input.update(cx, |input, cx| input.set_value(name, window, cx));
             }
-            None => {
-                let config = self.config.clone();
-                self.set_name(NameField::Faction, config.sect_name.clone(), window, cx);
-                self.sync_founder_fields(&config, window, cx);
-                // Typing a sect name clears the faction; keep the restored one.
-                self.config.faction_key = config.faction_key;
-            }
+        }
+        if self.seat() == Seat::Founder {
+            self.show_faction_name(self.config.sect_name.clone(), window, cx);
         }
         if matches!(self.popup, Some((Popup::Portrait, _))) {
             self.restore_portrait_source(cx);
@@ -3848,10 +3701,11 @@ impl Editor {
                     .flex_1()
                     .min_h_0()
                     .overflow_y_scroll()
-                    .child(match self.officer_editor.as_ref() {
-                        Some(editor) => self.officer_details(editor, cx),
-                        None => self.founder_identity(cx),
-                    })
+                    .children(
+                        self.officer_editor
+                            .as_ref()
+                            .map(|editor| self.officer_details(editor, cx)),
+                    )
                     .into_any_element(),
             ),
             Popup::Equipment(slot) => (
@@ -4696,6 +4550,7 @@ impl Editor {
         let site = self.starting_site();
         let portrait_packs: std::collections::BTreeSet<_> = self
             .config
+            .founder
             .portrait_pack
             .iter()
             .chain(
@@ -4708,7 +4563,7 @@ impl Editor {
             .collect();
         let class = CLASSES
             .iter()
-            .find(|class| class.0 == self.config.subtype)
+            .find(|class| class.0 == self.config.founder.subtype)
             .unwrap_or(&CLASSES[0]);
         let packs = trom::packs(&self.workshop);
         let compatibility = if packs.is_ok() {
@@ -4723,7 +4578,7 @@ impl Editor {
                     .child(panel().gap_3()
                         .child(self.heading("Campaign", 28.))
                         .child(summary_line("Faction", self.config.sect_name.clone()))
-                        .child(summary_line("Founder", format!("{} {} · {} · Age {}", self.config.surname, self.config.forename, class.1, self.config.founder_age)))
+                        .child(summary_line("Founder", format!("{} · {} · Age {}", self.config.founder.name(), class.1, self.config.founder_age())))
                         .child(summary_line("Settlement", site.map_or_else(|| "Choose a starting settlement".into(), |site| format!("{} · {}", site.name, site.owner_label()))))
                         .when_some(self.config.warlord(), |panel, entry| panel.child(summary_line("Playstyle", format!("{} · {}", entry.name, entry.focus))))
                         .child(summary_line("Victory", self.config.variant.objective().to_owned()))
@@ -4841,7 +4696,7 @@ impl Editor {
         let (message, tone) = self
             .officer_notice
             .as_ref()
-            .filter(|_| matches!(self.page, Page::Officers | Page::Founder | Page::Library))
+            .filter(|_| matches!(self.page, Page::Officers | Page::Library))
             .map_or(
                 (message, if self.exported.is_some() { JADE } else { MUTED }),
                 |(message, tone)| (message.clone(), *tone),
@@ -4895,8 +4750,14 @@ impl Editor {
                 }))
                 .child(match self.page {
                     Page::Identity => "Roster →",
-                    Page::Founder => "Done editing founder",
+                    Page::Officers if self.character_read_only() => "Back to roster",
                     Page::Officers if self.officer_editor.is_some() => "Done editing officer",
+                    Page::Officers | Page::Library
+                        if self.officer_editor.is_none()
+                            && self.court_view == CourtView::HistoricalTemplate =>
+                    {
+                        "Back to library"
+                    }
                     Page::Officers if self.court_view != CourtView::Roster => {
                         "Back to roster"
                     }
@@ -4911,9 +4772,14 @@ impl Editor {
                 .on_click(cx.listener(
                     move |this, _, window, cx| match this.page {
                         Page::Identity => this.change_page(Page::Officers, window, cx),
-                        Page::Founder => this.leave_character(Leave::Back, window, cx),
                         Page::Officers if this.officer_editor.is_some() => {
                             this.leave_character(Leave::Back, window, cx)
+                        }
+                        Page::Officers | Page::Library
+                            if this.officer_editor.is_none()
+                                && this.court_view == CourtView::HistoricalTemplate =>
+                        {
+                            this.open_officer_library(window, cx)
                         }
                         Page::Officers if this.court_view != CourtView::Roster => {
                             this.return_to_officers(window, cx)
@@ -5040,13 +4906,14 @@ impl Render for Editor {
         }
         let content = match self.page {
             Page::Identity => self.identity(window, cx),
-            Page::Founder => self.character_editor(window, cx),
             Page::Officers if self.officer_editor.is_some() => self.character_editor(window, cx),
             Page::Officers => self.officers(cx),
             Page::Relationships => self.relationships(cx),
             Page::Settlement => self.settlement(window, cx),
             Page::Review => self.review(cx),
             Page::Library if self.officer_editor.is_some() => self.character_editor(window, cx),
+            // The historical picker behind the library's "Copy historical".
+            Page::Library if self.court_view == CourtView::HistoricalTemplate => self.officers(cx),
             Page::Library => self.officer_library(cx),
         };
         let popup = self

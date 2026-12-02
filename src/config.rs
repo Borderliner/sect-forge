@@ -286,6 +286,13 @@ impl Officer {
     }
 }
 
+/// Where an officer sits in a project: the founder's seat or a court seat.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum Seat {
+    Founder,
+    Court(usize),
+}
+
 #[derive(Clone, Copy, Debug, Default, PartialEq, Eq, Serialize, Deserialize)]
 #[serde(rename_all = "lowercase")]
 pub enum Variant {
@@ -314,21 +321,13 @@ impl Variant {
 }
 
 #[derive(Clone, Debug, Deserialize, Serialize)]
-#[serde(rename_all = "camelCase")]
+#[serde(rename_all = "camelCase", from = "ConfigFile")]
 pub struct Config {
     pub sect_name: String,
-    pub forename: String,
-    pub surname: String,
-    #[serde(default = "default_founder_age")]
-    pub founder_age: u8,
-    #[serde(default, skip_serializing_if = "String::is_empty")]
-    pub founder_title: String,
-    #[serde(default, skip_serializing_if = "std::ops::Not::not")]
-    pub legendary_founder: bool,
-    #[serde(default, skip_serializing_if = "BTreeMap::is_empty")]
-    pub founder_attributes: BTreeMap<Attribute, u16>,
-    #[serde(flatten)]
-    pub character: CharacterBuild,
+    /// The faction leader: an officer like the rest, in the founder's seat. "Make founder"
+    /// swaps another officer into it.
+    pub founder: Officer,
+    /// The court: every officer other than the founder.
     #[serde(default, skip_serializing_if = "Vec::is_empty")]
     pub officers: Vec<Officer>,
     #[serde(default, skip_serializing_if = "BTreeSet::is_empty")]
@@ -355,6 +354,91 @@ pub struct Config {
     pub warlord: Option<String>,
 }
 
+/// A project file, current or from before the founder was stored as an officer, when
+/// the founder's name, age, title and build sat at the top level.
+#[derive(Deserialize)]
+#[serde(rename_all = "camelCase")]
+struct ConfigFile {
+    sect_name: String,
+    #[serde(default)]
+    founder: Option<Officer>,
+    #[serde(default)]
+    forename: String,
+    #[serde(default)]
+    surname: String,
+    #[serde(default = "default_founder_age")]
+    founder_age: u8,
+    #[serde(default)]
+    founder_title: String,
+    #[serde(default)]
+    legendary_founder: bool,
+    #[serde(default)]
+    founder_attributes: BTreeMap<Attribute, u16>,
+    #[serde(flatten)]
+    character: CharacterBuild,
+    #[serde(default)]
+    officers: Vec<Officer>,
+    #[serde(default)]
+    historical_officers: BTreeSet<String>,
+    #[serde(default)]
+    adult_historical_recruits: bool,
+    #[serde(default)]
+    relationships: Vec<crate::relationships::Relationship>,
+    primary_colour: String,
+    secondary_colour: String,
+    #[serde(default)]
+    faction_key: Option<String>,
+    #[serde(default = "default_region", alias = "cityRegion")]
+    start_region: String,
+    #[serde(default = "enabled")]
+    sect_mode: bool,
+    #[serde(default)]
+    trom_compat: bool,
+    #[serde(default)]
+    expanded_compat: bool,
+    #[serde(default)]
+    variant: Variant,
+    #[serde(default)]
+    warlord: Option<String>,
+}
+
+impl From<ConfigFile> for Config {
+    fn from(file: ConfigFile) -> Self {
+        let founder = file.founder.unwrap_or_else(|| {
+            // Older projects kept no gender for the founder; it came from the portrait.
+            let female = file.character.portrait_model == Some(PortraitModel::Female);
+            Officer {
+                forename: file.forename,
+                surname: file.surname,
+                title: file.founder_title,
+                character: file.character,
+                legendary: file.legendary_founder,
+                attributes: file.founder_attributes,
+                female,
+                age: Some(file.founder_age),
+                starting_rank: None,
+            }
+        });
+        Self {
+            sect_name: file.sect_name,
+            founder,
+            officers: file.officers,
+            historical_officers: file.historical_officers,
+            adult_historical_recruits: file.adult_historical_recruits,
+            relationships: file.relationships,
+            primary_colour: file.primary_colour,
+            secondary_colour: file.secondary_colour,
+            faction_key: file.faction_key,
+            start_region: file.start_region,
+            sect_mode: file.sect_mode,
+            trom_compat: file.trom_compat,
+            expanded_compat: file.expanded_compat,
+            variant: file.variant,
+            warlord: file.warlord,
+        }
+    }
+}
+
 fn default_founder_age() -> u8 {
     MIN_FOUNDER_AGE
 }
@@ -369,32 +453,23 @@ fn enabled() -> bool {
     true
 }
 
-impl std::ops::Deref for Config {
-    type Target = CharacterBuild;
-    fn deref(&self) -> &Self::Target {
-        &self.character
-    }
-}
-
-impl std::ops::DerefMut for Config {
-    fn deref_mut(&mut self) -> &mut Self::Target {
-        &mut self.character
-    }
-}
-
 impl Default for Config {
     fn default() -> Self {
         Self {
             sect_name: "White Lotus".into(),
-            forename: "Lian".into(),
-            surname: "Shen".into(),
-            founder_age: default_founder_age(),
-            founder_title: String::new(),
-            legendary_founder: false,
-            founder_attributes: BTreeMap::new(),
-            character: CharacterBuild {
-                art_set: BASE_ART.into(),
-                ..Default::default()
+            founder: Officer {
+                forename: "Lian".into(),
+                surname: "Shen".into(),
+                title: String::new(),
+                character: CharacterBuild {
+                    art_set: BASE_ART.into(),
+                    ..Default::default()
+                },
+                legendary: false,
+                attributes: BTreeMap::new(),
+                female: false,
+                age: Some(default_founder_age()),
+                starting_rank: None,
             },
             officers: Vec::new(),
             historical_officers: BTreeSet::new(),
@@ -560,38 +635,38 @@ impl Config {
         self.officers.len() + self.historical_officers.len()
     }
 
-    #[cfg(any(feature = "desktop", test))]
-    pub(crate) fn founder_as_officer(&self, female: bool) -> Officer {
-        let mut character = self.character.clone();
-        if character.art_set.is_empty() {
-            character.art_set = BASE_ART.into();
-        }
-        Officer {
-            forename: self.forename.clone(),
-            surname: self.surname.clone(),
-            title: self.founder_title.clone(),
-            character,
-            legendary: self.legendary_founder,
-            attributes: self.founder_attributes.clone(),
-            female,
-            age: Some(self.founder_age),
-            starting_rank: None,
+    /// The founder's starting age.
+    pub(crate) fn founder_age(&self) -> u8 {
+        self.founder.age.unwrap_or(DEFAULT_OFFICER_AGE)
+    }
+
+    /// The officer in a seat.
+    pub(crate) fn member(&self, seat: Seat) -> &Officer {
+        match seat {
+            Seat::Founder => &self.founder,
+            Seat::Court(index) => &self.officers[index],
         }
     }
 
+    pub(crate) fn member_mut(&mut self, seat: Seat) -> &mut Officer {
+        match seat {
+            Seat::Founder => &mut self.founder,
+            Seat::Court(index) => &mut self.officers[index],
+        }
+    }
+
+    /// Makes `officer` the founder. With `index`, they come from that court seat, which the
+    /// former founder takes; without, they are new to the project and the former founder
+    /// joins the court. Relationships follow the people.
     #[cfg(any(feature = "desktop", test))]
-    pub(crate) fn make_founder(
-        &mut self,
-        officer: Officer,
-        index: Option<usize>,
-        female: bool,
-    ) -> Result<()> {
+    pub(crate) fn make_founder(&mut self, officer: Officer, index: Option<usize>) -> Result<()> {
         use crate::relationships::Person;
 
         let mut officer = officer;
         officer.validate()?;
-        let officer = officer.with_founder_defaults();
-        let mut former_founder = self.founder_as_officer(female);
+        let mut officer = officer.with_founder_defaults();
+        officer.starting_rank = None;
+        let mut former_founder = self.founder.clone();
         former_founder.validate()?;
         let former_slot = if let Some(index) = index {
             *self
@@ -617,55 +692,35 @@ impl Config {
                 }
             }
         }
-        self.set_founder(officer);
+        self.founder = officer;
         Ok(())
-    }
-
-    /// Puts `officer`'s name, build and attributes on the founder, leaving the court as it
-    /// is.
-    #[cfg(any(feature = "desktop", test))]
-    pub(crate) fn set_founder(&mut self, officer: Officer) {
-        self.forename = officer.forename;
-        self.surname = officer.surname;
-        self.founder_title = officer.title;
-        self.character = officer.character;
-        self.legendary_founder = officer.legendary;
-        self.founder_attributes = officer.attributes;
-        self.founder_age = officer.age.unwrap_or(DEFAULT_OFFICER_AGE);
     }
 
     /// Points portrait packs saved on another system (such as Windows `C:\\` paths) at the
     /// matching files on this machine.
     pub fn resolve_pack_paths(&mut self) {
-        self.character.resolve_pack_paths();
+        self.founder.character.resolve_pack_paths();
         for officer in &mut self.officers {
             officer.character.resolve_pack_paths();
         }
     }
 
     pub fn validated(mut self) -> Result<Self> {
+        self.sect_name = self.sect_name.trim().to_owned();
         ensure!(
-            (MIN_FOUNDER_AGE..=MAX_FOUNDER_AGE).contains(&self.founder_age),
-            "Founder age must be between {MIN_FOUNDER_AGE} and {MAX_FOUNDER_AGE}."
+            (1..=64).contains(&self.sect_name.chars().count())
+                && !self.sect_name.chars().any(char::is_control),
+            "Faction name must contain 1 to 64 printable characters."
         );
-        for (label, value) in [
-            ("Faction name", &mut self.sect_name),
-            ("Given name", &mut self.forename),
-            ("Family name", &mut self.surname),
-        ] {
-            *value = value.trim().to_owned();
-            ensure!(
-                (1..=64).contains(&value.chars().count()) && !value.chars().any(char::is_control),
-                "{label} must contain 1 to 64 printable characters."
-            );
+        // The founder is an officer; only their age is required and their rank unused.
+        self.founder.age.get_or_insert(DEFAULT_OFFICER_AGE);
+        self.founder.starting_rank = None;
+        if self.founder.art_set.is_empty() {
+            self.founder.art_set = BASE_ART.into();
         }
-        validate_title(&mut self.founder_title)?;
-        ensure!(
-            self.founder_attributes
-                .values()
-                .all(|value| (MIN_ATTRIBUTE..=MAX_ATTRIBUTE).contains(value)),
-            "Base attributes must be between {MIN_ATTRIBUTE} and {MAX_ATTRIBUTE}."
-        );
+        self.founder
+            .validate()
+            .with_context(|| format!("{}: invalid founder details", self.founder.name()))?;
         ensure!(
             self.officer_count() <= MAX_OFFICERS,
             "Choose up to {MAX_OFFICERS} roster officers."
@@ -717,14 +772,7 @@ impl Config {
             self.variant != Variant::Warlord || self.warlord().is_some(),
             "Choose a 190 CE warlord playstyle."
         );
-        ensure!(
-            CLASSES.iter().any(|class| class.0 == self.subtype),
-            "Choose a founder class."
-        );
-        if self.art_set.is_empty() {
-            self.art_set = BASE_ART.into();
-        }
-        ensure!(ART_SET.is_match(&self.art_set), "Invalid portrait art set.");
+        ensure!(ART_SET.is_match(&self.founder.art_set), "Invalid portrait art set.");
         ensure!(
             !self.trom_compat || !self.expanded_compat,
             "Choose either TROM or 190 Expanded as the campaign base."
@@ -733,7 +781,6 @@ impl Config {
             self.expanded_compat || self.settlement().is_some(),
             "Choose an eligible starting settlement."
         );
-        self.character.validate()?;
         Ok(self)
     }
 }
@@ -867,13 +914,11 @@ mod tests {
     use crate::relationships::{Person, Relationship, Tie};
 
     #[test]
-    fn promotion_swaps_builds_and_keeps_directed_relationships() -> Result<()> {
-        let mut config = Config {
-            founder_title: "Keeper of the Seal".into(),
-            founder_age: 72,
-            ..Config::default()
-        };
-        let former_founder = config.founder_as_officer(false);
+    fn promotion_swaps_officers_and_keeps_directed_relationships() -> Result<()> {
+        let mut config = Config::default();
+        config.founder.title = "Keeper of the Seal".into();
+        config.founder.age = Some(72);
+        let former_founder = config.founder.clone();
         let mut officer = former_founder.clone();
         officer.forename = "Yan".into();
         officer.title = "Jade Strategist".into();
@@ -904,16 +949,16 @@ mod tests {
             },
         ];
         let original_links = config.relationships.clone();
-        config.make_founder(officer.clone(), Some(0), false)?;
-        assert_eq!(config.founder_as_officer(true), officer);
+        config.make_founder(officer.clone(), Some(0))?;
+        assert_eq!(config.founder, officer);
         assert_eq!(config.officers, vec![former_founder.clone()]);
         assert_eq!(config.relationships[0].first, Person::Officer(0));
         assert_eq!(config.relationships[0].second, Person::Founder);
         assert_eq!(config.relationships[1].first, historical);
         assert_eq!(config.relationships[1].second, Person::Founder);
 
-        config.make_founder(former_founder.clone(), Some(0), true)?;
-        assert_eq!(config.founder_as_officer(false), former_founder);
+        config.make_founder(former_founder.clone(), Some(0))?;
+        assert_eq!(config.founder, former_founder);
         assert_eq!(config.officers, vec![officer]);
         assert_eq!(config.relationships, original_links);
         config.validated()?;
@@ -923,7 +968,7 @@ mod tests {
     #[test]
     fn imported_founder_gets_defaults_and_keeps_old_founders_ties() -> Result<()> {
         let mut config = Config::default();
-        let old = config.founder_as_officer(false);
+        let old = config.founder.clone();
         let officer = Officer {
             starting_rank: None,
             forename: "Yue".into(),
@@ -939,21 +984,61 @@ mod tests {
             second: Person::Founder,
         });
         config.historical_officers = (0..MAX_OFFICERS).map(|i| format!("recruit_{i}")).collect();
-        assert!(config.make_founder(officer.clone(), None, false).is_err());
-        assert_eq!(config.founder_as_officer(false), old);
+        assert!(config.make_founder(officer.clone(), None).is_err());
+        assert_eq!(config.founder, old);
         assert!(config.officers.is_empty());
 
         config.historical_officers.pop_last();
-        config.make_founder(officer, None, false)?;
+        config.make_founder(officer, None)?;
         assert_eq!(config.officer_count(), MAX_OFFICERS);
-        assert_eq!(config.founder_age, DEFAULT_OFFICER_AGE);
+        assert_eq!(config.founder_age(), DEFAULT_OFFICER_AGE);
         assert_eq!(
-            config.art_set,
+            config.founder.art_set,
             "3k_main_art_set_historical_zheng_jiang_general"
         );
         assert_eq!(config.officers, vec![old]);
         assert_eq!(config.relationships[0].first, other);
         assert_eq!(config.relationships[0].second, Person::Officer(0));
+        Ok(())
+    }
+
+    #[test]
+    fn older_projects_load_their_founder_as_an_officer() -> Result<()> {
+        let config: Config = serde_json::from_str(
+            r#"{
+                "sectName": "Jade Crane",
+                "forename": "Rui",
+                "surname": "Lin",
+                "founderAge": 33,
+                "founderTitle": "Crane Master",
+                "legendaryFounder": true,
+                "founderAttributes": {"cunning": 90},
+                "artSet": "3k_main_art_set_generic_female_01_general_water_strategist",
+                "portraitModel": "female",
+                "subtype": "3k_general_water",
+                "startingTraits": ["trait"],
+                "officers": [{"forename": "Bo", "surname": "Wu", "subtype": "3k_general_fire"}],
+                "primaryColour": "A34434",
+                "secondaryColour": "D3AD6C"
+            }"#,
+        )?;
+        let founder = &config.founder;
+        assert_eq!((founder.forename.as_str(), founder.surname.as_str()), ("Rui", "Lin"));
+        assert_eq!(founder.title, "Crane Master");
+        assert_eq!(founder.age, Some(33));
+        assert!(founder.legendary && founder.female);
+        assert_eq!(founder.attributes[&Attribute::Cunning], 90);
+        assert_eq!(founder.subtype, "3k_general_water");
+        assert_eq!(founder.starting_traits, ["trait"]);
+        assert_eq!(config.officers.len(), 1);
+
+        // Saved again, the founder is written as an officer and reads back the same.
+        let saved = serde_json::to_value(&config)?;
+        assert!(saved.get("forename").is_none());
+        assert_eq!(saved["founder"]["forename"], "Rui");
+        let reloaded: Config = serde_json::from_value(saved)?;
+        assert_eq!(reloaded.founder, config.founder);
+        assert_eq!(reloaded.officers, config.officers);
         Ok(())
     }
 }

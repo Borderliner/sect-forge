@@ -78,35 +78,20 @@ pub(super) const SHEET_DETAILS_WIDTH: f32 = STATS_WIDTH + STATS_GAP + TRAITS_WID
 
 impl Editor {
     fn current_attributes(&self) -> Result<StartingAttributes, String> {
-        match &self.officer_editor {
-            Some(editor) => self.officer_attributes(&self.config.officers[editor.index]),
-            None => self.attributes_for(
-                self.character(),
-                None,
-                self.config.legendary_founder,
-                &self.config.founder_attributes,
-            ),
-        }
+        self.officer_attributes(self.member(), self.seat() == super::Seat::Founder)
     }
 
-    /// The founder's starting attributes, as the editor previews them.
-    pub(super) fn founder_attributes(&self) -> Result<StartingAttributes, String> {
-        self.attributes_for(
-            &self.config.character,
-            None,
-            self.config.legendary_founder,
-            &self.config.founder_attributes,
-        )
-    }
-
-    /// Starting attributes of a starting officer, as the editor previews them.
+    /// An officer's starting attributes, as the editor previews them. The game starts the
+    /// founder from the faction leader's template and court officers from a generic
+    /// officer's, so the seat matters.
     pub(super) fn officer_attributes(
         &self,
         officer: &crate::config::Officer,
+        founder: bool,
     ) -> Result<StartingAttributes, String> {
         self.attributes_for(
             &officer.character,
-            Some(officer.female),
+            (!founder).then_some(officer.female),
             officer.legendary,
             &officer.attributes,
         )
@@ -142,26 +127,16 @@ impl Editor {
     /// The header above the character tabs, laid out like the in-game character panel:
     /// portrait, class, name, career, attributes with bars, and traits.
     pub(super) fn character_sheet(&self, cx: &mut Context<Self>) -> Div {
-        let (name, legendary) = match &self.officer_editor {
-            Some(editor) => {
-                let officer = &self.config.officers[editor.index];
-                (
-                    format!("{} {}", officer.surname, officer.forename),
-                    officer.legendary,
-                )
-            }
-            None => (
-                format!("{} {}", self.config.surname, self.config.forename),
-                self.config.legendary_founder,
-            ),
-        };
+        let officer = self.member();
+        let (name, legendary) = (officer.name(), officer.legendary);
         let character = self.character();
         let class = CLASSES
             .iter()
             .find(|class| class.0 == character.subtype)
             .map_or("Unknown class", |class| class.1);
         let mut role = String::new();
-        if self.officer_editor.is_none() {
+        // In a project the founder is marked; a library officer has no seat to show.
+        if self.seat() == super::Seat::Founder && self.library_edit.is_none() {
             role.push_str("Founder · ");
         }
         if legendary {
@@ -177,6 +152,7 @@ impl Editor {
             found.map_or_else(|| "Unavailable career".to_owned(), |career| career.title.clone())
         });
         let career_key = found.map(|career| career.key.clone());
+        let read_only = self.character_read_only();
         // As in the game: a large portrait underneath, the equipment column overlapping its
         // left edge, and the character's details to its right. Traits sit beside the stats.
         let factor = self.text_size.factor();
@@ -217,8 +193,12 @@ impl Editor {
                                     .text_size(ui_length(12.))
                                     .text_color(rgb(PAPER)),
                             )
-                            .child(self.legendary_radio(legendary, cx))
-                            .child(self.class_picker(cx))
+                            // The view-only sheet has no switches; the role text above
+                            // already names the class and legendary status.
+                            .when(!read_only, |row| {
+                                row.child(self.legendary_radio(legendary, cx))
+                                    .child(self.class_picker(cx))
+                            })
                             // Breathing room between the class buttons and the name.
                             .pb_3(),
                     )
@@ -232,16 +212,18 @@ impl Editor {
                                 28.,
                                 if legendary { LEGENDARY_GOLD } else { PAPER },
                             ))
-                            .child(
-                                control("edit-details", false)
-                                    .h(ui_length(22.))
-                                    .px_2()
-                                    .text_size(ui_length(11.))
-                                    .child("Edit")
-                                    .on_click(cx.listener(|this, _, window, cx| {
-                                        this.open_popup(super::Popup::Details, window, cx)
-                                    })),
-                            ),
+                            .when(!read_only, |row| {
+                                row.child(
+                                    control("edit-details", false)
+                                        .h(ui_length(22.))
+                                        .px_2()
+                                        .text_size(ui_length(11.))
+                                        .child("Edit")
+                                        .on_click(cx.listener(|this, _, window, cx| {
+                                            this.open_popup(super::Popup::Details, window, cx)
+                                        })),
+                                )
+                            }),
                     )
                     .child(
                         row_ui()
@@ -270,16 +252,18 @@ impl Editor {
                                 )
                             }),
                             )
-                            .child(
-                                control("edit-career", false)
-                                    .h(ui_length(22.))
-                                    .px_2()
-                                    .text_size(ui_length(11.))
-                                    .child("Edit")
-                                    .on_click(cx.listener(|this, _, window, cx| {
-                                        this.open_popup(super::Popup::Career, window, cx)
-                                    })),
-                            ),
+                            .when(!read_only, |row| {
+                                row.child(
+                                    control("edit-career", false)
+                                        .h(ui_length(22.))
+                                        .px_2()
+                                        .text_size(ui_length(11.))
+                                        .child("Edit")
+                                        .on_click(cx.listener(|this, _, window, cx| {
+                                            this.open_popup(super::Popup::Career, window, cx)
+                                        })),
+                                )
+                            }),
                     )
                     .child(
                         row_ui()
@@ -309,11 +293,12 @@ impl Editor {
         let art = self
             .assigned_portrait(character)
             .and_then(|(portrait, gallery)| gallery.image(portrait, armour));
+        let read_only = self.character_read_only();
         div()
             .id("sheet-portrait")
             .relative()
             .size_full()
-            .cursor_pointer()
+            .when(!read_only, |portrait| portrait.cursor_pointer())
             .child(
                 div()
                     .absolute()
@@ -332,12 +317,15 @@ impl Editor {
                             .child(caption("Choose portrait"))
                     }),
             )
-            .tooltip(|window, cx| {
-                gpui_component::tooltip::Tooltip::new("Change portrait").build(window, cx)
+            .when(!read_only, |portrait| {
+                portrait
+                    .tooltip(|window, cx| {
+                        gpui_component::tooltip::Tooltip::new("Change portrait").build(window, cx)
+                    })
+                    .on_click(cx.listener(|this, _, window, cx| {
+                        this.open_popup(super::Popup::Portrait, window, cx);
+                    }))
             })
-            .on_click(cx.listener(|this, _, window, cx| {
-                this.open_popup(super::Popup::Portrait, window, cx);
-            }))
     }
 
     /// A switch for legendary status. Hovering explains what it does.
@@ -365,13 +353,8 @@ impl Editor {
             .rounded_full()
             .child(dot(if legendary { 0xd1e5c2 } else { 0x989c90 }, 13.))
             .on_click(cx.listener(|this, _, _, cx| {
-                match this.officer_editor.as_ref().map(|e| e.index) {
-                    Some(index) => {
-                        let officer = &mut this.config.officers[index];
-                        officer.legendary = !officer.legendary;
-                    }
-                    None => this.config.legendary_founder = !this.config.legendary_founder,
-                }
+                let officer = this.member_mut();
+                officer.legendary = !officer.legendary;
                 this.edited(cx);
             }))
             .tooltip(super::hover_card::Note::new(description).builder())
@@ -386,6 +369,7 @@ impl Editor {
         let worn = self.worn_equipment();
         let catalog = self.equipment_catalog().ok();
         let editor = cx.weak_entity();
+        let read_only = self.character_read_only();
         // As in the game, the column sits low, ending level with the bottom of the sheet.
         col()
             .w(px(SLOT_COLUMN_WIDTH * factor))
@@ -410,7 +394,7 @@ impl Editor {
                     .group(SharedString::from(format!("slot-{slot}")))
                     .w_full()
                     .items_center()
-                    .cursor_pointer()
+                    .when(!read_only, |button| button.cursor_pointer())
                     // The portrait lies underneath; keep its click and hover card from
                     // firing through the button.
                     .occlude()
@@ -436,6 +420,9 @@ impl Editor {
                     })
                     .on_click(cx.listener(move |this, _, window, cx| {
                         cx.stop_propagation();
+                        if this.character_read_only() {
+                            return;
+                        }
                         this.slot = slot;
                         this.equipment_filters.eligible_only();
                         this.open_popup(super::Popup::Equipment(slot), window, cx);
@@ -588,7 +575,7 @@ impl Editor {
                                             )
                                         }),
                                 )
-                                .child(if editable {
+                                .child(if editable && !self.character_read_only() {
                                     self.attribute_value(i, value, cx)
                                 } else {
                                     div()
@@ -647,7 +634,10 @@ impl Editor {
         if self.editing_attribute != Some(i) {
             return;
         }
-        let input = self.active_attribute_inputs()[i].clone();
+        let Some(input) = self.active_attribute_inputs().map(|inputs| inputs[i].clone()) else {
+            self.editing_attribute = None;
+            return;
+        };
         let parse = |value: &str| {
             value
                 .parse::<u16>()
@@ -656,23 +646,11 @@ impl Editor {
         };
         let value = input.read(cx).value().to_string();
         let attribute = Attribute::ALL[i];
-        let index = self.officer_editor.as_ref().map(|editor| editor.index);
-        let attributes = match index {
-            Some(index) => self
-                .config
-                .officers
-                .get_mut(index)
-                .map(|officer| &mut officer.attributes),
-            None => Some(&mut self.config.founder_attributes),
-        };
-        let Some(attributes) = attributes else {
-            self.editing_attribute = None;
-            return;
-        };
+        let original = self.attribute_edit_original.clone();
+        let attributes = &mut self.member_mut().attributes;
         if revert {
             // Typing already stored each valid value, and setting the box's text sends no
             // change event, so put the original back in the character as well.
-            let original = self.attribute_edit_original.clone();
             match parse(&original) {
                 Some(value) => {
                     attributes.insert(attribute, value);
@@ -700,7 +678,9 @@ impl Editor {
     /// The value at the end of an attribute bar. It shows the total; clicking it edits the
     /// base value, with the class default as the field's hint.
     fn attribute_value(&self, i: usize, value: f64, cx: &mut Context<Self>) -> AnyElement {
-        if self.editing_attribute == Some(i) {
+        if self.editing_attribute == Some(i)
+            && let Some(inputs) = self.active_attribute_inputs()
+        {
             return div()
                 .w(ui_length(56.))
                 .flex_shrink_0()
@@ -714,7 +694,7 @@ impl Editor {
                 .on_mouse_down_out(cx.listener(move |this, _, window, cx| {
                     this.finish_attribute_edit(i, false, window, cx);
                 }))
-                .child(Input::new(&self.active_attribute_inputs()[i]).small())
+                .child(Input::new(&inputs[i]).small())
                 .into_any_element();
         }
         div()
@@ -732,11 +712,14 @@ impl Editor {
             .child(format!("{value}"))
             .on_click(cx.listener(move |this, _, window, cx| {
                 cx.stop_propagation();
+                let Some(input) = this.active_attribute_inputs().map(|inputs| inputs[i].clone())
+                else {
+                    return;
+                };
                 this.editing_attribute = Some(i);
                 let hint = this
                     .default_attributes()
                     .map_or_else(|| "Auto".to_owned(), |defaults| defaults[i].to_string());
-                let input = this.active_attribute_inputs()[i].clone();
                 this.attribute_edit_original = input.read(cx).value().to_string();
                 input.update(cx, |input, cx| {
                     input.set_placeholder(hint, window, cx);
@@ -749,7 +732,12 @@ impl Editor {
 
     /// The character's starting traits. Hovering one shows its details.
     fn trait_column(&self, cx: &mut Context<Self>) -> Div {
-        self.trait_list(&self.character().starting_traits, true, "sheet", cx)
+        self.trait_list(
+            &self.character().starting_traits,
+            !self.character_read_only(),
+            "sheet",
+            cx,
+        )
     }
 
     /// Traits as the character sheet lists them; hovering one shows its card. With

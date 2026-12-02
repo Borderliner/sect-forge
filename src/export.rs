@@ -91,8 +91,8 @@ pub fn build(game: &Game, config: Config, output: &Path, report: impl Fn(&str)) 
     .context("Choose an eligible starting settlement in the selected 190 CE campaign.")?;
     let mut pack = game::new_pack(&filename);
     let template = game::template()?;
-    let class = if config.subtype != CLASSES[0].0 {
-        Some(class_details(&game.pack, config.element())?)
+    let class = if config.founder.subtype != CLASSES[0].0 {
+        Some(class_details(&game.pack, config.founder.element())?)
     } else {
         None
     };
@@ -108,7 +108,7 @@ pub fn build(game: &Game, config: Config, output: &Path, report: impl Fn(&str)) 
         None
     };
     let characters =
-        std::iter::once(&config.character).chain(config.officers.iter().map(|o| &o.character));
+        std::iter::once(&config.founder.character).chain(config.officers.iter().map(|o| &o.character));
     let trom_packs = if config.trom_compat {
         report("Reading TROM 5.2 campaign");
         let parts = trom::packs(&game::workshop_packs())?;
@@ -144,7 +144,7 @@ pub fn build(game: &Game, config: Config, output: &Path, report: impl Fn(&str)) 
             BTreeMap::new()
         };
         let mut trees = skill_trees::SkillTrees::default();
-        trees.copy(catalog, &config.character, &founder_key, 1, BTreeMap::new())?;
+        trees.copy(catalog, &config.founder.character, &founder_key, 1, BTreeMap::new())?;
         for (index, officer) in config.officers.iter().enumerate() {
             let rank = officer.starting_rank.unwrap_or(1);
             let balances = officer
@@ -250,7 +250,7 @@ pub fn build(game: &Game, config: Config, output: &Path, report: impl Fn(&str)) 
                 format!("Apply {}’s {} campaign playstyle", warlord.name, mode.key())
             })?;
         }
-        if let Some(project) = config.skill_trees.get(&mode)
+        if let Some(project) = config.founder.skill_trees.get(&mode)
             && let Some(catalog) = &skill_catalog
         {
             generated = skill_trees::patch_founder(
@@ -383,12 +383,12 @@ fn character_artwork(
     let faction = config.key();
     let mut sources = BTreeMap::<_, Vec<_>>::new();
     sources
-        .entry(config.portrait_pack.as_deref())
+        .entry(config.founder.portrait_pack.as_deref())
         .or_default()
         .push((
             faction.clone(),
-            &config.character,
-            config.art_set.as_str(),
+            &config.founder.character,
+            config.founder.art_set.as_str(),
             None,
             0,
         ));
@@ -518,7 +518,7 @@ fn verify(original: &Pack, saved: &Pack, config: &Config, recruits: &RecruitCata
         ensure!(
             world.name(birth) == "DATE"
                 && birth.fields().first().and_then(|year| world.number(year))
-                    == Some(190 - u32::from(config.founder_age)),
+                    == Some(190 - u32::from(config.founder_age())),
             "The {} campaign has a different founder age from the project",
             mode.key()
         );
@@ -653,7 +653,7 @@ fn faction_rows(
     } else {
         None
     };
-    let element = config.element();
+    let element = config.founder.element();
     let separatists = format!("{BASE_KEY}_separatists");
     for (table, column) in TABLES {
         if playstyle.is_some()
@@ -781,8 +781,8 @@ fn faction_rows(
                 "character_generation_templates" => {
                     set(row, "art_set_override", art.key.as_str());
                     set(row, "is_male", art.is_male);
-                    set(row, "unique", config.legendary_founder);
-                    set(row, "subtype", config.subtype.as_str());
+                    set(row, "unique", config.founder.legendary);
+                    set(row, "subtype", config.founder.subtype.as_str());
                     let voice = if art.is_male {
                         format!("vo_actor_group_generic_any_male_{element}_general")
                     } else {
@@ -804,17 +804,17 @@ fn faction_rows(
                         .into_iter()
                         .find(|mode| field(row, "game_mode") == mode.key())
                     {
-                        skill_trees::assign(row, &format!("{key}_leader"), &config.character, mode);
+                        skill_trees::assign(row, &format!("{key}_leader"), &config.founder.character, mode);
                     }
-                    if config.legendary_founder || !config.founder_attributes.is_empty() {
+                    if config.founder.legendary || !config.founder.attributes.is_empty() {
                         set_character_attributes(
                             game,
                             pack,
                             row,
                             &format!("{key}_founder"),
                             element,
-                            config.legendary_founder,
-                            &config.founder_attributes,
+                            config.founder.legendary,
+                            &config.founder.attributes,
                         )?;
                     }
                 }
@@ -850,7 +850,7 @@ fn faction_rows(
                     }
                     let colour = CLASSES
                         .iter()
-                        .find(|class| class.0 == config.subtype)
+                        .find(|class| class.0 == config.founder.subtype)
                         .unwrap()
                         .2;
                     set(
@@ -961,8 +961,8 @@ fn localization(config: &Config, site: &Settlement, key: &str) -> Localization {
     let name = &config.sect_name;
     let site = &site.name;
     let mut loc = BTreeMap::from([
-        ("names_name_1900000001".into(), config.forename.clone()),
-        ("names_name_1900000002".into(), config.surname.clone()),
+        ("names_name_1900000001".into(), config.founder.forename.clone()),
+        ("names_name_1900000002".into(), config.founder.surname.clone()),
         (
             "start_pos_factions_description_1900000000".into(),
             name.clone(),
@@ -981,10 +981,10 @@ fn localization(config: &Config, site: &Settlement, key: &str) -> Localization {
         ),
         (
             format!("frontend_faction_leaders_localised_subtitle_{key}_ruler"),
-            if config.founder_title.is_empty() {
+            if config.founder.title.is_empty() {
                 name.clone()
             } else {
-                config.founder_title.clone()
+                config.founder.title.clone()
             },
         ),
         (
@@ -1177,7 +1177,7 @@ fn starting_loadout(
     Vec<String>,
     Option<game::historical_builds::HistoricalBuilds>,
 )> {
-    let characters = std::iter::once((&config.forename, &config.character))
+    let characters = std::iter::once((&config.founder.forename, &config.founder.character))
         .chain(config.officers.iter().map(|o| (&o.forename, &o.character)));
     let has_traits = characters
         .clone()
@@ -1281,13 +1281,13 @@ fn scripts(
         .collect::<Vec<_>>()
         .join(", ")
     };
-    let traits = traits_for(&config.character);
+    let traits = traits_for(&config.founder.character);
     let campaign_traits = trait_keys
         .iter()
         .map(|key| format!("\"{key}\""))
         .collect::<Vec<_>>()
         .join(", ");
-    let equipment = equipment_for(&config.character);
+    let equipment = equipment_for(&config.founder.character);
     let mut rules = include_str!("script/sect_rules.lua").to_owned();
     let relationships = config
         .relationships
@@ -1361,10 +1361,10 @@ fn scripts(
         ("__FACTION_KEY__", key),
         ("__STARTING_TRAITS__", traits.as_str()),
         ("__CAMPAIGN_TRAITS__", campaign_traits.as_str()),
-        ("__FOUNDER_ELEMENT__", config.character.element()),
+        ("__FOUNDER_ELEMENT__", config.founder.character.element()),
         (
             "__STARTING_CAREER__",
-            config.starting_career.as_deref().unwrap_or(""),
+            config.founder.starting_career.as_deref().unwrap_or(""),
         ),
         ("__STARTING_OFFICERS__", officers.as_str()),
         ("__HISTORICAL_OFFICERS__", historical.as_str()),

@@ -91,10 +91,7 @@ fn choose(
 
 impl Editor {
     pub(super) fn character_starting_rank(&self) -> u8 {
-        self.officer_editor
-            .as_ref()
-            .and_then(|editor| self.config.officers[editor.index].starting_rank)
-            .unwrap_or(1)
+        self.member().starting_rank.unwrap_or(1)
     }
 
     pub(super) fn skill_catalog(&self) -> Result<&SkillCatalog, &str> {
@@ -117,10 +114,10 @@ impl Editor {
             Some(project) => catalog.preset(&project.preset, mode),
             None => catalog.default_preset(&build.subtype, mode),
         };
-        let editor_id = self.officer_editor.as_ref().map_or_else(
-            || "founder".to_owned(),
-            |officer| format!("officer-{}", officer.index),
-        );
+        let editor_id = match self.seat() {
+            crate::config::Seat::Founder => "founder".to_owned(),
+            crate::config::Seat::Court(index) => format!("officer-{index}"),
+        };
         let picker_id = format!("{editor_id}-{:p}-{}-{}", catalog, mode.key(), build.subtype);
         let mut presets = vec![Choice {
             key: String::new(),
@@ -281,6 +278,7 @@ impl Editor {
             |this, key, cx| {
                 this.skill_node = Some(key.to_owned());
                 this.set_results_page(0);
+                this.reveal_passes = super::lazy_cards::REVEAL_PASSES;
                 cx.notify();
             },
         );
@@ -322,9 +320,14 @@ impl Editor {
                 filters.matches(key, ability) && skill_matches(&query, catalog, key, skill)
             })
             .collect();
-        entries.sort_by_cached_key(|(key, skill)| (*key != current, skill.title.to_lowercase()));
+        // The current skill keeps its place by name; opening the popup scrolls to it. Ties
+        // sort by key so dedup sees each skill's copies side by side.
+        entries.sort_by_cached_key(|(key, skill)| (skill.title.to_lowercase(), *key));
         entries.dedup_by_key(|(key, _)| *key);
         let page = self.catalog_page(Catalog::Skills, entries.len());
+        let current_index = entries[page.range()]
+            .iter()
+            .position(|(key, _)| *key == current);
         // The selected skill panel takes about a third of the width.
         let columns_count = if window.viewport_size().width < px(1150. * self.text_size.factor()) {
             1
@@ -352,9 +355,12 @@ impl Editor {
                     self.skill_placeholder(key, skill)
                 }
             }))
-            .on_children_prepainted(self.skill_cards.track(
+            .on_children_prepainted(self.skill_cards.track_revealing(
                 entries[page.range()].iter().map(|(key, _)| (*key).to_owned()).collect(),
                 |editor| &mut editor.skill_cards,
+                current_index,
+                &self.results_scroll,
+                self.reveal_passes,
                 cx,
             ))
             .when(entries.is_empty(), |grid| {

@@ -49,16 +49,18 @@ impl Editor {
                     .text_size(ui_length(12.))
                     .text_color(rgb(PAPER)),
             )
-            .child(
-                control("edit-skill-tree", false)
-                    .h(ui_length(22.))
-                    .px_2()
-                    .text_size(ui_length(11.))
-                    .child("Edit")
-                    .on_click(cx.listener(|this, _, window, cx| {
-                        this.open_popup(Popup::Skills, window, cx)
-                    })),
-            );
+            .when(!self.character_read_only(), |header| {
+                header.child(
+                    control("edit-skill-tree", false)
+                        .h(ui_length(22.))
+                        .px_2()
+                        .text_size(ui_length(11.))
+                        .child("Edit")
+                        .on_click(cx.listener(|this, _, window, cx| {
+                            this.open_popup(Popup::Skills, window, cx)
+                        })),
+                )
+            });
         let Some((catalog, preset, saved)) = self.current_skill_tree() else {
             return col()
                 .pt_2()
@@ -166,7 +168,7 @@ impl Editor {
             }))
             .bg(rgb(INK))
             .overflow_hidden()
-            .cursor_pointer()
+            .when(!self.character_read_only(), |circle| circle.cursor_pointer())
             .child(
                 div()
                     .size_full()
