@@ -3118,8 +3118,24 @@ impl Editor {
             .h(px(height))
     }
 
+    /// The loading overlay's heading: what kind of work is running.
+    fn busy_title(&self) -> &'static str {
+        if self.exporting && !self.loading {
+            "Exporting"
+        } else {
+            "Loading"
+        }
+    }
+
     /// What is loading right now, if anything, in words for the loading overlay.
     fn busy_message(&self) -> Option<String> {
+        if self.exporting && !self.loading {
+            return Some(
+                self.export_status
+                    .clone()
+                    .unwrap_or_else(|| "Building the mod pack".into()),
+            );
+        }
         if self.loading {
             let stage = self.load_stage.lock().map(|s| s.clone()).unwrap_or_default();
             return Some(if stage.is_empty() {
@@ -3185,7 +3201,7 @@ impl Editor {
                         .p_5()
                         .gap_3()
                         .items_center()
-                        .child(self.heading("Loading", 24.))
+                        .child(self.heading(self.busy_title(), 24.))
                         .child(
                             body(message)
                                 .text_center()
