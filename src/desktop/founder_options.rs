@@ -115,7 +115,11 @@ impl Editor {
                         _ => {}
                     }
                     // Leaving a header value field returns it to showing the total.
-                    if matches!(event, InputEvent::Blur | InputEvent::PressEnter { .. }) {
+                    if matches!(event, InputEvent::Blur | InputEvent::PressEnter { .. })
+                        && editor
+                            .editing_attribute
+                            .is_some_and(|i| Attribute::ALL[i] == attribute)
+                    {
                         editor.editing_attribute = None;
                         cx.notify();
                     }
@@ -516,6 +520,7 @@ impl Editor {
     /// Opens the officer in `seat` on the character screen. The founder and the court use
     /// the same screen.
     pub(super) fn edit_officer(&mut self, seat: Seat, window: &mut Window, cx: &mut Context<Self>) {
+        self.editing_attribute = None;
         let o = self.config.member(seat).clone();
         let mut subscriptions = Vec::new();
         let names = [&o.surname, &o.forename].map(|name| {

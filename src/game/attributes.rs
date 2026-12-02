@@ -496,8 +496,20 @@ impl AttributeCatalog {
         legendary: bool,
         mode: Mode,
     ) -> Result<[i64; 5]> {
+        self.base_values(element, officer_gender, legendary, &BTreeMap::new(), mode)
+    }
+
+    /// Base points can be resolved even when a selected career, skill or item is unavailable.
+    pub(crate) fn base_values(
+        &self,
+        element: &str,
+        officer_gender: Option<bool>,
+        legendary: bool,
+        overrides: &BTreeMap<Attribute, u16>,
+        mode: Mode,
+    ) -> Result<[i64; 5]> {
         let (_, bases) =
-            self.starting_bases(element, officer_gender, legendary, &BTreeMap::new(), mode)?;
+            self.starting_bases(element, officer_gender, legendary, overrides, mode)?;
         Ok(bases.map(|base| base.value))
     }
 
