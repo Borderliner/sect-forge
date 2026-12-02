@@ -182,8 +182,9 @@ pub(super) fn write(
                 .with_context(|| format!("Missing {} officer template for {element}", mode.key()))?
                 .clone();
             set(&mut row, "character_generation_template", key.as_str());
-            set(&mut row, "min_rank", 0);
-            set(&mut row, "max_rank", 0);
+            let rank = officer.starting_rank.unwrap_or(1) - 1;
+            set(&mut row, "min_rank", rank);
+            set(&mut row, "max_rank", rank);
             super::skill_trees::assign(&mut row, &key, &officer.character, mode);
             if officer.legendary || !officer.attributes.is_empty() {
                 super::set_character_attributes(

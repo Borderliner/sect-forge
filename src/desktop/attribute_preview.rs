@@ -130,7 +130,11 @@ impl Editor {
                 overrides,
                 self.attribute_mode,
                 items,
-                catalog.skills.as_ref().ok(),
+                catalog
+                    .skills
+                    .as_ref()
+                    .ok()
+                    .map(|skills| (skills, self.character_starting_rank())),
             )
             .map_err(|e| format!("{e:#}"))
     }

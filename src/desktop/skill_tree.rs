@@ -104,7 +104,7 @@ impl Editor {
             .w(px(columns.len().max(1) as f32 * (size + column_gap) - column_gap))
             .h(px(rows.len().max(1) as f32 * (size + row_gap) - row_gap));
         // Links first, so the skills draw over them.
-        for link in &catalog.links {
+        for link in preset.links(mode) {
             let (Some(parent), Some(child)) = (
                 nodes.iter().find(|n| n.key() == field(link, "parent_key")),
                 nodes.iter().find(|n| n.key() == field(link, "child_key")),
@@ -112,7 +112,7 @@ impl Editor {
                 continue;
             };
             let (from, to) = (cell(parent), cell(child));
-            let colour = if parent.points() > 0 && child.points() > 0 {
+            let colour = if parent.starting_points(saved) > 0 && child.starting_points(saved) > 0 {
                 tone
             } else {
                 IDLE_LINK
@@ -149,7 +149,7 @@ impl Editor {
             .get(current)
             .and_then(|skill| skill.icon.as_ref())
             .and_then(|(index, path)| self.catalog_art(*index, path));
-        let starting = node.points() > 0;
+        let starting = node.starting_points(project) > 0;
         let swapped = node.skill() != current;
         let key = node.key().to_owned();
         div()
@@ -292,7 +292,8 @@ pub(super) fn skill_details(editor: &Editor, node_key: &str, wide: bool) -> Div 
         let Some(skill) = catalog.skills.get(current) else {
             return cards;
         };
-        let effects = catalog.effects_at(current, node.points());
+        let starting_points = node.starting_points(saved);
+        let effects = catalog.effects_at(current, starting_points);
         let abilities: Vec<_> = effects
             .iter()
             .filter_map(|effect| catalog.abilities.get(effect.ability.as_ref()?))
@@ -301,7 +302,43 @@ pub(super) fn skill_details(editor: &Editor, node_key: &str, wide: bool) -> Div 
             .icon
             .as_ref()
             .and_then(|(index, path)| editor.catalog_art(*index, path));
-        let status = match (node.points() > 0, node.skill() != current) {
+        let mode = editor.attribute_mode;
+        let parent_names = |keys: &std::collections::BTreeSet<&str>| {
+            preset
+                .nodes(mode)
+                .filter(|n| keys.contains(n.key()))
+                .map(|n| {
+                    let key = n.chosen(saved);
+                    catalog
+                        .skills
+                        .get(key)
+                        .map_or_else(|| key.to_owned(), |skill| skill.title.clone())
+                })
+                .collect::<Vec<_>>()
+                .join(", ")
+        };
+        let mut requirements = Vec::new();
+        if starting_points > 0 {
+            requirements.push(format!(
+                "Learned at starting rank {}",
+                editor.character_starting_rank()
+            ));
+        } else if let Some(rule) = preset.prerequisites(mode).get(node.key()) {
+            if !rule.required.is_empty() {
+                requirements.push(format!("Learn all of {}", parent_names(&rule.required)));
+            }
+            if rule.minimum > 0 {
+                requirements.push(format!(
+                    "Learn {} of these linked skills · {}",
+                    rule.minimum,
+                    parent_names(&rule.alternatives)
+                ));
+            }
+        }
+        if skill.rank > 0 {
+            requirements.push(format!("Requires rank {}", skill.rank + 1));
+        }
+        let status = match (starting_points > 0, node.skill() != current) {
             (true, false) => Some("Starting skill"),
             (true, true) => Some("Starting skill · swapped in"),
             (false, true) => Some("Swapped in"),
@@ -334,6 +371,7 @@ pub(super) fn skill_details(editor: &Editor, node_key: &str, wide: bool) -> Div 
                         .when_some(status, |title, status| title.child(caption(status))),
                 ),
         )
+        .children(requirements.into_iter().map(caption))
         .children(effects.iter().map(|effect| {
             super::hover_card::effect_row(
                 editor,

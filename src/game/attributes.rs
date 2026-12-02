@@ -48,11 +48,11 @@ fn add(to: &mut Points, values: &Points) {
 }
 
 #[derive(Default, Clone)]
-struct StartingCeos {
-    career: Option<String>,
-    traits: Vec<String>,
-    gear: BTreeMap<String, String>,
-    other: Vec<String>,
+pub(super) struct StartingCeos {
+    pub(super) career: Option<String>,
+    pub(super) traits: Vec<String>,
+    pub(super) gear: BTreeMap<String, String>,
+    pub(super) other: Vec<String>,
     rolled_traits: bool,
 }
 
@@ -270,7 +270,11 @@ fn skill_modifiers(
     Ok(skill_effects)
 }
 
-fn starting_ceos(doc: &Document, data: &[Node], definitions: &Definitions) -> Result<StartingCeos> {
+pub(super) fn starting_ceos(
+    doc: &Document,
+    data: &[Node],
+    definitions: &Definitions,
+) -> Result<StartingCeos> {
     let mut defaults = StartingCeos::default();
     for stage in data
         .iter()
@@ -401,6 +405,21 @@ impl CampaignCeos<'_> {
 }
 
 impl AttributeCatalog {
+    #[cfg(any(feature = "desktop", test))]
+    pub(super) fn template_values(&self, set: &str, mode: Mode) -> BTreeMap<Attribute, u16> {
+        use crate::config::{MAX_ATTRIBUTE, MIN_ATTRIBUTE};
+        Attribute::ALL
+            .into_iter()
+            .filter_map(|attribute| {
+                let base = self
+                    .campaign
+                    .get(&(set.into(), attribute.db_key(mode.key()).into()))?;
+                let value = base.value.clamp(MIN_ATTRIBUTE.into(), MAX_ATTRIBUTE.into());
+                Some((attribute, value as u16))
+            })
+            .collect()
+    }
+
     fn template(
         &self,
         element: &str,
@@ -490,17 +509,20 @@ impl AttributeCatalog {
         overrides: &BTreeMap<Attribute, u16>,
         mode: Mode,
         equipment: &EquipmentCatalog,
-        skill_catalog: Option<&super::skills::SkillCatalog>,
+        skill_catalog: Option<(&super::skills::SkillCatalog, u8)>,
     ) -> Result<StartingAttributes> {
         let element = character.element();
         let (template, bases) =
             self.starting_bases(element, officer_gender, legendary, overrides, mode)?;
         let skills = if let Some(tree) = character.skill_trees.get(&mode) {
-            let catalog = skill_catalog.context("Missing campaign skill trees")?;
-            let preset = catalog.resolve(tree, mode)?;
+            let (catalog, starting_rank) = skill_catalog.context("Missing campaign skill trees")?;
+            let preset = catalog.resolve(tree, mode, starting_rank)?;
             let mut points = Points::default();
             for (node, skill) in preset.starting(mode, tree) {
-                if let Some(bonus) = self.skill_effects.get(&(skill.into(), node.points())) {
+                if let Some(bonus) = self
+                    .skill_effects
+                    .get(&(skill.into(), node.starting_points(Some(tree))))
+                {
                     add(&mut points, &bonus[mode.index()]);
                 }
             }

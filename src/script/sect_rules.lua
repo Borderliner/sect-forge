@@ -11,6 +11,7 @@ local campaign_traits = { __CAMPAIGN_TRAITS__ }
 local founder_element = "__FOUNDER_ELEMENT__"
 local starting_career = "__STARTING_CAREER__"
 local starting_officers = { __STARTING_OFFICERS__ }
+local opening_skills = { __OPENING_SKILLS__ }
 local historical_officers = { __HISTORICAL_OFFICERS__ }
 local starting_relationships = { __STARTING_RELATIONSHIPS__ }
 local starting_ancillaries = { __STARTING_ANCILLARIES__ }
@@ -238,6 +239,67 @@ end
 local function update_starting_legendary(character)
     if traits and traits.update_character_legendary_traits then
         traits:update_character_legendary_traits(character)
+    end
+end
+
+local function restore_opening_skills(character, plan)
+    local context, id = "CcoCampaignCharacter", tostring(character:command_queue_index())
+    local template = character:generation_template_key()
+    local function read(expression)
+        return effect.get_context_value(context, id, expression)
+    end
+    local function warn(reason)
+        script_error("Sect Forge could not match the starting skills for "
+            .. template .. ": " .. reason)
+    end
+    local function buy(index)
+        local purchase = plan.purchases[index]
+        if not purchase then
+            local log = ModLog or output
+            log("[SectForge] Historical skills restored for " .. template
+                .. " with " .. plan.unspent .. " points left")
+            return
+        end
+        local key, level = purchase[1], purchase[2]
+        local slot = "SkillList.FirstContext(Key == '" .. key .. "')"
+        local points = plan.unspent + #plan.purchases - index + 1
+        if read("SkillPointsAvailable") ~= points or read(slot .. ".Level") ~= level - 1
+            or not read(slot .. ".CanUpgrade") then
+            warn("the campaign rejected " .. key)
+            return
+        end
+        effect.call_context_command(context, id, slot .. ".AddPoint")
+        effect.call_context_command(context, id, "CommitSkillChoices")
+        local function confirm(attempt)
+            if read("SkillPointsAvailable") == points - 1 and read(slot .. ".Level") == level then
+                buy(index + 1)
+            elseif attempt < 10 then
+                cm:callback(function() confirm(attempt + 1) end, 0.3)
+            else
+                warn("the game did not apply " .. key)
+            end
+        end
+        cm:callback(function() confirm(1) end, 0.6)
+    end
+    buy(1)
+end
+
+local function restore_historical_skills()
+    if not next(opening_skills) then return end
+    local mode = cm:query_model():campaign_game_mode()
+    if mode ~= "romance" and mode ~= "historical" then
+        script_error("Sect Forge could not identify the campaign game mode: " .. tostring(mode))
+        return
+    end
+    for _, officer in ipairs(starting_officers) do
+        local plans = opening_skills[officer[1]]
+        local plan = plans and plans[mode]
+        if plan then
+            local character = cm:query_model():character_for_template(officer[1])
+            if character and not character:is_null_interface() then
+                run_starting_step("restore historical skills for " .. officer[1], restore_opening_skills, character, plan)
+            end
+        end
     end
 end
 
@@ -519,6 +581,11 @@ cm:add_first_tick_callback_new(function()
     end
     for _, officer in ipairs(historical_officers) do
         run_starting_step("recruit " .. officer[1], recruit_historical_officer, owner, officer)
+    end
+    if next(opening_skills) then
+        cm:callback(function()
+            run_starting_step("restore historical skill points", restore_historical_skills)
+        end, 2)
     end
     cm:callback(function()
         local owner = faction()

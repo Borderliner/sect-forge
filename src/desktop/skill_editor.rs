@@ -90,6 +90,13 @@ fn choose(
 }
 
 impl Editor {
+    pub(super) fn character_starting_rank(&self) -> u8 {
+        self.officer_editor
+            .as_ref()
+            .and_then(|editor| self.config.officers[editor.index].starting_rank)
+            .unwrap_or(1)
+    }
+
     pub(super) fn skill_catalog(&self) -> Result<&SkillCatalog, &str> {
         self.character_catalog()?
             .skills
@@ -104,6 +111,7 @@ impl Editor {
         };
         let build = self.character();
         let mode = self.attribute_mode;
+        let starting_rank = self.character_starting_rank();
         let saved = build.skill_trees.get(&mode);
         let preset = match saved {
             Some(project) => catalog.preset(&project.preset, mode),
@@ -145,6 +153,7 @@ impl Editor {
                         SkillTree {
                             preset: key.into(),
                             replacements: BTreeMap::new(),
+                            starting_points: BTreeMap::new(),
                         },
                     );
                 }
@@ -210,7 +219,8 @@ impl Editor {
                 ))
                 .into_any_element();
         };
-        if let Some(error) = saved.and_then(|tree| catalog.resolve(tree, mode).err()) {
+        if let Some(error) = saved.and_then(|tree| catalog.resolve(tree, mode, starting_rank).err())
+        {
             view = view.child(notice(format!("{error:#}"), CINNABAR));
         }
         let nodes: Vec<_> = preset.nodes(mode).filter(|n| n.visible()).collect();
@@ -237,7 +247,7 @@ impl Editor {
                 let (tier, indent) = node.position();
                 let row = rows.iter().position(|r| *r == tier).unwrap_or_default() + 1;
                 let column = columns.iter().position(|c| *c == indent).unwrap_or_default() + 1;
-                let starting = if node.points() > 0 { " · starting skill" } else { "" };
+                let starting = if node.starting_points(saved) > 0 { " · starting skill" } else { "" };
                 (node.key().to_owned(), format!("Row {row}, column {column}{starting}"))
             })
             .collect();
@@ -248,7 +258,7 @@ impl Editor {
                 let row = rows.iter().position(|r| *r == tier).unwrap_or_default() + 1;
                 let column = columns.iter().position(|c| *c == indent).unwrap_or_default() + 1;
                 let name = title(node.chosen(saved));
-                let starting = if node.points() > 0 { " · starting" } else { "" };
+                let starting = if node.starting_points(saved) > 0 { " · starting" } else { "" };
                 Choice {
                     key: node.key().to_owned(),
                     label: format!("{name} · row {row}, column {column}{starting}"),
@@ -301,7 +311,7 @@ impl Editor {
         let query = self.query(cx);
         let filters = self.skill_filters.clone();
         let mut entries: Vec<(&str, &crate::game::skills::Skill)> = catalog
-            .choices(preset, node, saved, mode)
+            .choices(preset, node, saved, mode, starting_rank)
             .chain(
                 [current, node.skill()]
                     .into_iter()
@@ -525,6 +535,7 @@ impl Editor {
                     .or_insert_with(|| SkillTree {
                         preset: target.preset.clone(),
                         replacements: BTreeMap::new(),
+                        starting_points: BTreeMap::new(),
                     });
                 if key == target.original {
                     tree.replacements.remove(&target.node);

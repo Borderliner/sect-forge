@@ -166,18 +166,31 @@ struct CharacterCatalog {
     traits: Result<Vec<Trait>, String>,
     equipment: Result<EquipmentCatalog, String>,
     skills: Result<game::skills::SkillCatalog, String>,
+    historical: Result<game::historical_builds::HistoricalBuilds, String>,
 }
 
 impl CharacterCatalog {
     fn read(game: &Game, packs: Option<[&Pack; 2]>) -> Result<Self> {
         let data = game.campaign_ceos(packs)?;
+        let equipment = data.equipment().map_err(|e| format!("{e:#}"));
+        let skills = game
+            .skill_trees(packs.as_slice().as_flattened())
+            .map_err(|e| format!("{e:#}"));
+        let historical = equipment
+            .as_ref()
+            .and_then(|equipment| {
+                skills
+                    .as_ref()
+                    .map(|skills| data.historical_builds(equipment, Some(skills)))
+            })
+            .map_err(Clone::clone)
+            .and_then(|result| result.map_err(|e| format!("{e:#}")));
         Ok(Self {
             attributes: data.attributes().map_err(|e| format!("{e:#}")),
             traits: data.traits().map_err(|e| format!("{e:#}")),
-            equipment: data.equipment().map_err(|e| format!("{e:#}")),
-            skills: game
-                .skill_trees(packs.as_slice().as_flattened())
-                .map_err(|e| format!("{e:#}")),
+            equipment,
+            skills,
+            historical,
         })
     }
 }
@@ -970,6 +983,8 @@ impl Editor {
         let placeholder =
             if self.in_character_editor() && matches!(self.popup, Some((Popup::Career, _))) {
                 "Search a name, stat or bonus, e.g. reduced faction-wide army upkeep"
+            } else if self.page == Page::Officers && self.court_view == CourtView::HistoricalTemplate {
+                "Search historical officers by name or class"
             } else if self.page == Page::Officers && self.court_view == CourtView::Historical {
                 "Search historical officers by name, faction or class"
             } else if self.page == Page::Library
@@ -1480,15 +1495,23 @@ impl Editor {
         let Ok(catalog) = self.equipment_catalog() else {
             return;
         };
+        let historical = self
+            .character_catalog()
+            .ok()
+            .and_then(|c| c.historical.as_ref().ok());
         let invalid = std::iter::once(&self.config.character)
             .chain(self.config.officers.iter().map(|o| &o.character))
             .enumerate()
             .flat_map(|(i, c)| {
+                let donor = historical.and_then(|catalog| catalog.donor(c));
                 c.starting_ancillaries
                     .iter()
                     .filter_map(move |(slot, key)| {
-                        (!catalog.get(key).is_some_and(|item| item.fits(c.element())))
-                            .then(|| (i, slot.clone()))
+                        (!catalog.get(key).is_some_and(|item| {
+                            item.fits(c.element())
+                                || donor.is_some_and(|donor| donor.permits_gear(key, item))
+                        }))
+                        .then(|| (i, slot.clone()))
                     })
             })
             .collect::<Vec<_>>();
@@ -1500,6 +1523,15 @@ impl Editor {
             };
             character.starting_ancillaries.remove(&slot);
         }
+    }
+
+    fn historical_donor(&self) -> Option<&game::historical_builds::Build> {
+        self.character_catalog()
+            .ok()?
+            .historical
+            .as_ref()
+            .ok()?
+            .donor(self.character())
     }
 
     fn assigned_portrait(
@@ -2962,7 +2994,15 @@ impl Editor {
             let item = traits.iter().find(|item| item.key == *key);
             let issue = item.map_or_else(
                 || Some("Unavailable in this campaign".into()),
-                |t| t.selection_issue(self.config.character_family(), self.character(), traits),
+                |t| {
+                    t.selection_issue(
+                        self.config.character_family(),
+                        self.character(),
+                        traits,
+                        self.historical_donor()
+                            .map_or(&[][..], game::historical_builds::Build::traits),
+                    )
+                },
             );
             let key = key.clone();
             let card = item.map(|_| {
@@ -3034,7 +3074,13 @@ impl Editor {
     fn trait_card(&self, item: &Trait, traits: &[Trait], cx: &mut Context<Self>) -> Stateful<Div> {
         let selected = self.character().starting_traits.contains(&item.key);
         let family = self.config.character_family();
-        let issue = item.selection_issue(family, self.character(), traits);
+        let issue = item.selection_issue(
+            family,
+            self.character(),
+            traits,
+            self.historical_donor()
+                .map_or(&[][..], game::historical_builds::Build::traits),
+        );
         let full = self.character().starting_traits.len() >= 3;
         let can_add = !full && issue.is_none();
         let classes: Vec<_> = CLASSES
@@ -3302,11 +3348,17 @@ impl Editor {
         };
         let element = self.character().element();
         let worn = self.worn_equipment();
+        let donor = self.historical_donor();
+        let signature = |key: &str, item: &game::Equipment| {
+            donor.is_some_and(|donor| donor.permits_gear(key, item))
+        };
         let mut entries = catalog
             .iter()
             .filter(|(key, item)| {
                 item.slot == slot
-                    && self.equipment_filters.matches(item, element)
+                    && self
+                        .equipment_filters
+                        .matches(item, element, signature(key, item))
                     && (matches_text(
                         &query,
                         &[
@@ -3327,7 +3379,7 @@ impl Editor {
         entries.sort_by_cached_key(|(key, item)| {
             (
                 Some(key.as_str()) != equipped,
-                !item.fits(element),
+                !(item.fits(element) || signature(key, item)),
                 item.title.to_lowercase(),
             )
         });
@@ -3438,7 +3490,10 @@ impl Editor {
         let slot = self.slot;
         let current = worn.get(slot).map(String::as_str) == Some(key);
         let unavailable = item.unavailable.or_else(|| {
-            (!item.fits(element)).then_some("Requires a different character class")
+            let signature = self
+                .historical_donor()
+                .is_some_and(|donor| donor.permits_gear(key, item));
+            (!(item.fits(element) || signature)).then_some("Requires a different character class")
         });
         let icon = self.catalog_art(item.icon_source, &item.icon);
         let (rarity, tone) = RARITIES

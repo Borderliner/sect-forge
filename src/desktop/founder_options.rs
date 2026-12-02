@@ -11,6 +11,7 @@ use crate::game::career_search::{self, CareerMatch, Direction, Scope, Sort};
 use crate::{
     config::{DEFAULT_OFFICER_AGE, MAX_ATTRIBUTE, MAX_OFFICERS, MIN_ATTRIBUTE, Officer},
     portraits::words,
+    startpos::Mode,
 };
 use gpui::prelude::*;
 use gpui_component::select::{SearchableVec, Select, SelectEvent, SelectState};
@@ -20,6 +21,7 @@ use gpui_component::{Disableable, Selectable, Sizable, button::ButtonVariants};
 /// officer starts them.
 pub(super) fn new_officer(library_id: uuid::Uuid) -> Officer {
     Officer {
+        starting_rank: None,
         surname: name_generator::family_name("").into(),
         forename: name_generator::given_name(Gender::Male, "").into(),
         title: String::new(),
@@ -658,6 +660,20 @@ impl Editor {
                             }))
                     })),
             )
+            .when_some(o.starting_rank, |panel, rank| {
+                panel.child(row_ui().items_center().gap_2()
+                    .child(caption(format!("Starting rank · {rank}")))
+                    .children([("officer-rank-down", -1, "−"), ("officer-rank-up", 1, "+")].map(|(id, step, label)| {
+                        Button::new(id)
+                            .label(label)
+                            .disabled(!(1..=10).contains(&(i16::from(rank) + step)))
+                            .on_click(cx.listener(move |s, _, _, cx| {
+                                let rank = &mut s.config.officers[index].starting_rank;
+                                *rank = Some((i16::from(rank.unwrap_or(1)) + step).clamp(1, 10) as u8);
+                                s.edited(cx);
+                            }))
+                    })))
+            })
     }
 
     pub(super) fn officers(&self, cx: &mut Context<Self>) -> gpui::AnyElement {
@@ -670,24 +686,73 @@ impl Editor {
             .rosters
             .get(&base)
             .and_then(Option::as_ref);
-        if self.court_view == CourtView::Historical {
+        let copying = self.court_view == CourtView::HistoricalTemplate;
+        if copying || self.court_view == CourtView::Historical {
             let mut picker = self.catalog_column().gap_2().child(
-                row_ui().gap_3().items_center().flex_wrap()
-                    .child(control("back-to-roster", false).child("← Roster")
-                        .on_click(cx.listener(|s, _, window, cx| {
-                            s.return_to_officers(window, cx);
-                        })))
-                    .child(self.heading("Recruit historical officers", 28.).flex_1())
-                    .child(caption(format!("{} / {MAX_OFFICERS} places filled", self.config.officer_count()))))
-                .child(body("Serving officers transfer to your court. Absent and deceased characters are summoned as adults."))
-                .child(self.toggle(
+                row_ui()
+                    .gap_3()
+                    .items_center()
+                    .flex_wrap()
+                    .child(
+                        control("back-to-roster", false)
+                            .child("← Roster")
+                            .on_click(cx.listener(|s, _, window, cx| {
+                                s.return_to_officers(window, cx);
+                            })),
+                    )
+                    .child(
+                        self.heading(
+                            if copying {
+                                "Copy a historical officer"
+                            } else {
+                                "Recruit historical officers"
+                            },
+                            28.,
+                        )
+                        .flex_1(),
+                    )
+                    .child(caption(format!(
+                        "{} / {MAX_OFFICERS} places filled",
+                        self.config.officer_count()
+                    ))),
+            );
+            let builds = if copying {
+                picker = picker
+                    .child(body("Create a new editable officer from a historical build. The original character keeps their place in the campaign."))
+                    .child(row_ui().items_center().gap_2().child(caption("Copy loadout from"))
+                        .children(Mode::ALL.into_iter().rev().map(|mode| {
+                            control(format!("historical-copy-{}", mode.key()), self.attribute_mode == mode)
+                                .child(mode.label())
+                                .on_click(cx.listener(move |s, _, _, cx| {
+                                    s.attribute_mode = mode;
+                                    s.set_results_page(0);
+                                    cx.notify();
+                                }))
+                        })));
+                match self
+                    .character_catalog()
+                    .and_then(|c| c.historical.as_ref().map_err(String::as_str))
+                {
+                    Ok(builds) => Some(builds),
+                    Err(error) => {
+                        return picker
+                            .child(notice(error.to_owned(), CINNABAR))
+                            .into_any_element();
+                    }
+                }
+            } else {
+                picker = picker
+                    .child(body("Serving officers transfer to your court. Absent and deceased characters are summoned as adults."))
+                    .child(self.toggle(
                     "adult-historical-recruits",
                     "Start underage recruits as adults",
                     "Selected historical children start at age 18 and can serve on turn one.",
                     self.config.adult_historical_recruits,
                     |s, _| s.config.adult_historical_recruits = !s.config.adult_historical_recruits,
                     cx,
-                ));
+                    ));
+                None
+            };
             if self.library.is_none() {
                 return picker.child(self.game_notice(cx)).into_any_element();
             }
@@ -716,7 +781,10 @@ impl Editor {
                         .find(|c| c.0 == candidate.subtype)
                         .map(|c| c.1)
                         .unwrap_or(candidate.subtype.trim_start_matches("3k_general_"));
-                    let status = roster.recruit_status(key, self.config.adult_historical_recruits);
+                    let status = match builds {
+                        Some(builds) => builds.source(key, self.attribute_mode)?.to_owned(),
+                        None => roster.recruit_status(key, self.config.adult_historical_recruits),
+                    };
                     super::matches_text(&query, &[&candidate.name, key, &status, class])
                         .then_some((key, &candidate.name, class, status))
                 })
@@ -737,7 +805,9 @@ impl Editor {
                             .children(entries[page.range()].iter().map(
                                 |(key, name, class, status)| {
                                     let key = (*key).clone();
-                                    let selected = self.config.historical_officers.contains(&key);
+                                    let name = (*name).clone();
+                                    let selected =
+                                        !copying && self.config.historical_officers.contains(&key);
                                     row_ui()
                                         .gap_2()
                                         .items_center()
@@ -747,20 +817,32 @@ impl Editor {
                                             col()
                                                 .flex_1()
                                                 .min_w_0()
-                                                .child(caption((*name).clone()))
+                                                .child(caption(name.clone()))
                                                 .child(body(format!("{class} · {status}"))),
                                         )
                                         .child(
                                             Button::new(SharedString::from(format!(
                                                 "recruit-{key}"
                                             )))
-                                            .label(if selected { "Remove" } else { "Recruit" })
+                                            .label(if copying {
+                                                "Use as template"
+                                            } else if selected {
+                                                "Remove"
+                                            } else {
+                                                "Recruit"
+                                            })
                                             .tooltip(key.clone())
                                             .disabled(
                                                 !selected
                                                     && self.config.officer_count() >= MAX_OFFICERS,
                                             )
-                                            .on_click(cx.listener(move |s, _, _, cx| {
+                                            .on_click(cx.listener(move |s, _, window, cx| {
+                                                if copying {
+                                                    s.copy_historical_officer(
+                                                        &key, &name, window, cx,
+                                                    );
+                                                    return;
+                                                }
                                                 if selected {
                                                     s.remove_historical_officer(&key);
                                                 } else if s.config.officer_count() < MAX_OFFICERS {
@@ -802,6 +884,17 @@ impl Editor {
                             .label("Recruit historical")
                             .on_click(cx.listener(|s, _, window, cx| {
                                 s.court_view = CourtView::Historical;
+                                s.officer_notice = None;
+                                s.clear_search(window, cx);
+                                cx.notify();
+                            })),
+                    )
+                    .child(
+                        Button::new("copy-historical-officer")
+                            .label("Copy historical")
+                            .disabled(self.config.officer_count() >= MAX_OFFICERS)
+                            .on_click(cx.listener(|s, _, window, cx| {
+                                s.court_view = CourtView::HistoricalTemplate;
                                 s.officer_notice = None;
                                 s.clear_search(window, cx);
                                 cx.notify();
@@ -1055,6 +1148,61 @@ impl Editor {
                 s.open_popup(super::Popup::Portrait, window, cx);
                 cx.notify();
             }))
+    }
+
+    fn copy_historical_officer(
+        &mut self,
+        key: &str,
+        name: &str,
+        window: &mut Window,
+        cx: &mut Context<Self>,
+    ) {
+        if self.config.officer_count() >= MAX_OFFICERS {
+            return;
+        }
+        let result = (|| {
+            let error = |e: &String| anyhow::anyhow!("{e}");
+            let catalog = self
+                .character_catalog()
+                .map_err(|e| anyhow::anyhow!("{e}"))?;
+            let (mut officer, omitted) = catalog.historical.as_ref().map_err(error)?.officer(
+                key,
+                self.attribute_mode,
+                catalog.attributes.as_ref().map_err(error)?,
+                catalog.equipment.as_ref().map_err(error)?,
+                catalog.traits.as_ref().map_err(error)?,
+                self.config.character_family(),
+            )?;
+            let (family, given) = name.split_once(' ').unwrap_or((name, ""));
+            officer.surname = name_generator::family_name(family).into();
+            officer.forename = name_generator::given_name(
+                if officer.female {
+                    Gender::Female
+                } else {
+                    Gender::Male
+                },
+                given,
+            )
+            .into();
+            officer.library_id = Some(uuid::Uuid::new_v4());
+            officer.validate()?;
+            let message = if omitted.is_empty() {
+                format!("Created {} from {name}.", officer.name())
+            } else {
+                format!(
+                    "Created {} from {name}. Unavailable for this custom officer: {}.",
+                    officer.name(),
+                    omitted.join(", "),
+                )
+            };
+            let index = self.config.officers.len();
+            self.config.officers.push(officer);
+            self.court_view = CourtView::Roster;
+            self.edit_officer(index, window, cx);
+            self.edited(cx);
+            Ok(message)
+        })();
+        self.report_officer_action(result, cx);
     }
 
     fn remove_historical_officer(&mut self, key: &str) {
