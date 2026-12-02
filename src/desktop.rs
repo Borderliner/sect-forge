@@ -12,7 +12,7 @@ use std::{
 use anyhow::{Context as _, Result};
 use gpui::{
     Animation, AnimationExt as _, AnyElement, App, Application, AssetSource, Bounds, Context, Div,
-    Entity, Hsla, ObjectFit, PathPromptOptions, Pixels, Point, Render, RenderImage, Rgba,
+    Entity, FocusHandle, Hsla, ObjectFit, PathPromptOptions, Pixels, Point, Render, RenderImage, Rgba,
     ScrollHandle, ScrollWheelEvent, SharedString, Stateful, StyledImage as _, Subscription,
     TitlebarOptions, Window, WindowBounds, WindowOptions, div, ease_in_out, img, linear_color_stop,
     canvas, linear_gradient, point, prelude::*, px, relative, rgb, rgba, size,
@@ -291,6 +291,8 @@ struct Editor {
     attribute_mode: crate::startpos::Mode,
     /// The header attribute whose base value is being edited.
     editing_attribute: Option<usize>,
+    /// The text an attribute box held when editing began, which Escape puts back.
+    attribute_edit_original: String,
     /// The skill tree node being inspected.
     skill_node: Option<String>,
     trait_category: Option<TraitCategory>,
@@ -314,6 +316,13 @@ struct Editor {
     /// (serialized for comparison), so Undo can step back through them. A portrait can
     /// also change the character's name and gender, so the whole project is kept.
     popup_history: Vec<(String, Config)>,
+    /// Focus for the open popup, so Escape reaches it even when nothing inside is focused.
+    popup_focus: FocusHandle,
+    /// The character on the character screen as opened or last saved, so leaving knows
+    /// whether there are changes to confirm.
+    character_baseline: Option<(Option<usize>, String)>,
+    /// The project when that baseline was taken, so Don't save can put the character back.
+    character_snapshot: Option<Config>,
     /// While a saved officer from the library is on the character screen, the editor works
     /// on a stand-in project holding just that officer; this keeps the real project.
     library_edit: Option<(uuid::Uuid, Config)>,
@@ -455,8 +464,8 @@ impl Editor {
         });
         let mut subscriptions = Vec::new();
         // Remember the window's size and place for the next launch.
-        subscriptions.push(cx.observe_window_bounds(window, |_, window, _| {
-            save_window_bounds(window);
+        subscriptions.push(cx.observe_window_bounds(window, |_, window, cx| {
+            save_window_bounds(window, cx);
         }));
         let attribute_inputs = Self::attribute_inputs(window, cx, &mut subscriptions, None);
 
@@ -597,6 +606,7 @@ impl Editor {
             equipment_filters: EquipmentFilters::default(),
             attribute_mode: crate::startpos::Mode::Romance,
             editing_attribute: None,
+            attribute_edit_original: String::new(),
             skill_node: None,
             trait_category: None,
             trait_view: CatalogView::Grid,
@@ -612,6 +622,9 @@ impl Editor {
             popup: None,
             popup_size: None,
             popup_history: Vec::new(),
+            popup_focus: cx.focus_handle(),
+            character_baseline: None,
+            character_snapshot: None,
             library_edit: None,
             library_sort: None,
             court_sort: None,
@@ -967,6 +980,7 @@ impl Editor {
             self.court_view = CourtView::Roster;
             self.officer_notice = None;
             self.page = page;
+            self.mark_character_unchanged();
             // Load every gallery this page shows, such as all officers' portraits.
             self.refresh_galleries(cx);
             self.load_campaign_roster(cx);
@@ -2312,6 +2326,7 @@ impl Editor {
                 row_ui()
                     .gap_2()
                     .items_center()
+                    .justify_between()
                     .when(officer.is_some() || self.page == Page::Founder, |row| {
                         row.child(
                             control("back-to-officers", false)
@@ -2324,7 +2339,15 @@ impl Editor {
                                     s.leave_character(Leave::Back, window, cx);
                                 })),
                         )
-                    }),
+                    })
+                    // Undoes every edit since the screen was opened.
+                    .child(
+                        control("reset-character", false)
+                            .child("Reset")
+                            .on_click(cx.listener(|s, _, window, cx| {
+                                s.reset_character(window, cx);
+                            })),
+                    ),
             )
             .child(self.character_sheet(cx));
         // Personal details, career, portrait, traits and equipment all open in popups from
@@ -3628,7 +3651,82 @@ impl Editor {
         self.set_character_tab(CharacterTab::Identity);
         self.set_results_page(0);
         self.clear_search(window, cx);
+        self.popup_focus.focus(window);
         cx.notify();
+    }
+
+    /// Whether anything changed since the popup opened.
+    fn popup_changed(&self) -> bool {
+        self.popup_history
+            .first()
+            .is_some_and(|(opened, _)| *opened != self.popup_state())
+    }
+
+    /// Done, Escape or a click outside the popup. With changes since it opened, first asks
+    /// whether to keep them (Save), put them back (Don't save) or stay (Cancel), as leaving
+    /// the character screen does.
+    fn request_close_popup(&mut self, window: &mut Window, cx: &mut Context<Self>) {
+        let Some((kind, _)) = self.popup else {
+            return;
+        };
+        if !self.popup_changed() {
+            self.close_popup(window, cx);
+            return;
+        }
+        let title = match kind {
+            Popup::Equipment(slot) => equipment_picker::slot_title(slot).to_lowercase(),
+            Popup::Career => "career".into(),
+            Popup::Portrait => "portrait".into(),
+            Popup::Traits => "traits".into(),
+            Popup::Details => "personal details".into(),
+            Popup::Skills => "skill tree".into(),
+        };
+        let question =
+            format!("Save the {title} changes before closing? Don't save discards them.");
+        let editor = cx.weak_entity();
+        window.open_dialog(cx, move |dialog, _, _| {
+            let save = editor.clone();
+            let skip = editor.clone();
+            dialog
+                .title("Save changes?")
+                .child(body(question.clone()))
+                .overlay_closable(false)
+                .button_props(
+                    gpui_component::dialog::DialogButtonProps::default()
+                        .ok_text("Save")
+                        .cancel_text("Cancel"),
+                )
+                .footer(move |ok, cancel, window, cx| {
+                    let skip = skip.clone();
+                    vec![
+                        cancel(window, cx),
+                        Button::new("popup-dont-save")
+                            .label("Don't save")
+                            .on_click(move |_, window, cx| {
+                                window.close_dialog(cx);
+                                let _ = skip.update(cx, |this, cx| this.cancel_popup(window, cx));
+                            })
+                            .into_any_element(),
+                        ok(window, cx),
+                    ]
+                })
+                .on_ok(move |_, window, cx| {
+                    let _ = save.update(cx, |this, cx| this.close_popup(window, cx));
+                    true
+                })
+        });
+    }
+
+    /// Don't save: puts the project back as it was when the popup opened, then closes it.
+    fn cancel_popup(&mut self, window: &mut Window, cx: &mut Context<Self>) {
+        if self.popup_history.len() > 1 {
+            // Undo straight back to the opening state in one step.
+            self.popup_history.truncate(1);
+            self.popup_history
+                .push((self.popup_state(), self.config.clone()));
+            self.undo_popup_change(window, cx);
+        }
+        self.close_popup(window, cx);
     }
 
     fn close_popup(&mut self, window: &mut Window, cx: &mut Context<Self>) {
@@ -3798,10 +3896,19 @@ impl Editor {
                 }),
             )
             // The resize grip stops its mouse-down, so a resize never counts as a click here.
-            .on_click(cx.listener(|this, _, window, cx| this.close_popup(window, cx)))
+            .on_click(cx.listener(|this, _, window, cx| this.request_close_popup(window, cx)))
             .child(
                 col()
                     .id("career-popup-panel")
+                    .track_focus(&self.popup_focus)
+                    // Escape closes the popup like Done, asking first about any changes.
+                    // Open dropdowns take Escape first through their own key bindings.
+                    .on_key_down(cx.listener(|this, event: &gpui::KeyDownEvent, window, cx| {
+                        if event.keystroke.key == "escape" {
+                            cx.stop_propagation();
+                            this.request_close_popup(window, cx);
+                        }
+                    }))
                     .relative()
                     .w(popup.width)
                     .h(popup.height)
@@ -3842,7 +3949,7 @@ impl Editor {
                                     .child("Done")
                                     .on_click(cx.listener(|this, _, window, cx| {
                                         cx.stop_propagation();
-                                        this.close_popup(window, cx);
+                                        this.request_close_popup(window, cx);
                                     })),
                                     ),
                             ),
@@ -5041,13 +5148,17 @@ struct SavedWindow {
     height: f32,
     #[serde(default)]
     maximized: bool,
+    /// The display the window was on. On macOS the position is measured from that
+    /// display's top-left corner, so the window reopens on the same display.
+    #[serde(default)]
+    display: Option<String>,
 }
 
 const WINDOW_FILE: &str = "window.json";
 const DEFAULT_WINDOW: (f32, f32) = (1260., 840.);
 const MIN_WINDOW: (f32, f32) = (1000., 690.);
 
-fn save_window_bounds(window: &Window) {
+fn save_window_bounds(window: &Window, cx: &App) {
     let (bounds, maximized) = match window.window_bounds() {
         WindowBounds::Windowed(bounds) => (bounds, false),
         // Keep the size to restore to, and reopen maximized.
@@ -5066,6 +5177,10 @@ fn save_window_bounds(window: &Window) {
         width: f32::from(bounds.size.width) - chrome_width,
         height: f32::from(bounds.size.height) - chrome_height,
         maximized,
+        display: window
+            .display(cx)
+            .and_then(|display| display.uuid().ok())
+            .map(|uuid| uuid.to_string()),
     };
     let folder = crate::config::app_dir();
     if std::fs::create_dir_all(&folder).is_ok() {
@@ -5074,38 +5189,75 @@ fn save_window_bounds(window: &Window) {
 }
 
 /// The saved window size and place, kept on a connected display; otherwise the saved
-/// size (or the default) centred.
-fn restored_window_bounds(cx: &App) -> WindowBounds {
+/// size (or the default) centred. Also names the display to open on, since macOS
+/// measures the position from that display's corner.
+fn restored_window_bounds(cx: &App) -> (WindowBounds, Option<gpui::DisplayId>) {
     let saved = std::fs::read(crate::config::app_dir().join(WINDOW_FILE))
         .ok()
         .and_then(|bytes| serde_json::from_slice::<SavedWindow>(&bytes).ok())
-        .filter(|saved| saved.width.is_finite() && saved.height.is_finite());
+        .filter(|saved| {
+            [saved.x, saved.y, saved.width, saved.height]
+                .iter()
+                .all(|value| value.is_finite())
+        });
     let Some(saved) = saved else {
-        return WindowBounds::Windowed(Bounds::centered(
+        return (
+            WindowBounds::Windowed(Bounds::centered(
+                None,
+                size(px(DEFAULT_WINDOW.0), px(DEFAULT_WINDOW.1)),
+                cx,
+            )),
             None,
-            size(px(DEFAULT_WINDOW.0), px(DEFAULT_WINDOW.1)),
-            cx,
-        ));
+        );
     };
     let wanted = size(
         px(saved.width.max(MIN_WINDOW.0)),
         px(saved.height.max(MIN_WINDOW.1)),
     );
     let bounds = Bounds::new(point(px(saved.x), px(saved.y)), wanted);
-    let on_screen = cx
-        .displays()
-        .iter()
-        .any(|display| display.bounds().intersects(&bounds));
-    let bounds = if on_screen {
-        bounds
-    } else {
-        Bounds::centered(None, wanted, cx)
+    // The strip along the top of the window, which must be reachable to drag it.
+    let title_strip = Bounds::new(bounds.origin, size(wanted.width, px(32.)));
+    let reachable = |display: &Bounds<Pixels>| {
+        let overlap = display.intersect(&title_strip);
+        overlap.size.width >= px(100.) && overlap.size.height >= px(8.)
     };
-    if saved.maximized {
+    let displays = cx.displays();
+    let saved_display = saved.display.as_deref().and_then(|wanted_id| {
+        displays.iter().find(|display| {
+            display
+                .uuid()
+                .is_ok_and(|uuid| uuid.to_string() == wanted_id)
+        })
+    });
+    let (bounds, display_id) = if cfg!(target_os = "macos") {
+        // macOS places the window relative to the display it opens on, which is the
+        // primary display unless another is named.
+        match saved_display {
+            Some(display) if reachable(&display.bounds()) => (bounds, Some(display.id())),
+            Some(display) => (
+                Bounds::centered(Some(display.id()), wanted, cx),
+                Some(display.id()),
+            ),
+            None if saved.display.is_none()
+                && cx
+                    .primary_display()
+                    .is_some_and(|display| reachable(&display.bounds())) =>
+            {
+                (bounds, None)
+            }
+            None => (Bounds::centered(None, wanted, cx), None),
+        }
+    } else if displays.iter().any(|display| reachable(&display.bounds())) {
+        (bounds, None)
+    } else {
+        (Bounds::centered(None, wanted, cx), None)
+    };
+    let bounds = if saved.maximized {
         WindowBounds::Maximized(bounds)
     } else {
         WindowBounds::Windowed(bounds)
-    }
+    };
+    (bounds, display_id)
 }
 
 /// How far, in pixels, a left press moves before it pans the map instead of clicking.
@@ -5324,8 +5476,10 @@ pub fn run(game_path: Option<PathBuf>) -> Result<()> {
             theme.border = Hsla::from(rgb(LINE));
             theme.input = Hsla::from(rgb(LINE));
             theme.ring = Hsla::from(rgb(GOLD));
+            let (window_bounds, display_id) = restored_window_bounds(cx);
             let options = WindowOptions {
-                window_bounds: Some(restored_window_bounds(cx)),
+                window_bounds: Some(window_bounds),
+                display_id,
                 window_min_size: Some(size(px(MIN_WINDOW.0), px(MIN_WINDOW.1))),
                 titlebar: Some(TitlebarOptions {
                     title: Some("Sect Forge".into()),

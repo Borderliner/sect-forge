@@ -635,6 +635,68 @@ impl Editor {
             .children(rows)
     }
 
+    /// Closes the attribute box. With `revert` the value from before editing comes back;
+    /// otherwise the typed value stays, or the old one if it isn't a valid attribute.
+    fn finish_attribute_edit(
+        &mut self,
+        i: usize,
+        revert: bool,
+        window: &mut Window,
+        cx: &mut Context<Self>,
+    ) {
+        if self.editing_attribute != Some(i) {
+            return;
+        }
+        let input = self.active_attribute_inputs()[i].clone();
+        let parse = |value: &str| {
+            value
+                .parse::<u16>()
+                .ok()
+                .filter(|value| *value >= crate::config::MIN_ATTRIBUTE)
+        };
+        let value = input.read(cx).value().to_string();
+        let attribute = Attribute::ALL[i];
+        let index = self.officer_editor.as_ref().map(|editor| editor.index);
+        let attributes = match index {
+            Some(index) => self
+                .config
+                .officers
+                .get_mut(index)
+                .map(|officer| &mut officer.attributes),
+            None => Some(&mut self.config.founder_attributes),
+        };
+        let Some(attributes) = attributes else {
+            self.editing_attribute = None;
+            return;
+        };
+        if revert {
+            // Typing already stored each valid value, and setting the box's text sends no
+            // change event, so put the original back in the character as well.
+            let original = self.attribute_edit_original.clone();
+            match parse(&original) {
+                Some(value) => {
+                    attributes.insert(attribute, value);
+                }
+                None => {
+                    attributes.remove(&attribute);
+                }
+            }
+            input.update(cx, |input, cx| input.set_value(original, window, cx));
+            self.editing_attribute = None;
+            self.edited(cx);
+            return;
+        }
+        if !value.is_empty() && parse(&value).is_none() {
+            // Not a valid attribute: show the last valid value, which is the one stored.
+            let stored = attributes
+                .get(&attribute)
+                .map_or_else(String::new, u16::to_string);
+            input.update(cx, |input, cx| input.set_value(stored, window, cx));
+        }
+        self.editing_attribute = None;
+        cx.notify();
+    }
+
     /// The value at the end of an attribute bar. It shows the total; clicking it edits the
     /// base value, with the class default as the field's hint.
     fn attribute_value(&self, i: usize, value: f64, cx: &mut Context<Self>) -> AnyElement {
@@ -642,6 +704,16 @@ impl Editor {
             return div()
                 .w(ui_length(56.))
                 .flex_shrink_0()
+                // Escape puts the old value back; a click anywhere else keeps the new one.
+                .capture_key_down(cx.listener(move |this, event: &gpui::KeyDownEvent, window, cx| {
+                    if event.keystroke.key == "escape" {
+                        cx.stop_propagation();
+                        this.finish_attribute_edit(i, true, window, cx);
+                    }
+                }))
+                .on_mouse_down_out(cx.listener(move |this, _, window, cx| {
+                    this.finish_attribute_edit(i, false, window, cx);
+                }))
                 .child(Input::new(&self.active_attribute_inputs()[i]).small())
                 .into_any_element();
         }
@@ -665,6 +737,7 @@ impl Editor {
                     .default_attributes()
                     .map_or_else(|| "Auto".to_owned(), |defaults| defaults[i].to_string());
                 let input = this.active_attribute_inputs()[i].clone();
+                this.attribute_edit_original = input.read(cx).value().to_string();
                 input.update(cx, |input, cx| {
                     input.set_placeholder(hint, window, cx);
                     input.focus(window, cx);

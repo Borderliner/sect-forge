@@ -2,7 +2,7 @@ use std::{collections::BTreeMap, fs, io::ErrorKind, path::Path, time::UNIX_EPOCH
 
 use anyhow::{Context as _, Result, ensure};
 use gpui::{AnyElement, Context, Div, SharedString, Window, prelude::*};
-use gpui_component::{Disableable, button::Button};
+use gpui_component::{Disableable, WindowExt as _, button::Button};
 use uuid::Uuid;
 
 use super::{
@@ -760,9 +760,90 @@ impl Editor {
     }
 }
 
-/// Leaving the character screen. Edits are already in the officer library, so it simply
-/// goes back to the officer list or to the page picked.
+/// Leaving the character screen. Edits go to the officer library as they are made, so
+/// leaving with changes asks whether to keep them; Don't save puts the character back.
 impl Editor {
+    /// The edited character as the officer library stores it, for spotting changes.
+    fn character_state(&self) -> Option<(Option<usize>, String)> {
+        let (index, mut officer) = match &self.officer_editor {
+            Some(editor) => (
+                Some(editor.index),
+                self.config.officers.get(editor.index)?.clone(),
+            ),
+            // Gender comes from the portrait, which the state already includes, so this
+            // needs no loaded gallery.
+            None => (None, self.config.founder_as_officer(false)),
+        };
+        officer.character.library_id = None;
+        Some((index, serde_json::to_string(&officer).ok()?))
+    }
+
+    /// Remembers the edited character as it is now, so leaving only asks after changes.
+    pub(super) fn mark_character_unchanged(&mut self) {
+        self.character_baseline = self.character_state();
+        self.character_snapshot = Some(self.config.clone());
+    }
+
+    fn character_changed(&self) -> bool {
+        match (&self.character_baseline, self.character_state()) {
+            (Some(baseline), Some(now)) => *baseline != now,
+            _ => false,
+        }
+    }
+
+    /// Puts the character on the character screen back as it was at the baseline, in the
+    /// library too.
+    fn discard_character_changes(&mut self, window: &mut Window, cx: &mut Context<Self>) {
+        let Some(saved) = self.character_snapshot.clone() else {
+            return;
+        };
+        match self.officer_editor.as_ref().map(|editor| editor.index) {
+            Some(index) => {
+                if let (Some(officer), Some(previous)) =
+                    (self.config.officers.get_mut(index), saved.officers.get(index))
+                {
+                    *officer = previous.clone();
+                }
+            }
+            None => {
+                // Only the founder's own fields, so edits on other pages are kept. A
+                // portrait can also rename the faction, so that comes back too.
+                let config = &mut self.config;
+                config.forename = saved.forename.clone();
+                config.surname = saved.surname.clone();
+                config.founder_age = saved.founder_age;
+                config.founder_title = saved.founder_title.clone();
+                config.legendary_founder = saved.legendary_founder;
+                config.founder_attributes = saved.founder_attributes.clone();
+                config.character = saved.character.clone();
+                config.sect_name = saved.sect_name.clone();
+                let faction = saved.faction_key.clone();
+                // Name boxes hold their own text; show the restored names.
+                self.set_name(super::NameField::Faction, saved.sect_name.clone(), window, cx);
+                let current = self.config.clone();
+                self.sync_founder_fields(&current, window, cx);
+                self.config.faction_key = faction;
+                self.restore_portrait_source(cx);
+            }
+        }
+        self.mark_character_unchanged();
+        self.edited(cx);
+    }
+
+    /// Reset: undoes every edit since the screen opened and stays on it.
+    pub(super) fn reset_character(&mut self, window: &mut Window, cx: &mut Context<Self>) {
+        if !self.character_changed() {
+            return;
+        }
+        self.discard_character_changes(window, cx);
+        // The officer's text boxes hold their own text; rebuild them from the restored one.
+        if let Some(index) = self.officer_editor.as_ref().map(|editor| editor.index) {
+            self.edit_officer(index, window, cx);
+        }
+    }
+
+    /// Leaves the character screen. With changes since it opened, first asks whether to
+    /// save them (Save), discard them (Don't save) or stay (Cancel).
     pub(super) fn leave_character(
         &mut self,
         leave: Leave,
@@ -776,7 +857,64 @@ impl Editor {
             Leave::To(page) if page == self.page => return,
             leave => leave,
         };
-        self.go(leave, window, cx);
+        if !self.in_character_editor() || !self.character_changed() {
+            self.go(leave, window, cx);
+            return;
+        }
+        let name = match self.officer_editor.as_ref() {
+            Some(editor) => self
+                .config
+                .officers
+                .get(editor.index)
+                .map_or_else(|| "This character".into(), Officer::name),
+            None => self
+                .founder_snapshot()
+                .map(|officer| officer.name())
+                .unwrap_or_else(|_| "This character".into()),
+        };
+        let question = format!(
+            "Save the changes to {name} before leaving? Don't save discards them."
+        );
+        let editor = cx.weak_entity();
+        window.open_dialog(cx, move |dialog, _, _| {
+            let save = editor.clone();
+            let skip = editor.clone();
+            dialog
+                .title("Save changes?")
+                .child(body(question.clone()))
+                .overlay_closable(false)
+                .button_props(
+                    gpui_component::dialog::DialogButtonProps::default()
+                        .ok_text("Save")
+                        .cancel_text("Cancel"),
+                )
+                .footer(move |ok, cancel, window, cx| {
+                    let skip = skip.clone();
+                    vec![
+                        cancel(window, cx),
+                        Button::new("dont-save")
+                            .label("Don't save")
+                            .on_click(move |_, window, cx| {
+                                window.close_dialog(cx);
+                                let _ = skip.update(cx, |this, cx| {
+                                    this.discard_character_changes(window, cx);
+                                    this.go(leave, window, cx);
+                                });
+                            })
+                            .into_any_element(),
+                        ok(window, cx),
+                    ]
+                })
+                .on_ok(move |_, window, cx| {
+                    let _ = save.update(cx, |this, cx| {
+                        // Edits already live in the library; make sure the last one is stored.
+                        this.sync_library();
+                        this.mark_character_unchanged();
+                        this.go(leave, window, cx);
+                    });
+                    true
+                })
+        });
     }
 
     fn go(&mut self, leave: Leave, window: &mut Window, cx: &mut Context<Self>) {
