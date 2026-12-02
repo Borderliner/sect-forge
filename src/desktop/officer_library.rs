@@ -56,6 +56,7 @@ mod tests {
         newer.forename = "Yanyu".into();
         newer.age = None;
         newer.art_set.clear();
+        newer.portrait_pack = None;
         newer.starting_rank = Some(4);
         newer
             .starting_ancillaries
@@ -308,7 +309,7 @@ fn library_dir() -> std::path::PathBuf {
 }
 
 impl Editor {
-    /// Loads the officer library, the one store of characters every project uses.
+    /// Loads reusable officer builds independently of the open project.
     pub(super) fn load_library(&mut self) {
         match SavedOfficers::read(&library_dir()) {
             Ok(saved) => self.saved_officers = saved,

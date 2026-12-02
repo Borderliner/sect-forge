@@ -1072,7 +1072,6 @@ impl Editor {
             self.playstyle_family = warlord.family;
         }
         self.config = config;
-        // The Roster and founder are the library's characters.
         self.remember_project_folder(path);
     }
 
