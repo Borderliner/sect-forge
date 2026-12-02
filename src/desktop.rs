@@ -42,6 +42,7 @@ mod catalog;
 mod equipment_picker;
 mod folders;
 mod founder_options;
+mod founder_seat;
 mod game_font;
 mod hover_card;
 mod lazy_cards;
@@ -316,6 +317,8 @@ struct Editor {
     /// While a saved officer from the library is on the character screen, the editor works
     /// on a stand-in project holding just that officer; this keeps the real project.
     library_edit: Option<(uuid::Uuid, Config)>,
+    /// Origin and saved project while the player edits a prospective first founder.
+    founder_draft: Option<(Page, Config)>,
     /// The Officer Library's sort: the stat (`None` for the total) and whether ascending.
     library_sort: Option<(Option<crate::config::Attribute>, bool)>,
     /// How Starting officers sorts the court.
@@ -422,14 +425,6 @@ impl Editor {
                 Some(Gender::Male),
                 &defaults.sect_name,
             ),
-            // A new faction starts with an empty court: the founder is picked in the Roster.
-            founder: crate::config::Officer {
-                character: crate::config::CharacterBuild {
-                    art_set: "3k_main_art_set_historical_zhao_yun_general".into(),
-                    ..Default::default()
-                },
-                ..defaults.founder.clone()
-            },
             founder_pending: true,
             ..defaults
         };
@@ -571,6 +566,7 @@ impl Editor {
             character_baseline: None,
             character_snapshot: None,
             library_edit: None,
+            founder_draft: None,
             library_sort: None,
             court_sort: None,
             popup_drag: None,
@@ -944,21 +940,23 @@ impl Editor {
         self.set_results_page(0);
         self.inspecting = None;
         self.workspace_scroll.set_offset(point(px(0.), px(0.)));
-        let placeholder = if self.in_character_editor()
-            && matches!(self.popup, Some((Popup::Career, _)))
-        {
-            "Search a name, stat or bonus, e.g. reduced faction-wide army upkeep"
-        } else if self.page == Page::Officers && self.court_view == CourtView::HistoricalTemplate {
-            "Search historical officers by name or class"
-        } else if self.page == Page::Officers && self.court_view == CourtView::Historical {
-            "Search historical officers by name, faction or class"
-        } else if self.page == Page::Library
-            || (self.page == Page::Officers && self.court_view == CourtView::Library)
-        {
-            "Search saved officers by name, class or title"
-        } else {
-            "Search by name"
-        };
+        let placeholder =
+            if self.in_character_editor() && matches!(self.popup, Some((Popup::Career, _))) {
+                "Search a name, stat or bonus, e.g. reduced faction-wide army upkeep"
+            } else if self.court_view.copies_historical() {
+                "Search historical officers by name or class"
+            } else if self.page == Page::Officers && self.court_view == CourtView::Historical {
+                "Search historical officers by name, faction or class"
+            } else if self.page == Page::Library
+                || matches!(
+                    self.court_view,
+                    CourtView::Library | CourtView::PickFounder(_)
+                )
+            {
+                "Search saved officers by name, class or title"
+            } else {
+                "Search by name"
+            };
         self.search.update(cx, |input, cx| {
             input.set_placeholder(placeholder, window, cx);
             input.set_value("", window, cx);
@@ -1054,6 +1052,7 @@ impl Editor {
     ) {
         // Opening a project ends any library edit; the stand-in is simply dropped.
         self.library_edit = None;
+        self.founder_draft = None;
         for (index, value) in [
             (0, &config.sect_name),
             (1, &config.primary_colour),
@@ -1575,7 +1574,6 @@ impl Editor {
         }
         self.exported = None;
         self.export_status = None;
-        // The Roster's characters live in the officer library; every edit goes there.
         // An edit can add an officer or change a portrait pack; load any gallery it needs.
         self.refresh_galleries(cx);
         cx.notify();
@@ -1946,11 +1944,11 @@ impl Editor {
                         .when(self.config.variant == Variant::Warlord, |panel| panel.child(self.warlord_picker(cx)))
                         .child(self.toggle("sect-mode", "Sect Mode", if self.config.variant == Variant::Warlord { "Limit territorial control to one commandery." } else { "Hold one commandery and research paid alternatives to imported building materials." }, self.config.sect_mode,
                             |this, _| this.config.sect_mode = !this.config.sect_mode, cx))))
-                .child(self.banner().when(stacked, |banner| banner.w_full())))
+                .child(self.banner(cx).when(stacked, |banner| banner.w_full())))
             .into_any_element()
     }
 
-    fn banner(&self) -> Div {
+    fn banner(&self, cx: &mut Context<Self>) -> Div {
         let primary = colour(&self.config.primary_colour, 0x783d30);
         let secondary = colour(&self.config.secondary_colour, GOLD);
         let place = self
@@ -1974,7 +1972,11 @@ impl Editor {
                 div()
                     .relative()
                     .w_full()
-                    .h(px(316.))
+                    .h(px(if self.config.founder_pending {
+                        138.
+                    } else {
+                        316.
+                    }))
                     .flex_shrink_0()
                     .overflow_hidden()
                     .bg(linear_gradient(
@@ -1992,32 +1994,35 @@ impl Editor {
                                 .opacity(0.12),
                         )
                     })
-                    .child(
-                        div()
-                            .absolute()
-                            .inset_0()
-                            .flex()
-                            .items_center()
-                            .justify_center()
+                    .when(!self.config.founder_pending, |element| {
+                        element
                             .child(
                                 div()
-                                    .border_1()
-                                    .border_color(rgb(secondary))
-                                    .rounded_full()
-                                    .size(px(214.))
-                                    .opacity(0.45),
-                            ),
-                    )
-                    .when_some(self.selected_art(), |element, art| {
-                        element.child(
-                            img(art)
-                                .absolute()
-                                .bottom(px(0.))
-                                .left(relative(0.06))
-                                .w(relative(0.88))
-                                .h(relative(0.94))
-                                .object_fit(ObjectFit::Contain),
-                        )
+                                    .absolute()
+                                    .inset_0()
+                                    .flex()
+                                    .items_center()
+                                    .justify_center()
+                                    .child(
+                                        div()
+                                            .border_1()
+                                            .border_color(rgb(secondary))
+                                            .rounded_full()
+                                            .size(px(214.))
+                                            .opacity(0.45),
+                                    ),
+                            )
+                            .when_some(self.selected_art(), |element, art| {
+                                element.child(
+                                    img(art)
+                                        .absolute()
+                                        .bottom(px(0.))
+                                        .left(relative(0.06))
+                                        .w(relative(0.88))
+                                        .h(relative(0.94))
+                                        .object_fit(ObjectFit::Contain),
+                                )
+                            })
                     })
                     .child(div().absolute().inset_0().bg(linear_gradient(
                         180.,
@@ -2052,15 +2057,16 @@ impl Editor {
                     .bg(rgb(CARD))
                     .p_5()
                     .gap_1()
-                    .child(
-                        div()
-                            .text_size(ui_length(14.))
-                            .child(if self.config.founder_pending {
-                                "No founder yet".to_owned()
-                            } else {
-                                self.config.founder.name()
-                            }),
-                    )
+                    .when(self.config.founder_pending, |summary| {
+                        summary.child(self.empty_founder_seat(cx).pb_3())
+                    })
+                    .when(!self.config.founder_pending, |summary| {
+                        summary.child(
+                            div()
+                                .text_size(ui_length(14.))
+                                .child(self.config.founder.name()),
+                        )
+                    })
                     .child(body(format!(
                         "{place}  ·  {}",
                         self.config
@@ -2181,8 +2187,11 @@ impl Editor {
         self.page == Page::Officers && self.library_edit.is_some()
     }
 
-    /// The open project, even while a library officer is on the character screen.
+    /// Project saves always use confirmed characters.
     fn project_config(&self) -> &Config {
+        if let Some((_, project)) = &self.founder_draft {
+            return project;
+        }
         self.library_edit
             .as_ref()
             .map_or(&self.config, |(_, project)| project)
@@ -2201,7 +2210,7 @@ impl Editor {
     /// Starts a new officer in the library and opens it on the character screen.
     fn create_saved_officer(&mut self, window: &mut Window, cx: &mut Context<Self>) {
         let id = uuid::Uuid::new_v4();
-        self.edit_library_officer(id, founder_options::new_officer(id), window, cx);
+        self.edit_library_officer(id, founder_options::new_officer(Some(id)), window, cx);
     }
 
     fn edit_library_officer(
@@ -2265,13 +2274,19 @@ impl Editor {
                     .when(officer.is_some(), |row| {
                         row.child(
                             control("back-to-officers", false)
-                                .child(if self.page == Page::Library {
+                                .child(if self.founder_draft.is_some() {
+                                    "Cancel"
+                                } else if self.page == Page::Library {
                                     "← Officer Library"
                                 } else {
                                     "← Roster"
                                 })
                                 .on_click(cx.listener(|s, _, window, cx| {
-                                    s.leave_character(Leave::Back, window, cx);
+                                    if s.founder_draft.is_some() {
+                                        s.finish_founder_draft(false, Leave::Back, window, cx);
+                                    } else {
+                                        s.leave_character(Leave::Back, window, cx);
+                                    }
                                 })),
                         )
                     })
@@ -2285,7 +2300,9 @@ impl Editor {
                                     .gap_2()
                                     .flex_wrap()
                                     .when(
-                                        !editing_library && self.can_update_from_library(seat),
+                                        self.founder_draft.is_none()
+                                            && !editing_library
+                                            && self.can_update_from_library(seat),
                                         |actions| {
                                             actions.child(
                                                 control("update-from-library", false)
@@ -2298,28 +2315,30 @@ impl Editor {
                                             )
                                         },
                                     )
-                                    .child(
-                                        control("save-to-library", false)
-                                            .child(if editing_library {
-                                                "Save officer"
-                                            } else {
-                                                "Save to library"
-                                            })
-                                            .on_click(cx.listener(move |s, _, window, cx| {
-                                                let message =
-                                                    match s.save_character_to_library(seat) {
-                                                        Ok(message) => {
-                                                            if editing_library {
-                                                                s.mark_character_unchanged();
+                                    .when(self.founder_draft.is_none(), |actions| {
+                                        actions.child(
+                                            control("save-to-library", false)
+                                                .child(if editing_library {
+                                                    "Save officer"
+                                                } else {
+                                                    "Save to library"
+                                                })
+                                                .on_click(cx.listener(move |s, _, window, cx| {
+                                                    let message =
+                                                        match s.save_character_to_library(seat) {
+                                                            Ok(message) => {
+                                                                if editing_library {
+                                                                    s.mark_character_unchanged();
+                                                                }
+                                                                cx.notify();
+                                                                message
                                                             }
-                                                            cx.notify();
-                                                            message
-                                                        }
-                                                        Err(error) => format!("{error:#}"),
-                                                    };
-                                                window.push_notification(message, cx);
-                                            })),
-                                    )
+                                                            Err(error) => format!("{error:#}"),
+                                                        };
+                                                    window.push_notification(message, cx);
+                                                })),
+                                        )
+                                    })
                                     .child(
                                         control("reset-character", false).child("Reset").on_click(
                                             cx.listener(|s, _, window, cx| {
@@ -3188,11 +3207,13 @@ impl Editor {
         if !self.pending_galleries.is_empty() {
             return Some("Loading portraits".into());
         }
-        if self
-            .relationship_editor
-            .rosters
-            .values()
-            .any(Option::is_none)
+        if self.founder_draft.is_none()
+            && !matches!(self.court_view, CourtView::PickFounder(_))
+            && self
+                .relationship_editor
+                .rosters
+                .values()
+                .any(Option::is_none)
         {
             return Some("Reading historical characters".into());
         }
@@ -4667,7 +4688,7 @@ impl Editor {
                     .child(panel().gap_3()
                         .child(self.heading("Campaign", 28.))
                         .child(summary_line("Faction", self.config.sect_name.clone()))
-                        .child(summary_line("Founder", if self.config.founder_pending { "Choose a founder in the Roster".into() } else { format!("{} · {} · Age {}", self.config.founder.name(), class.1, self.config.founder_age()) }))
+                        .child(summary_line("Founder", if self.config.founder_pending { "Empty seat".into() } else { format!("{} · {} · Age {}", self.config.founder.name(), class.1, self.config.founder_age()) }))
                         .child(summary_line("Settlement", site.map_or_else(|| "Choose a starting settlement".into(), |site| format!("{} · {}", site.name, site.owner_label()))))
                         .when_some(self.config.warlord(), |panel, entry| panel.child(summary_line("Playstyle", format!("{} · {}", entry.name, entry.focus))))
                         .child(summary_line("Victory", self.config.variant.objective().to_owned()))
@@ -4702,7 +4723,7 @@ impl Editor {
                             element.child(control("reveal-export", true).justify_start().child("Show exported pack ↗")
                                 .on_click(move |_, _, cx| cx.reveal_path(&path)))
                         })))
-                .child(self.banner()))
+                .child(self.banner(cx)))
             .into_any_element()
     }
 
@@ -4840,6 +4861,8 @@ impl Editor {
                 }))
                 .child(match self.page {
                     Page::Identity => "Roster →",
+                    Page::Officers if self.founder_draft.is_some() => "Choose founder",
+                    Page::Officers if self.court_view.founder_origin().is_some() => "Cancel",
                     Page::Officers if self.character_read_only() => "Back to roster",
                     Page::Officers if self.officer_editor.is_some() => "Done editing officer",
                     Page::Officers | Page::Library
@@ -4860,6 +4883,12 @@ impl Editor {
                 .on_click(cx.listener(
                     move |this, _, window, cx| match this.page {
                         Page::Identity => this.change_page(Page::Officers, window, cx),
+                        Page::Officers if this.founder_draft.is_some() => {
+                            this.finish_founder_draft(true, Leave::Back, window, cx);
+                        }
+                        Page::Officers if this.court_view.founder_origin().is_some() => {
+                            this.cancel_founder_picker(window, cx);
+                        }
                         Page::Officers if this.officer_editor.is_some() => {
                             this.leave_character(Leave::Back, window, cx)
                         }

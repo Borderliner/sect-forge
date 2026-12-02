@@ -643,9 +643,9 @@ impl Config {
         self.officers.len() + self.historical_officers.len()
     }
 
-    /// Export needs a founder; a new faction has none until one is picked in the Roster.
+    /// Editing can start with an empty seat. Export requires a confirmed founder.
     pub(crate) fn require_founder(&self) -> Result<()> {
-        ensure!(!self.founder_pending, "Choose a founder in the Roster.");
+        ensure!(!self.founder_pending, "Choose a founder for this faction.");
         Ok(())
     }
 

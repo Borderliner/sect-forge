@@ -21,7 +21,7 @@ use gpui_component::{Disableable, Selectable, Sizable, button::ButtonVariants};
 
 /// A new custom officer with a random name and default build, as the library's Create new
 /// officer starts them.
-pub(super) fn new_officer(library_id: uuid::Uuid) -> Officer {
+pub(super) fn new_officer(library_id: Option<uuid::Uuid>) -> Officer {
     Officer {
         starting_rank: None,
         surname: name_generator::family_name("").into(),
@@ -32,7 +32,7 @@ pub(super) fn new_officer(library_id: uuid::Uuid) -> Officer {
         attributes: Default::default(),
         legendary: false,
         character: crate::config::CharacterBuild {
-            library_id: Some(library_id),
+            library_id,
             ..Default::default()
         },
     }
@@ -739,7 +739,10 @@ impl Editor {
     }
 
     pub(super) fn officers(&self, cx: &mut Context<Self>) -> gpui::AnyElement {
-        if self.court_view == CourtView::Library {
+        if matches!(
+            self.court_view,
+            CourtView::Library | CourtView::PickFounder(_)
+        ) {
             return self.officer_library(cx);
         }
         let base = (self.config.trom_compat, self.config.expanded_compat);
@@ -748,23 +751,27 @@ impl Editor {
             .rosters
             .get(&base)
             .and_then(Option::as_ref);
-        let copying = self.court_view == CourtView::HistoricalTemplate;
+        let copying = self.court_view.copies_historical();
+        let for_founder = matches!(self.court_view, CourtView::CopyFounder(_));
         if copying || self.court_view == CourtView::Historical {
             let mut picker = self.catalog_column().gap_2().child(
                 row_ui()
                     .gap_3()
                     .items_center()
                     .flex_wrap()
-                    // Copying starts from the Officer Library, so it leads back there.
                     .child(
                         control("back-to-roster", false)
-                            .child(if copying {
+                            .child(if for_founder {
+                                "Cancel"
+                            } else if copying {
                                 "← Officer Library"
                             } else {
                                 "← Roster"
                             })
                             .on_click(cx.listener(move |s, _, window, cx| {
-                                if copying {
+                                if for_founder {
+                                    s.cancel_founder_picker(window, cx);
+                                } else if copying {
                                     s.open_officer_library(window, cx);
                                 } else {
                                     s.return_to_officers(window, cx);
@@ -773,7 +780,9 @@ impl Editor {
                     )
                     .child(
                         self.heading(
-                            if copying {
+                            if for_founder {
+                                "Copy a historical founder"
+                            } else if copying {
                                 "Copy a historical officer"
                             } else {
                                 "Recruit historical officers"
@@ -792,7 +801,11 @@ impl Editor {
             );
             let builds = if copying {
                 picker = picker
-                    .child(body("Create a new officer in the library from a historical build. The original character keeps their place in the campaign."))
+                    .child(body(if for_founder {
+                        "Choose a build to open in the founder editor. The original character keeps their place in the campaign."
+                    } else {
+                        "Create a new officer in the library from a historical build. The original character keeps their place in the campaign."
+                    }))
                     .child(row_ui().items_center().gap_2().child(caption("Copy loadout from"))
                         .children(Mode::ALL.into_iter().rev().map(|mode| {
                             control(format!("historical-copy-{}", mode.key()), self.attribute_mode == mode)
@@ -898,7 +911,9 @@ impl Editor {
                                             Button::new(SharedString::from(format!(
                                                 "recruit-{key}"
                                             )))
-                                            .label(if copying {
+                                            .label(if for_founder {
+                                                "Preview as founder"
+                                            } else if copying {
                                                 "Use as template"
                                             } else if selected {
                                                 "Remove"
@@ -1032,10 +1047,8 @@ impl Editor {
         // The court: the faction leader fixed on top of the list, then the officers.
         let list = col()
             .gap_2()
-            .when(!has_members, |list| {
-                list.child(panel().child(body(
-                    "The court is empty. Pick a founder and officers from the Officer Library.",
-                )))
+            .when(self.config.founder_pending, |list| {
+                list.child(panel().child(self.empty_founder_seat(cx)))
             })
             .when(!self.config.founder_pending, |list| {
                 list.child(caption("FACTION LEADER"))
@@ -1422,21 +1435,20 @@ impl Editor {
                 given,
             )
             .into();
-            let id = uuid::Uuid::new_v4();
-            officer.library_id = Some(id);
             officer.validate()?;
-            let message = if omitted.is_empty() {
-                format!("Created {} from {name}.", officer.name())
+            let mut message = format!("{} · Based on {name}.", officer.name());
+            if !omitted.is_empty() {
+                message.push_str(&format!(
+                    " Unavailable for this build: {}.",
+                    omitted.join(", ")
+                ));
+            }
+            if let CourtView::CopyFounder(origin) = self.court_view {
+                self.begin_founder_draft(origin, officer, None, window, cx)?;
             } else {
-                format!(
-                    "Created {} from {name}. Unavailable for this custom officer: {}.",
-                    officer.name(),
-                    omitted.join(", "),
-                )
-            };
-            // A new library character, as from "Create new officer"; the court is untouched.
-            self.court_view = CourtView::Library;
-            self.edit_library_officer(id, officer, window, cx);
+                self.court_view = CourtView::Library;
+                self.edit_library_officer(uuid::Uuid::new_v4(), officer, window, cx);
+            }
             Ok(message)
         })();
         self.report_officer_action(result, cx);

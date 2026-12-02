@@ -17,6 +17,21 @@ pub(super) enum CourtView {
     Historical,
     HistoricalTemplate,
     Library,
+    PickFounder(Page),
+    CopyFounder(Page),
+}
+
+impl CourtView {
+    pub(super) fn founder_origin(self) -> Option<Page> {
+        match self {
+            Self::PickFounder(page) | Self::CopyFounder(page) => Some(page),
+            _ => None,
+        }
+    }
+
+    pub(super) fn copies_historical(self) -> bool {
+        matches!(self, Self::HistoricalTemplate | Self::CopyFounder(_))
+    }
 }
 
 #[cfg(test)]
@@ -361,7 +376,16 @@ impl Editor {
     }
 
     pub(super) fn open_officer_library(&mut self, window: &mut Window, cx: &mut Context<Self>) {
-        self.court_view = CourtView::Library;
+        self.browse_officer_library(CourtView::Library, window, cx);
+    }
+
+    pub(super) fn browse_officer_library(
+        &mut self,
+        view: CourtView,
+        window: &mut Window,
+        cx: &mut Context<Self>,
+    ) {
+        self.court_view = view;
         self.officer_notice = None;
         match SavedOfficers::read(&library_dir()) {
             Ok(saved) => self.saved_officers = saved,
@@ -613,6 +637,7 @@ impl Editor {
     }
 
     pub(super) fn officer_library(&self, cx: &mut Context<Self>) -> AnyElement {
+        let origin = self.court_view.founder_origin();
         let query = self.query(cx);
         let founder_id = self.founder_library_id();
         let entries = self
@@ -620,6 +645,10 @@ impl Editor {
             .entries
             .iter()
             .filter_map(|(id, officer)| {
+                // A court member's project snapshot may have edits absent from the library.
+                let officer = origin
+                    .and_then(|_| self.saved_officer_position(*id))
+                    .map_or(officer, |index| &self.config.officers[index]);
                 let class = CLASSES
                     .iter()
                     .find(|c| c.0 == officer.subtype)
@@ -638,13 +667,18 @@ impl Editor {
                     .gap_3()
                     .items_center()
                     .flex_wrap()
-                    .child(self.heading("Officer Library", 28.).flex_1())
+                    .when(origin.is_some(), |row| {
+                        row.child(Button::new("cancel-founder-picker").label("Cancel")
+                            .on_click(cx.listener(|s, _, window, cx| s.cancel_founder_picker(window, cx))))
+                    })
+                    .child(self.heading(if origin.is_some() { "Choose your founder" } else { "Officer Library" }, 28.).flex_1())
                     // The library is unlimited; only a project's court has a size limit.
                     .child(caption(match self.saved_officers.entries().count() {
                         1 => "1 saved officer".to_owned(),
                         count => format!("{count} saved officers"),
                     }))
-                    .child(
+                    .when(origin.is_none(), |row| {
+                        row.child(
                         Button::new("create-saved-officer")
                             .label("Create new officer")
                             .on_click(cx.listener(|s, _, window, cx| {
@@ -660,9 +694,13 @@ impl Editor {
                                 s.clear_search(window, cx);
                                 cx.notify();
                             })),
-                    ),
+                    )}),
             )
-            .child(body("Every character from every project. The Roster uses these same characters, so an edit shows wherever a character is used."))
+            .child(body(if origin.is_some() {
+                "Choose a saved officer to preview as founder. Officers already in your court keep their project edits and relationships."
+            } else {
+                "Projects keep their own copies. Use Update from library to bring a newer build into a project."
+            }))
             .child(self.search_box())
             .child(self.officer_sort_buttons(
                 "library",
@@ -676,18 +714,51 @@ impl Editor {
                 col()
                     .gap_2()
                     .when(entries.is_empty(), |c| {
-                        c.child(body(if self.saved_officers.entries.is_empty() {
-                            "Create a new officer to start the library."
-                        } else {
+                        c.child(body(if !self.saved_officers.entries.is_empty() {
                             "No saved officers match your search."
+                        } else if origin.is_some() {
+                            "Your Officer Library is empty. Return to the founder’s seat to create a founder or copy a historical character."
+                        } else {
+                            "Create a new officer to start the library."
                         }))
                     })
                     .children(entries[page.range()].iter().map(|&(id, officer, _)| {
+                        if let Some(origin) = origin {
+                            return self.founder_option(origin, *id, officer, cx);
+                        }
                         let is_founder = founder_id == Some(*id);
                         self.saved_officer_row(*id, officer, is_founder, cx)
                     })),
             ))
             .into_any_element()
+    }
+
+    fn founder_option(
+        &self,
+        origin: Page,
+        id: Uuid,
+        officer: &Officer,
+        cx: &mut Context<Self>,
+    ) -> gpui::Stateful<Div> {
+        let index = self.saved_officer_position(id);
+        let mut candidate = officer.clone();
+        candidate.library_id = Some(id);
+        let choose = Button::new(SharedString::from(format!("choose-founder-{id}")))
+            .label("Preview as founder")
+            .on_click(cx.listener(move |s, _, window, cx| {
+                if let Err(error) =
+                    s.begin_founder_draft(origin, candidate.clone(), index, window, cx)
+                {
+                    s.report_officer_action(Err(error), cx);
+                }
+            }));
+        self.officer_card(
+            &format!("founder-option-{id}"),
+            officer,
+            None,
+            vec![choose.into_any_element()],
+            cx,
+        )
     }
 
     /// The Roster's left column: the Officer Library's characters not yet in this court,
@@ -937,6 +1008,11 @@ impl Editor {
         // The current page in the rail: from an officer, founder or not, that means its
         // list.
         let leave = match leave {
+            Leave::To(Page::Officers) if self.founder_draft.is_some() => leave,
+            Leave::To(Page::Officers) if self.court_view.founder_origin().is_some() => {
+                self.return_to_officers(window, cx);
+                return;
+            }
             Leave::To(page) if page == self.page && self.officer_editor.is_some() => Leave::Back,
             Leave::To(page) if page == self.page => return,
             leave => leave,
@@ -955,19 +1031,27 @@ impl Editor {
             Some(seat) => self.config.member(seat).name(),
             None => "This character".into(),
         };
-        let question =
-            format!("Save the changes to {name} before leaving? Don't save discards them.");
+        let draft = self.founder_draft.is_some();
+        let question = if draft {
+            format!("Choose {name} as your founder or discard this draft to leave the seat empty.")
+        } else {
+            format!("Save the changes to {name} before leaving? Don't save discards them.")
+        };
         let editor = cx.weak_entity();
         window.open_dialog(cx, move |dialog, _, _| {
             let save = editor.clone();
             let skip = editor.clone();
             dialog
-                .title("Save changes?")
+                .title(if draft {
+                    "Choose this founder?"
+                } else {
+                    "Save changes?"
+                })
                 .child(body(question.clone()))
                 .overlay_closable(false)
                 .button_props(
                     gpui_component::dialog::DialogButtonProps::default()
-                        .ok_text("Save")
+                        .ok_text(if draft { "Choose founder" } else { "Save" })
                         .cancel_text("Cancel"),
                 )
                 .footer(move |ok, cancel, window, cx| {
@@ -975,11 +1059,13 @@ impl Editor {
                     vec![
                         cancel(window, cx),
                         Button::new("dont-save")
-                            .label("Don't save")
+                            .label(if draft { "Discard draft" } else { "Don't save" })
                             .on_click(move |_, window, cx| {
                                 window.close_dialog(cx);
                                 let _ = skip.update(cx, |this, cx| {
-                                    this.discard_character_changes(window, cx);
+                                    if !draft {
+                                        this.discard_character_changes(window, cx);
+                                    }
                                     this.go(leave, window, cx);
                                 });
                             })
@@ -989,6 +1075,9 @@ impl Editor {
                 })
                 .on_ok(move |_, window, cx| {
                     save.update(cx, |this, cx| {
+                        if draft {
+                            return this.finish_founder_draft(true, leave, window, cx);
+                        }
                         if this.library_edit.is_some() {
                             match this.save_character_to_library(Seat::Court(0)) {
                                 Ok(_) => {}
@@ -1008,6 +1097,10 @@ impl Editor {
     }
 
     fn go(&mut self, leave: Leave, window: &mut Window, cx: &mut Context<Self>) {
+        if self.founder_draft.is_some() {
+            self.finish_founder_draft(false, leave, window, cx);
+            return;
+        }
         match leave {
             Leave::Back if self.officer_editor.is_some() => self.return_to_officers(window, cx),
             Leave::Back => self.change_page(Page::Officers, window, cx),
