@@ -900,68 +900,69 @@ impl Editor {
                 );
             return picker.into_any_element();
         }
-        col()
-            .gap_3()
-            .child(self.header(
-                "Roster",
-                "These officers join your court on turn one.",
-            ))
-            .child(
-                row_ui()
-                    .gap_2()
-                    .flex_wrap()
-                    .items_center()
-                    .child(
-                        caption(format!(
-                            "{} / {MAX_OFFICERS} places filled",
-                            self.config.officer_count()
-                        ))
-                        .flex_1()
-                        .min_w(ui_length(150.)),
-                    )
-                    .child(
-                        Button::new("add-historical-officer")
-                            .label("Recruit historical")
-                            .on_click(cx.listener(|s, _, window, cx| {
-                                s.court_view = CourtView::Historical;
-                                s.officer_notice = None;
-                                s.clear_search(window, cx);
-                                cx.notify();
-                            })),
-                    )
-            )
-            // The faction leader, always first and in a section of their own.
-            .child(
-                col()
-                    .gap_2()
-                    .child(self.heading("Faction leader", 20.))
-                    .child(self.officer_card(
-                        "founder",
-                        &self.config.founder,
-                        CardOpens::Project(Seat::Founder),
-                        Vec::new(),
+        let query = self.court_search.read(cx).value().trim().to_lowercase();
+        let matches = |o: &Officer| {
+            let class = CLASSES.iter().find(|c| c.0 == o.subtype).map_or("", |c| c.1);
+            super::matches_text(&query, &[&o.name(), class, &o.title])
+        };
+        let court_officers = {
+            let court: Vec<(usize, &Officer)> = self
+                .config
+                .officers
+                .iter()
+                .enumerate()
+                .filter(|(_, o)| matches(o))
+                .collect();
+            self.sort_officers(court, |entry| entry.1, self.court_sort)
+                .into_iter()
+                .map(|(index, o)| {
+                    let buttons = vec![
+                        control(format!("promote-officer-{index}"), false)
+                            .child("Make founder")
+                            .on_click(cx.listener(move |s, _, _, cx| {
+                                cx.stop_propagation();
+                                if let Some(officer) = s.config.officers.get(index).cloned() {
+                                    s.promote_officer(officer, Some(index), cx);
+                                }
+                            }))
+                            .into_any_element(),
+                        control(format!("remove-officer-{index}"), false)
+                            .child("Remove from court")
+                            .on_click(cx.listener(move |s, _, _, cx| {
+                                cx.stop_propagation();
+                                s.config.officers.remove(index);
+                                crate::relationships::remove_officer(
+                                    &mut s.config.relationships,
+                                    index,
+                                );
+                                s.relationship_editor.clear_selection();
+                                s.edited(cx);
+                            }))
+                            .into_any_element(),
+                    ];
+                    self.roster_card(
+                        &format!("officer-{index}"),
+                        o,
+                        Some(CardOpens::Project(Seat::Court(index))),
+                        buttons,
                         cx,
-                    )),
-            )
-            .child(
-                col()
-                    .gap_2()
-                    .child(self.heading("Officers", 20.))
-                    // Search and sort as in the Officer Library.
-                    .child(self.search_box())
-                    .child(self.officer_sort_buttons(
-                        "court",
-                        self.court_sort,
-                        |s, sort| s.court_sort = sort,
-                        cx,
-                    )),
-            )
-            .children(self.config.historical_officers.iter().map(|key| {
+                    )
+                })
+                .collect::<Vec<_>>()
+        };
+        let historical = self
+            .config
+            .historical_officers
+            .iter()
+            .filter_map(|key| {
                 let roster = catalog.and_then(|r| r.as_ref().ok());
                 let person = roster.and_then(|r| r.recruits.get(key));
                 let name = person
                     .map(|r| r.name.clone())
                     .unwrap_or_else(|| crate::relationships::display_key(key));
+                if !super::matches_text(&query, &[&name, key]) {
+                    return None;
+                }
                 let status = match (roster, person) {
                     (Some(r), Some(_)) => {
                         r.recruit_status(key, self.config.adult_historical_recruits)
@@ -970,7 +971,7 @@ impl Editor {
                     _ => "Historical officer".into(),
                 };
                 let key = key.clone();
-                panel().child(
+                Some(panel().child(
                     row_ui()
                         .gap_3()
                         .items_center()
@@ -983,61 +984,176 @@ impl Editor {
                                     s.edited(cx);
                                 })),
                         ),
-                )
-            }))
-            .children({
-                let query = self.query(cx);
-                let court: Vec<(usize, &Officer)> = self
-                    .config
-                    .officers
-                    .iter()
-                    .enumerate()
-                    .filter(|(_, o)| {
-                        let class = CLASSES
-                            .iter()
-                            .find(|c| c.0 == o.subtype)
-                            .map_or("", |c| c.1);
-                        super::matches_text(&query, &[&o.name(), class, &o.title])
-                    })
-                    .collect();
-                self.sort_officers(court, |entry| entry.1, self.court_sort)
-                    .into_iter()
-                    .map(|(index, o)| {
-                        let buttons = vec![
-                            control(format!("promote-officer-{index}"), false)
-                                .child("Make founder")
-                                .on_click(cx.listener(move |s, _, _, cx| {
-                                    cx.stop_propagation();
-                                    if let Some(officer) = s.config.officers.get(index).cloned() {
-                                        s.promote_officer(officer, Some(index), cx);
-                                    }
-                                }))
-                                .into_any_element(),
-                            control(format!("remove-officer-{index}"), false)
-                                .child("Remove from court")
-                                .on_click(cx.listener(move |s, _, _, cx| {
-                                    cx.stop_propagation();
-                                    s.config.officers.remove(index);
-                                    crate::relationships::remove_officer(
-                                        &mut s.config.relationships,
-                                        index,
-                                    );
-                                    s.relationship_editor.clear_selection();
-                                    s.edited(cx);
-                                }))
-                                .into_any_element(),
-                        ];
-                        self.officer_card(
-                            &format!("officer-{index}"),
-                            o,
-                            CardOpens::Project(Seat::Court(index)),
-                            buttons,
-                            cx,
-                        )
-                    })
-                    .collect::<Vec<_>>()
+                ))
             })
+            .collect::<Vec<_>>();
+        let has_members = !self.config.founder_pending || self.config.officer_count() > 0;
+        let no_matches =
+            has_members && court_officers.is_empty() && historical.is_empty() && !query.is_empty();
+        // The court: the faction leader fixed on top of the list, then the officers.
+        let list = col()
+            .gap_2()
+            .when(!has_members, |list| {
+                list.child(panel().child(body(
+                    "The court is empty. Pick a founder and officers from the Officer Library.",
+                )))
+            })
+            .when(!self.config.founder_pending, |list| {
+                list.child(caption("FACTION LEADER")).child(self.roster_card(
+                    "founder",
+                    &self.config.founder,
+                    Some(CardOpens::Project(Seat::Founder)),
+                    Vec::new(),
+                    cx,
+                ))
+            })
+            .when(self.config.officer_count() > 0, |list| {
+                list.child(caption("OFFICERS").pt_2())
+            })
+            .children(historical)
+            .children(court_officers)
+            .when(no_matches, |list| list.child(body("No court officers match your search.")));
+        let court = col()
+            .flex_1()
+            .min_w_0()
+            .min_h_0()
+            .gap_3()
+            .child(
+                row_ui()
+                    .gap_2()
+                    .flex_wrap()
+                    .items_center()
+                    .child(self.heading("Court", 28.).flex_1())
+                    .child(caption(format!(
+                        "{} / {MAX_OFFICERS} places filled",
+                        self.config.officer_count()
+                    )))
+                    .child(
+                        Button::new("add-historical-officer")
+                            .label("Recruit historical")
+                            .on_click(cx.listener(|s, _, window, cx| {
+                                s.court_view = CourtView::Historical;
+                                s.officer_notice = None;
+                                s.clear_search(window, cx);
+                                cx.notify();
+                            })),
+                    ),
+            )
+            .child(body("These officers join your court on turn one."))
+            .child(
+                gpui_component::input::Input::new(&self.court_search)
+                    .prefix(gpui::div().text_color(rgb(super::GOLD)).child("⌕"))
+                    .w_full(),
+            )
+            .child(self.officer_sort_buttons(
+                "court",
+                self.court_sort,
+                |s, sort| s.court_sort = sort,
+                cx,
+            ))
+            .child(self.scroll_list("court-list", &self.court_scroll, list));
+        row_ui()
+            .flex_1()
+            .min_h_0()
+            .gap_6()
+            .child(self.roster_library(cx))
+            .child(court)
             .into_any_element()
+    }
+
+    /// A Roster card: the portrait with name, class and age, and beside it the attribute
+    /// table with the card's buttons under it. No traits, so two lists fit side by side.
+    pub(super) fn roster_card(
+        &self,
+        scope: &str,
+        o: &Officer,
+        opens: Option<CardOpens>,
+        buttons: Vec<gpui::AnyElement>,
+        cx: &mut Context<Self>,
+    ) -> Stateful<Div> {
+        let class = CLASSES
+            .iter()
+            .find(|c| c.0 == o.subtype)
+            .unwrap_or(&CLASSES[0]);
+        let factor = self.text_size.factor();
+        let age = o
+            .age
+            .map_or_else(|| "Random age".to_owned(), |age| format!("Age {age}"));
+        let founder = matches!(opens, Some(CardOpens::Project(Seat::Founder)));
+        panel()
+            .id(SharedString::from(format!("{scope}-card")))
+            .relative()
+            .when_some(opens, |card, opens| {
+                card.cursor_pointer()
+                    .when(!founder, |card| card.hover(|card| card.border_color(rgb(0x806742))))
+                    .on_click(cx.listener(move |s, _, window, cx| s.open_card(opens, window, cx)))
+            })
+            // The faction leader: a thick gold border and a crown badge in the corner.
+            .when(founder, |card| {
+                card.border_3()
+                    .border_color(rgb(super::GOLD))
+                    .bg(rgb(0x2a2418))
+                    .child(
+                        row_ui()
+                            .absolute()
+                            .top(px(10. * factor))
+                            .right(px(10. * factor))
+                            .gap_1()
+                            .items_center()
+                            .px_2()
+                            .py(px(2. * factor))
+                            .rounded(px(10. * factor))
+                            .bg(rgb(super::GOLD))
+                            .text_color(rgb(0x1a1a1a))
+                            .text_size(px(12. * factor))
+                            .font_weight(gpui::FontWeight::BOLD)
+                            .child("♛")
+                            .child("Founder"),
+                    )
+            })
+            .child(
+                row_ui()
+                    .gap_3()
+                    .items_start()
+                    .child(
+                        col()
+                            .gap_1()
+                            .w(px(124. * factor))
+                            .flex_shrink_0()
+                            .child(self.officer_portrait(scope, opens, o, cx))
+                            .child(
+                                body(format!("{} {}", o.surname, o.forename))
+                                    .text_color(rgb(PAPER))
+                                    .font_weight(gpui::FontWeight::SEMIBOLD),
+                            )
+                            .when(!o.title.is_empty(), |c| c.child(caption(o.title.clone())))
+                            .child(
+                                row_ui()
+                                    .gap_2()
+                                    .items_center()
+                                    .child(dot(class.3, 9.))
+                                    .child(caption(class.1)),
+                            )
+                            .child(caption(age)),
+                    )
+                    .child(
+                        col()
+                            .flex_1()
+                            .min_w_0()
+                            .max_w(px(super::attribute_preview::STATS_WIDTH * factor))
+                            .gap_2()
+                            .child(self.attribute_block(
+                                self.officer_attributes(
+                                    o,
+                                    matches!(opens, Some(CardOpens::Project(Seat::Founder))),
+                                ),
+                                false,
+                                scope,
+                                cx,
+                            ))
+                            .child(row_ui().gap_2().flex_wrap().children(buttons)),
+                    ),
+            )
     }
 
     /// What clicking an officer card opens on the character screen.
@@ -1058,7 +1174,7 @@ impl Editor {
         &self,
         scope: &str,
         o: &Officer,
-        opens: CardOpens,
+        opens: Option<CardOpens>,
         buttons: Vec<gpui::AnyElement>,
         cx: &mut Context<Self>,
     ) -> Stateful<Div> {
@@ -1073,9 +1189,11 @@ impl Editor {
         panel()
             .id(SharedString::from(format!("{scope}-card")))
             // Clicking anywhere on the card opens the officer; its buttons stop the click.
-            .cursor_pointer()
-            .hover(|card| card.border_color(rgb(0x806742)))
-            .on_click(cx.listener(move |s, _, window, cx| s.open_card(opens, window, cx)))
+            .when_some(opens, |card, opens| {
+                card.cursor_pointer()
+                    .hover(|card| card.border_color(rgb(0x806742)))
+                    .on_click(cx.listener(move |s, _, window, cx| s.open_card(opens, window, cx)))
+            })
             .child(
                 row_ui()
                     .gap_4()
@@ -1118,7 +1236,7 @@ impl Editor {
                                     .child(self.attribute_block(
                                         self.officer_attributes(
                                             o,
-                                            matches!(opens, CardOpens::Project(Seat::Founder)),
+                                            matches!(opens, Some(CardOpens::Project(Seat::Founder))),
                                         ),
                                         false,
                                         scope,
@@ -1135,7 +1253,7 @@ impl Editor {
     fn officer_portrait(
         &self,
         scope: &str,
-        opens: CardOpens,
+        opens: Option<CardOpens>,
         officer: &Officer,
         cx: &mut Context<Self>,
     ) -> Stateful<Div> {
@@ -1154,7 +1272,6 @@ impl Editor {
             .h(px(150. * factor))
             .flex()
             .flex_col()
-            .cursor_pointer()
             .child(match art {
                 Some(art) => gpui::div().size_full().flex().child(super::picture(
                     Some(art),
@@ -1173,12 +1290,14 @@ impl Editor {
                         "Loading portrait"
                     })),
             })
-            .on_click(cx.listener(move |s, _, window, cx| {
-                cx.stop_propagation();
-                s.open_card(opens, window, cx);
-                s.open_popup(super::Popup::Portrait, window, cx);
-                cx.notify();
-            }))
+            .when_some(opens, |portrait, opens| {
+                portrait.cursor_pointer().on_click(cx.listener(move |s, _, window, cx| {
+                    cx.stop_propagation();
+                    s.open_card(opens, window, cx);
+                    s.open_popup(super::Popup::Portrait, window, cx);
+                    cx.notify();
+                }))
+            })
     }
 
     fn copy_historical_officer(

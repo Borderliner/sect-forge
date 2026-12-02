@@ -110,11 +110,15 @@ impl Editor {
             }
         };
         let query = self.query(cx);
-        let mut people = vec![(
-            Person::Founder,
-            self.person_name(&Person::Founder, roster),
-            "Founder".to_owned(),
-        )];
+        // A new faction has no founder until one is picked in the Roster.
+        let mut people = Vec::new();
+        if !self.config.founder_pending {
+            people.push((
+                Person::Founder,
+                self.person_name(&Person::Founder, roster),
+                "Founder".to_owned(),
+            ));
+        }
         for (i, _) in self.config.officers.iter().enumerate() {
             let p = Person::Officer(i);
             people.push((

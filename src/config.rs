@@ -327,6 +327,10 @@ pub struct Config {
     /// The faction leader: an officer like the rest, in the founder's seat. "Make founder"
     /// swaps another officer into it.
     pub founder: Officer,
+    /// True for a new faction whose founder hasn't been picked yet: `founder` is then only
+    /// a stand-in, kept out of the court, the library and export.
+    #[serde(default, skip_serializing_if = "std::ops::Not::not")]
+    pub founder_pending: bool,
     /// The court: every officer other than the founder.
     #[serde(default, skip_serializing_if = "Vec::is_empty")]
     pub officers: Vec<Officer>,
@@ -362,6 +366,8 @@ struct ConfigFile {
     sect_name: String,
     #[serde(default)]
     founder: Option<Officer>,
+    #[serde(default)]
+    founder_pending: bool,
     #[serde(default)]
     forename: String,
     #[serde(default)]
@@ -422,6 +428,7 @@ impl From<ConfigFile> for Config {
         Self {
             sect_name: file.sect_name,
             founder,
+            founder_pending: file.founder_pending,
             officers: file.officers,
             historical_officers: file.historical_officers,
             adult_historical_recruits: file.adult_historical_recruits,
@@ -471,6 +478,7 @@ impl Default for Config {
                 age: Some(default_founder_age()),
                 starting_rank: None,
             },
+            founder_pending: false,
             officers: Vec::new(),
             historical_officers: BTreeSet::new(),
             adult_historical_recruits: false,
@@ -635,6 +643,12 @@ impl Config {
         self.officers.len() + self.historical_officers.len()
     }
 
+    /// Export needs a founder; a new faction has none until one is picked in the Roster.
+    pub(crate) fn require_founder(&self) -> Result<()> {
+        ensure!(!self.founder_pending, "Choose a founder in the Roster.");
+        Ok(())
+    }
+
     /// The founder's starting age.
     pub(crate) fn founder_age(&self) -> u8 {
         self.founder.age.unwrap_or(DEFAULT_OFFICER_AGE)
@@ -666,6 +680,27 @@ impl Config {
         officer.validate()?;
         let mut officer = officer.with_founder_defaults();
         officer.starting_rank = None;
+        if self.founder_pending {
+            // No founder yet: the officer takes the empty seat and nobody joins the court.
+            self.relationships
+                .retain(|r| r.first != Person::Founder && r.second != Person::Founder);
+            if let Some(index) = index {
+                ensure!(index < self.officers.len(), "The selected officer is missing.");
+                self.officers.remove(index);
+                for link in &mut self.relationships {
+                    for person in [&mut link.first, &mut link.second] {
+                        match person {
+                            Person::Officer(i) if *i == index => *person = Person::Founder,
+                            Person::Officer(i) if *i > index => *i -= 1,
+                            _ => {}
+                        }
+                    }
+                }
+            }
+            self.founder = officer;
+            self.founder_pending = false;
+            return Ok(());
+        }
         let mut former_founder = self.founder.clone();
         former_founder.validate()?;
         let former_slot = if let Some(index) = index {
@@ -962,6 +997,33 @@ mod tests {
         assert_eq!(config.officers, vec![officer]);
         assert_eq!(config.relationships, original_links);
         config.validated()?;
+        Ok(())
+    }
+
+    #[test]
+    fn a_new_faction_takes_its_first_founder_without_a_stand_in_joining_the_court() -> Result<()> {
+        let mut config = Config {
+            founder_pending: true,
+            ..Config::default()
+        };
+        assert!(config.require_founder().is_err());
+        let mut first = config.founder.clone();
+        first.forename = "Yue".into();
+        let mut second = first.clone();
+        second.forename = "Bai".into();
+        config.officers = vec![first.clone(), second.clone()];
+        config.relationships.push(Relationship {
+            first: Person::Officer(1),
+            tie: Tie::Rival,
+            second: Person::Officer(0),
+        });
+        config.make_founder(second.clone(), Some(1))?;
+        assert!(!config.founder_pending);
+        assert_eq!(config.founder.forename, "Bai");
+        assert_eq!(config.officers, vec![first]);
+        assert_eq!(config.relationships[0].first, Person::Founder);
+        assert_eq!(config.relationships[0].second, Person::Officer(0));
+        config.validated()?.require_founder()?;
         Ok(())
     }
 

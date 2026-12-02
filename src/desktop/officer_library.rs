@@ -291,7 +291,7 @@ impl Editor {
         let directory = library_dir();
         let mut characters: Vec<Officer> = self.config.officers.clone();
         // A library edit borrows the project's founder; only its one officer is edited.
-        if self.library_edit.is_none() {
+        if self.library_edit.is_none() && !self.config.founder_pending {
             characters.push(self.config.founder.clone());
         }
         for officer in characters {
@@ -332,6 +332,7 @@ impl Editor {
         };
         // The founder first, then the court: each is an officer like the rest.
         let seats = std::iter::once(Seat::Founder)
+            .filter(|_| !self.config.founder_pending)
             .chain((0..self.config.officers.len()).map(Seat::Court))
             .collect::<Vec<_>>();
         for seat in seats {
@@ -378,7 +379,7 @@ impl Editor {
         cx: &mut Context<Self>,
     ) {
         let result = (|| -> Result<String> {
-            let founder = self.config.founder.clone();
+            let founder = (!self.config.founder_pending).then(|| self.config.founder.clone());
             let name = officer.name();
             let random_age = officer.age.is_none();
             let default_portrait = officer.art_set.is_empty();
@@ -387,10 +388,12 @@ impl Editor {
             // Stay on this page: the Faction leader card shows the new founder at once.
             self.restore_portrait_source(cx);
             self.edited(cx);
-            let mut message = format!(
-                "{name} is now founder. {} joined the court.",
-                founder.name()
-            );
+            let mut message = match founder {
+                Some(founder) => {
+                    format!("{name} is now founder. {} joined the court.", founder.name())
+                }
+                None => format!("{name} is now founder."),
+            };
             if random_age {
                 message.push_str(&format!(" Starting age set to {DEFAULT_OFFICER_AGE}."));
             }
@@ -418,6 +421,9 @@ impl Editor {
     }
 
     fn founder_library_id(&self) -> Option<Uuid> {
+        if self.config.founder_pending {
+            return None;
+        }
         let founder = &self.config.founder;
         Some(founder.library_id.unwrap_or_else(|| legacy_id(founder)))
     }
@@ -453,7 +459,7 @@ impl Editor {
             .map_or_else(|| "this officer".to_owned(), Officer::name);
         // The Roster shares the library's characters, so one in use can't be deleted.
         let project = self.project_config();
-        let founder = project.founder.library_id == Some(id);
+        let founder = !project.founder_pending && project.founder.library_id == Some(id);
         if founder || project.officers.iter().any(|officer| officer.library_id == Some(id)) {
             let role = if founder { "the faction leader of" } else { "in the Roster of" };
             self.report_officer_action(
@@ -674,6 +680,92 @@ impl Editor {
             .into_any_element()
     }
 
+    /// The Roster's left column: the Officer Library's characters not yet in this court,
+    /// with their attributes, to add to the court or make founder.
+    pub(super) fn roster_library(&self, cx: &mut Context<Self>) -> Div {
+        let query = self.query(cx);
+        let founder_id = self.founder_library_id();
+        let entries = self
+            .saved_officers
+            .entries
+            .iter()
+            .filter(|(id, _)| founder_id != Some(*id) && self.saved_officer_position(*id).is_none())
+            .filter(|(_, officer)| {
+                let class = CLASSES
+                    .iter()
+                    .find(|c| c.0 == officer.subtype)
+                    .map_or("", |c| c.1);
+                matches_text(&query, &[&officer.name(), class, &officer.title])
+            })
+            .collect::<Vec<_>>();
+        let entries = self.sort_officers(entries, |entry| &entry.1, self.library_sort);
+        let page = self.catalog_page(Catalog::Characters, entries.len());
+        let full = self.config.officer_count() >= MAX_OFFICERS;
+        // Making a founder sends the current one to the court, which needs a free place.
+        let no_room_for_founder = full && !self.config.founder_pending;
+        let list = col()
+            .gap_2()
+            .when(entries.is_empty(), |c| {
+                c.child(body(if self.saved_officers.entries.is_empty() {
+                    "The Officer Library is empty. Create officers there first."
+                } else if query.is_empty() {
+                    "Every library officer is in this court."
+                } else {
+                    "No library officers match your search."
+                }))
+            })
+            .children(entries[page.range()].iter().map(|(id, officer)| {
+                let id = *id;
+                let buttons = vec![
+                    Button::new(SharedString::from(format!("roster-add-{id}")))
+                        .label("Add to court")
+                        .disabled(full)
+                        .when(full, |button| {
+                            button.tooltip(format!(
+                                "This project's starting court is full ({MAX_OFFICERS} officers)."
+                            ))
+                        })
+                        .on_click(cx.listener(move |s, _, _, cx| s.add_saved_officer(id, cx)))
+                        .into_any_element(),
+                    Button::new(SharedString::from(format!("roster-promote-{id}")))
+                        .label("Make founder")
+                        .tooltip(if self.config.founder_pending {
+                            "This officer leads the faction."
+                        } else if no_room_for_founder {
+                            "Free a court slot for the current founder first."
+                        } else {
+                            "The current founder moves to the starting court."
+                        })
+                        .disabled(no_room_for_founder)
+                        .on_click(cx.listener(move |s, _, _, cx| {
+                            if let Some(saved) = s.saved_officers.get(id) {
+                                let mut officer = saved.clone();
+                                officer.library_id = Some(id);
+                                s.promote_officer(officer, None, cx);
+                            }
+                        }))
+                        .into_any_element(),
+                ];
+                self.roster_card(&format!("roster-library-{id}"), officer, None, buttons, cx)
+            }));
+        col()
+            .flex_1()
+            .min_w_0()
+            .min_h_0()
+            .gap_3()
+            .child(self.heading("Officer Library", 28.))
+            .child(body("Characters not yet in this court. Edit them in the Officer Library."))
+            .child(self.search_box())
+            .child(self.officer_sort_buttons(
+                "library",
+                self.library_sort,
+                |s, sort| s.library_sort = sort,
+                cx,
+            ))
+            .child(self.pagination(Catalog::Characters, page, cx))
+            .child(self.catalog_results(Catalog::Characters, list))
+    }
+
     fn saved_officer_row(
         &self,
         id: Uuid,
@@ -683,7 +775,7 @@ impl Editor {
     ) -> gpui::Stateful<Div> {
         let in_court = self.saved_officer_position(id).is_some();
         let full = self.config.officer_count() >= MAX_OFFICERS;
-        let full_for_promotion = full && !in_court;
+        let full_for_promotion = full && !in_court && !self.config.founder_pending;
         let add_label = if is_founder {
             "Current founder"
         } else if in_court {
@@ -735,7 +827,7 @@ impl Editor {
         self.officer_card(
             &format!("saved-{id}"),
             officer,
-            super::founder_options::CardOpens::Library(id),
+            Some(super::founder_options::CardOpens::Library(id)),
             buttons,
             cx,
         )

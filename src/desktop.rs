@@ -360,6 +360,9 @@ struct Editor {
     update_status: updater::Status,
     search: Entity<InputState>,
     pack_search: Entity<InputState>,
+    /// The Roster's court list has its own search, apart from the library list's.
+    court_search: Entity<InputState>,
+    court_scroll: ScrollHandle,
     subscriptions: Vec<Subscription>,
 }
 
@@ -421,14 +424,15 @@ impl Editor {
                 Some(Gender::Male),
                 &defaults.sect_name,
             ),
+            // A new faction starts with an empty court: the founder is picked in the Roster.
             founder: crate::config::Officer {
                 character: crate::config::CharacterBuild {
-                    library_id: Some(uuid::Uuid::new_v4()),
                     art_set: "3k_main_art_set_historical_zhao_yun_general".into(),
                     ..Default::default()
                 },
                 ..defaults.founder.clone()
             },
+            founder_pending: true,
             ..defaults
         };
         let fields = [
@@ -446,6 +450,7 @@ impl Editor {
             save_window_bounds(window, cx);
         }));
         let search = cx.new(|cx| InputState::new(window, cx).placeholder("Search by name"));
+        let court_search = cx.new(|cx| InputState::new(window, cx).placeholder("Search the court"));
         let pack_search = cx.new(|cx| {
             InputState::new(window, cx).placeholder("Filter packs by name or Workshop ID")
         });
@@ -500,6 +505,11 @@ impl Editor {
         subscriptions.push(cx.subscribe(&search, |editor, _, event, cx| {
             if matches!(event, InputEvent::Change) {
                 editor.set_results_page(0);
+                cx.notify();
+            }
+        }));
+        subscriptions.push(cx.subscribe(&court_search, |_, _, event, cx| {
+            if matches!(event, InputEvent::Change) {
                 cx.notify();
             }
         }));
@@ -595,6 +605,8 @@ impl Editor {
             update_status: updater::Status::Current,
             search,
             pack_search,
+            court_search,
+            court_scroll: ScrollHandle::new(),
             subscriptions,
         };
         editor.load_library();
@@ -2043,7 +2055,11 @@ impl Editor {
                     .child(
                         div()
                             .text_size(ui_length(14.))
-                            .child(self.config.founder.name()),
+                            .child(if self.config.founder_pending {
+                                "No founder yet".to_owned()
+                            } else {
+                                self.config.founder.name()
+                            }),
                     )
                     .child(body(format!(
                         "{place}  ·  {}",
@@ -2229,6 +2245,8 @@ impl Editor {
         self.page == Page::Relationships
             || self.page == Page::Library
             || (self.page == Page::Officers && self.court_view != CourtView::Roster)
+            // The Roster's two lists each scroll on their own under fixed headers.
+            || (self.page == Page::Officers && self.officer_editor.is_none())
             || (self.in_character_editor() && self.character_tab() != CharacterTab::Identity)
     }
 
@@ -3858,6 +3876,11 @@ impl Editor {
         } else {
             &self.results_scroll
         };
+        self.scroll_list(catalog.label(), scroll, contents)
+    }
+
+    /// A list that fills the space left to it and scrolls on its own.
+    fn scroll_list(&self, id: &'static str, scroll: &ScrollHandle, contents: Div) -> Div {
         div()
             .relative()
             .flex_1()
@@ -3869,7 +3892,7 @@ impl Editor {
             .overflow_hidden()
             .child(
                 div()
-                    .id(catalog.label())
+                    .id(id)
                     .absolute()
                     .inset_0()
                     .size_full()
@@ -4578,7 +4601,7 @@ impl Editor {
                     .child(panel().gap_3()
                         .child(self.heading("Campaign", 28.))
                         .child(summary_line("Faction", self.config.sect_name.clone()))
-                        .child(summary_line("Founder", format!("{} · {} · Age {}", self.config.founder.name(), class.1, self.config.founder_age())))
+                        .child(summary_line("Founder", if self.config.founder_pending { "Choose a founder in the Roster".into() } else { format!("{} · {} · Age {}", self.config.founder.name(), class.1, self.config.founder_age()) }))
                         .child(summary_line("Settlement", site.map_or_else(|| "Choose a starting settlement".into(), |site| format!("{} · {}", site.name, site.owner_label()))))
                         .when_some(self.config.warlord(), |panel, entry| panel.child(summary_line("Playstyle", format!("{} · {}", entry.name, entry.focus))))
                         .child(summary_line("Victory", self.config.variant.objective().to_owned()))
@@ -4648,6 +4671,7 @@ impl Editor {
             .config
             .clone()
             .validated()
+            .and_then(|config| config.require_founder())
             .err()
             .map(|error| format!("{error:#}"))
             .or_else(|| {

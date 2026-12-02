@@ -64,6 +64,7 @@ pub(crate) use row;
 
 pub fn build(game: &Game, config: Config, output: &Path, report: impl Fn(&str)) -> Result<PathBuf> {
     let config = config.validated()?;
+    config.require_founder()?;
     let key = config.key();
     let filename = config.filename();
     let cult = config.variant == Variant::Cult;
