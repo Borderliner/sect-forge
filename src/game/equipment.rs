@@ -254,7 +254,25 @@ impl CampaignCeos<'_> {
                 .flatten()
                 .map(str::to_owned);
             let class_access = class_permissions(slot, &available_permissions);
+            let icon = presentation(4).replace('\\', "/").to_ascii_lowercase();
+            let icon = if icon.starts_with("ui/") {
+                icon
+            } else {
+                format!("ui/ancillaries/{icon}")
+            };
+            // A faction-owned weapon without a battle record (190 Expanded's MTU weapons)
+            // takes its type and classes from the icon, the only place that names it.
+            let icon_weapon = (slot == "weapon"
+                && modes.is_none()
+                && available_permissions.as_slice()
+                    == ["3k_main_ceo_permissions_ancillary_weapon_enable"]
+                && !LEGACY_EQUIPMENT.contains_key(key))
+            .then(|| WeaponType::from_icon(&icon))
+            .flatten();
             let weapon_type = (slot == "weapon").then(|| {
+                if let Some((kind, _)) = icon_weapon {
+                    return kind;
+                }
                 let row = variant("romance").or_else(|| variant("historical"));
                 let melee =
                     row.and_then(|r| tables["melee_weapons"].get(field(r, "primary_melee_weapon")));
@@ -289,6 +307,9 @@ impl CampaignCeos<'_> {
                     if slot != "weapon" {
                         return "";
                     }
+                    if let Some((_, classes)) = icon_weapon {
+                        return classes;
+                    }
                     let (weapon, animation) = variant("romance")
                         .or_else(|| variant("historical"))
                         .map_or(("", ""), |record| {
@@ -322,7 +343,7 @@ impl CampaignCeos<'_> {
             } else if slot == "weapon"
                 && available_permissions.as_slice()
                     == ["3k_main_ceo_permissions_ancillary_weapon_enable"]
-                && (classes.is_empty() || modes.is_none())
+                && (classes.is_empty() || (modes.is_none() && icon_weapon.is_none()))
                 && !LEGACY_EQUIPMENT.contains_key(key)
             {
                 // Faction-owned weapons can use the normal class rules when their battle
@@ -335,12 +356,6 @@ impl CampaignCeos<'_> {
                 None
             } else {
                 Some("Requires a different character or campaign setup")
-            };
-            let icon = presentation(4).replace('\\', "/").to_ascii_lowercase();
-            let icon = if icon.starts_with("ui/") {
-                icon
-            } else {
-                format!("ui/ancillaries/{icon}")
             };
             let icon_source = packs
                 .iter()

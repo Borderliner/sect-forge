@@ -25,65 +25,47 @@ mod tests {
     use crate::config::{Attribute, Config};
 
     #[test]
-    fn saved_projects_refresh_only_the_selected_character_on_request() -> Result<()> {
+    fn replaces_a_linked_build_after_project_reopens() -> Result<()> {
         let temp = tempfile::tempdir()?;
         let directory = temp.path().join("officers");
-        let mut library = SavedOfficers::default();
-        let mut snapshot = Config::default().founder;
-        snapshot.library_id = Some(Uuid::new_v4());
-        snapshot.title = "Jade Seal".into();
-        snapshot.age = Some(68);
-        snapshot.legendary = true;
-        snapshot.attributes.insert(Attribute::Authority, 103);
-        snapshot.portrait_pack = Some("Workshop art.pack".into());
-        snapshot.starting_traits = vec!["loyal".into()];
-        snapshot
+        let mut officer = Config::default().founder;
+        officer.title = "Jade Seal".into();
+        officer.age = Some(68);
+        officer.legendary = true;
+        officer.attributes.insert(Attribute::Authority, 103);
+        officer.portrait_pack = Some("Workshop art.pack".into());
+        officer.starting_career = Some("career".into());
+        officer.starting_traits = vec!["loyal".into()];
+        officer
             .starting_ancillaries
             .insert("weapon".into(), "sword".into());
-        assert!(library.put(&directory, snapshot.clone())?);
-        assert!(!library.put(&directory, snapshot.clone())?);
+        assert!(SavedOfficers::read(&directory)?.entries.is_empty());
+        let (id, changed) = SavedOfficers::save(&directory, officer.clone())?;
+        assert!(changed);
+        officer.library_id = Some(id);
+        assert_eq!(
+            SavedOfficers::save(&directory, officer.clone())?,
+            (id, false)
+        );
 
-        let mut first = Config::default();
-        first.officers.push(snapshot.clone());
-        let mut second = first.clone();
-        second.officers[0].title = "Keep This Title".into();
-        let first_path = temp.path().join("first.json");
-        let second_path = temp.path().join("second.json");
-        folders::write_project(&first_path, first)?;
-        folders::write_project(&second_path, second)?;
-
-        let mut newer = snapshot.clone();
-        newer.forename = "Yanyu".into();
-        newer.age = None;
-        newer.art_set.clear();
-        newer.portrait_pack = None;
-        newer.starting_rank = Some(4);
-        newer
+        let mut project = Config::default();
+        project.officers.push(officer);
+        let project_path = temp.path().join("project.json");
+        folders::write_project(&project_path, project)?;
+        let mut reopened_project = folders::read_project(&project_path)?;
+        let officer = &mut reopened_project.officers[0];
+        officer.forename = "Yanyu".into();
+        officer.age = Some(69);
+        officer
             .starting_ancillaries
             .insert("weapon".into(), "spear".into());
-        assert!(library.put(&directory, newer.clone())?);
-        let reopened_library = SavedOfficers::read(&directory)?;
-        let mut reopened = folders::read_project(&first_path)?;
-        assert_eq!(reopened.officers[0], snapshot);
-        *reopened.member_mut(Seat::Court(0)) = reopened_library
-            .snapshot_for(&reopened.officers[0], Seat::Court(0))
-            .context("Library copy missing")?;
-        assert_eq!(reopened.officers[0], newer);
-        folders::write_project(&first_path, reopened)?;
-
-        let other = folders::read_project(&second_path)?;
-        assert_eq!(other.officers[0].title, "Keep This Title");
-        assert_eq!(other.officers[0].starting_ancillaries["weapon"], "sword");
-        let founder = reopened_library
-            .snapshot_for(&other.officers[0], Seat::Founder)
-            .context("Founder refresh missing")?;
-        assert_eq!(founder.age, Some(DEFAULT_OFFICER_AGE));
-        assert_eq!(founder.art_set, founder.default_portrait());
-        assert_eq!(founder.starting_rank, None);
         assert_eq!(
-            reopened_library.get(newer.library_id.unwrap()),
-            Some(&newer)
+            SavedOfficers::save(&directory, officer.clone())?,
+            (id, true)
         );
+        let reopened = SavedOfficers::read(&directory)?;
+        assert_eq!(reopened.entries.len(), 1);
+        assert_eq!(reopened.get(id), Some(&*officer));
         Ok(())
     }
 
@@ -270,18 +252,6 @@ impl SavedOfficers {
         Ok(true)
     }
 
-    fn snapshot_for(&self, current: &Officer, seat: Seat) -> Option<Officer> {
-        let id = current.library_id.unwrap_or_else(|| legacy_id(current));
-        let copy = self.get(id)?.clone();
-        if seat == Seat::Founder {
-            let mut founder = copy.with_founder_defaults();
-            founder.starting_rank = None;
-            Some(founder)
-        } else {
-            Some(copy)
-        }
-    }
-
     pub(super) fn get(&self, id: Uuid) -> Option<&Officer> {
         self.entries
             .iter()
@@ -309,7 +279,7 @@ fn library_dir() -> std::path::PathBuf {
 }
 
 impl Editor {
-    /// Loads reusable officer builds independently of the open project.
+    /// Loads the officer library, the one store of characters every project uses.
     pub(super) fn load_library(&mut self) {
         match SavedOfficers::read(&library_dir()) {
             Ok(saved) => self.saved_officers = saved,
@@ -317,47 +287,79 @@ impl Editor {
         }
     }
 
-    pub(super) fn can_update_from_library(&self, seat: Seat) -> bool {
-        self.saved_officers
-            .snapshot_for(self.config.member(seat), seat)
-            .is_some()
-    }
-
-    pub(super) fn update_from_library(
-        &mut self,
-        seat: Seat,
-        window: &mut Window,
-        cx: &mut Context<Self>,
-    ) {
-        let Some(snapshot) = self
-            .saved_officers
-            .snapshot_for(self.config.member(seat), seat)
-        else {
-            return;
-        };
-        let name = snapshot.name();
-        *self.config.member_mut(seat) = snapshot;
-        // Recreate the text inputs, while keeping Reset and Don't save available.
-        let baseline = self.character_baseline.take();
-        let original = self.character_snapshot.take();
-        self.edit_officer(seat, window, cx);
-        self.character_baseline = baseline;
-        self.character_snapshot = original;
-        self.edited(cx);
-        window.push_notification(format!("Updated {name} from the officer library."), cx);
-    }
-
-    pub(super) fn save_character_to_library(&mut self, seat: Seat) -> Result<String> {
-        let mut officer = self.config.member(seat).clone();
-        let id = officer.library_id.unwrap_or_else(Uuid::new_v4);
-        officer.library_id = Some(id);
-        let name = officer.name();
-        self.saved_officers.put(&library_dir(), officer)?;
-        self.config.member_mut(seat).library_id = Some(id);
-        if let Some(snapshot) = self.character_snapshot.as_mut() {
-            snapshot.member_mut(seat).library_id = Some(id);
+    /// Writes this project's characters to the library, so an edit shows in every project
+    /// that uses the character.
+    pub(super) fn sync_library(&mut self) {
+        let directory = library_dir();
+        let mut characters: Vec<Officer> = self.config.officers.clone();
+        // A library edit borrows the project's founder; only its one officer is edited.
+        if self.library_edit.is_none() && !self.config.founder_pending {
+            characters.push(self.config.founder.clone());
         }
-        Ok(format!("Saved {name} to the officer library."))
+        for officer in characters {
+            if officer.library_id.is_none() {
+                continue;
+            }
+            if let Err(error) = self.saved_officers.put(&directory, officer) {
+                // Usually a character mid-edit, such as an empty name; the next edit retries.
+                eprintln!("Officer library: {error:#}");
+            }
+        }
+    }
+
+    /// Links the open project to the library. Each character takes the library's copy;
+    /// one missing from the library (deleted, or from another computer) is added back from
+    /// the project's own copy; one without a library id gets one.
+    pub(super) fn link_project_to_library(&mut self) {
+        let mut used = std::collections::BTreeSet::new();
+        // Gives a character its record; true when it already had one to take the copy of.
+        let mut claim = |library_id: &mut Option<Uuid>, legacy: Uuid, saved: &SavedOfficers| {
+            let had_id = library_id.is_some();
+            let id = match *library_id {
+                Some(id) => id,
+                // Older projects: the library matched characters by name.
+                None if saved.get(legacy).is_some() && !used.contains(&legacy) => legacy,
+                None => Uuid::new_v4(),
+            };
+            // Two characters in one project never share a record.
+            let (id, had_id) = if used.insert(id) {
+                (id, had_id)
+            } else {
+                let fresh = Uuid::new_v4();
+                used.insert(fresh);
+                (fresh, false)
+            };
+            *library_id = Some(id);
+            had_id
+        };
+        // The founder first, then the court: each is an officer like the rest.
+        let seats = std::iter::once(Seat::Founder)
+            .filter(|_| !self.config.founder_pending)
+            .chain((0..self.config.officers.len()).map(Seat::Court))
+            .collect::<Vec<_>>();
+        for seat in seats {
+            let officer = self.config.member_mut(seat);
+            let legacy = legacy_id(officer);
+            let linked = claim(
+                &mut officer.character.library_id,
+                legacy,
+                &self.saved_officers,
+            );
+            if linked
+                && let Some(saved) = officer
+                    .library_id
+                    .and_then(|id| self.saved_officers.get(id))
+            {
+                *officer = if seat == Seat::Founder {
+                    let mut founder = saved.clone().with_founder_defaults();
+                    founder.starting_rank = None;
+                    founder
+                } else {
+                    saved.clone()
+                };
+            }
+        }
+        self.sync_library();
     }
 
     pub(super) fn open_officer_library(&mut self, window: &mut Window, cx: &mut Context<Self>) {
@@ -471,13 +473,36 @@ impl Editor {
             .saved_officers
             .get(id)
             .map_or_else(|| "this officer".to_owned(), Officer::name);
+        // The Roster shares the library's characters, so one in use can't be deleted.
+        let project = self.project_config();
+        let founder = !project.founder_pending && project.founder.library_id == Some(id);
+        if founder
+            || project
+                .officers
+                .iter()
+                .any(|officer| officer.library_id == Some(id))
+        {
+            let role = if founder {
+                "the faction leader of"
+            } else {
+                "in the Roster of"
+            };
+            self.report_officer_action(
+                Err(anyhow::anyhow!(
+                    "{name} is {role} this project. Remove them from the Roster first."
+                )),
+                cx,
+            );
+            return;
+        }
         let editor = cx.weak_entity();
         window.open_dialog(cx, move |dialog, _, _| {
             let editor = editor.clone();
             dialog
                 .title("Delete saved officer?")
                 .child(body(format!(
-                    "Delete {name} from the officer library? Saved projects keep their copies."
+                    "Delete {name} from the officer library? This can't be undone. Another \
+                     project that still has {name} adds them back when it opens."
                 )))
                 .confirm()
                 .button_props(
@@ -856,7 +881,8 @@ impl Editor {
     }
 }
 
-/// Leaving the character screen with changes asks whether to keep them.
+/// Leaving the character screen. Edits go to the officer library as they are made, so
+/// leaving with changes asks whether to keep them; Don't save puts the character back.
 impl Editor {
     /// The edited character as the officer library stores it, for spotting changes.
     fn character_state(&self) -> Option<(Seat, String)> {
@@ -884,7 +910,8 @@ impl Editor {
         }
     }
 
-    /// Restores the character as it was when the sheet opened.
+    /// Puts the character on the character screen back as it was at the baseline, in the
+    /// library too.
     fn discard_character_changes(&mut self, window: &mut Window, cx: &mut Context<Self>) {
         let Some(saved) = self.character_snapshot.clone() else {
             return;
@@ -941,10 +968,7 @@ impl Editor {
             Leave::To(page) if page == self.page => return,
             leave => leave,
         };
-        let unsaved_library_entry = self.library_edit.as_ref().is_some_and(|(id, _)| {
-            !self.character_read_only() && self.saved_officers.get(*id).is_none()
-        });
-        if !self.in_character_editor() || (!unsaved_library_entry && !self.character_changed()) {
+        if !self.in_character_editor() || !self.character_changed() {
             self.go(leave, window, cx);
             return;
         }
@@ -988,21 +1012,13 @@ impl Editor {
                     ]
                 })
                 .on_ok(move |_, window, cx| {
-                    save.update(cx, |this, cx| {
-                        if this.library_edit.is_some() {
-                            match this.save_character_to_library(Seat::Court(0)) {
-                                Ok(_) => {}
-                                Err(error) => {
-                                    window.push_notification(format!("{error:#}"), cx);
-                                    return false;
-                                }
-                            }
-                        }
+                    let _ = save.update(cx, |this, cx| {
+                        // Edits already live in the library; make sure the last one is stored.
+                        this.sync_library();
                         this.mark_character_unchanged();
                         this.go(leave, window, cx);
-                        true
-                    })
-                    .unwrap_or(true)
+                    });
+                    true
                 })
         });
     }

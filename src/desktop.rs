@@ -1072,6 +1072,8 @@ impl Editor {
             self.playstyle_family = warlord.family;
         }
         self.config = config;
+        // The Roster and founder are the library's characters.
+        self.link_project_to_library();
         self.remember_project_folder(path);
     }
 
@@ -1576,6 +1578,7 @@ impl Editor {
         self.exported = None;
         self.export_status = None;
         // The Roster's characters live in the officer library; every edit goes there.
+        self.sync_library();
         // An edit can add an officer or change a portrait pack; load any gallery it needs.
         self.refresh_galleries(cx);
         cx.notify();
@@ -2176,9 +2179,10 @@ impl Editor {
         (matches!(self.page, Page::Officers | Page::Library) && self.officer_editor.is_some())
     }
 
-    /// A library preview opened from the Roster is read-only.
+    /// An officer opened from the Roster, from either list, is shown read-only; edits
+    /// happen in the Officer Library.
     fn character_read_only(&self) -> bool {
-        self.page == Page::Officers && self.library_edit.is_some()
+        self.page == Page::Officers && self.officer_editor.is_some()
     }
 
     /// The open project, even while a library officer is on the character screen.
@@ -2202,6 +2206,8 @@ impl Editor {
     fn create_saved_officer(&mut self, window: &mut Window, cx: &mut Context<Self>) {
         let id = uuid::Uuid::new_v4();
         self.edit_library_officer(id, founder_options::new_officer(id), window, cx);
+        // In the library from the start, like every character.
+        self.sync_library();
     }
 
     fn edit_library_officer(
@@ -2229,6 +2235,8 @@ impl Editor {
         };
         self.officer_editor = None;
         self.config = project;
+        // Take any edit just made to a character this project also uses.
+        self.link_project_to_library();
         self.restore_portrait_source(cx);
         cx.notify();
     }
@@ -2256,6 +2264,8 @@ impl Editor {
         } else {
             col().gap_5()
         };
+        // Back to the officer list. Leaving the screen any way offers to save changes to
+        // the officer library first.
         view = view
             .child(
                 row_ui()
@@ -2275,61 +2285,14 @@ impl Editor {
                                 })),
                         )
                     })
-                    .when_some(
-                        officer.filter(|_| !self.character_read_only()),
-                        |row, editor| {
-                            let seat = editor.seat;
-                            let editing_library = self.library_edit.is_some();
-                            row.child(
-                                row_ui()
-                                    .gap_2()
-                                    .flex_wrap()
-                                    .when(
-                                        !editing_library && self.can_update_from_library(seat),
-                                        |actions| {
-                                            actions.child(
-                                                control("update-from-library", false)
-                                                    .child("Update from library")
-                                                    .on_click(cx.listener(
-                                                        move |s, _, window, cx| {
-                                                            s.update_from_library(seat, window, cx);
-                                                        },
-                                                    )),
-                                            )
-                                        },
-                                    )
-                                    .child(
-                                        control("save-to-library", false)
-                                            .child(if editing_library {
-                                                "Save officer"
-                                            } else {
-                                                "Save to library"
-                                            })
-                                            .on_click(cx.listener(move |s, _, window, cx| {
-                                                let message =
-                                                    match s.save_character_to_library(seat) {
-                                                        Ok(message) => {
-                                                            if editing_library {
-                                                                s.mark_character_unchanged();
-                                                            }
-                                                            cx.notify();
-                                                            message
-                                                        }
-                                                        Err(error) => format!("{error:#}"),
-                                                    };
-                                                window.push_notification(message, cx);
-                                            })),
-                                    )
-                                    .child(
-                                        control("reset-character", false).child("Reset").on_click(
-                                            cx.listener(|s, _, window, cx| {
-                                                s.reset_character(window, cx);
-                                            }),
-                                        ),
-                                    ),
-                            )
-                        },
-                    ),
+                    // Undoes every edit since the screen was opened.
+                    .when(!self.character_read_only(), |row| {
+                        row.child(control("reset-character", false).child("Reset").on_click(
+                            cx.listener(|s, _, window, cx| {
+                                s.reset_character(window, cx);
+                            }),
+                        ))
+                    }),
             )
             .child(self.character_sheet(cx));
         // Personal details, career, portrait, traits and equipment all open in popups from

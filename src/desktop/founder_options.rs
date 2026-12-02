@@ -1255,7 +1255,8 @@ impl Editor {
     /// An officer's card, shared by Starting officers and the Officer Library: portrait,
     /// name, class and counts, the character sheet's attributes and traits (read-only),
     /// and the page's own `buttons` on the right. Clicking the card opens the officer on
-    /// the character screen (`opens`); clicking the portrait also opens the portrait picker.
+    /// the character screen (`opens`); on Starting officers, clicking the portrait also opens
+    /// the portrait picker.
     pub(super) fn officer_card(
         &self,
         scope: &str,
@@ -1338,7 +1339,8 @@ impl Editor {
             )
     }
 
-    /// An officer's portrait. Clicking it opens the officer with the portrait picker.
+    /// An officer's portrait. On Starting officers, clicking it opens the officer with the
+    /// portrait picker; in the Officer Library it opens the officer like the rest of the card.
     fn officer_portrait(
         &self,
         scope: &str,
@@ -1379,16 +1381,20 @@ impl Editor {
                         "Loading portrait"
                     })),
             })
-            .when_some(opens, |portrait, opens| {
-                portrait
-                    .cursor_pointer()
-                    .on_click(cx.listener(move |s, _, window, cx| {
-                        cx.stop_propagation();
-                        s.open_card(opens, window, cx);
-                        s.open_popup(super::Popup::Portrait, window, cx);
-                        cx.notify();
-                    }))
-            })
+            // Officer Library portraits are part of the card: the click opens the officer.
+            .when_some(
+                opens.filter(|opens| matches!(opens, CardOpens::Project(_))),
+                |portrait, opens| {
+                    portrait
+                        .cursor_pointer()
+                        .on_click(cx.listener(move |s, _, window, cx| {
+                            cx.stop_propagation();
+                            s.open_card(opens, window, cx);
+                            s.open_popup(super::Popup::Portrait, window, cx);
+                            cx.notify();
+                        }))
+                },
+            )
     }
 
     fn copy_historical_officer(
@@ -1437,6 +1443,7 @@ impl Editor {
             // A new library character, as from "Create new officer"; the court is untouched.
             self.court_view = CourtView::Library;
             self.edit_library_officer(id, officer, window, cx);
+            self.sync_library();
             Ok(message)
         })();
         self.report_officer_action(result, cx);
