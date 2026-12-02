@@ -46,6 +46,11 @@ pub struct Trait {
     pub icon: Option<String>,
     pub category: Option<TraitCategory>,
     pub effects: Vec<String>,
+    /// Effects as the game's trait tooltip lists them, in its order.
+    pub lines: Vec<super::ceo::EffectLine>,
+    /// Character opinions this trait brings, such as "Admires Zeal": the title, and
+    /// whether it is a liking (true) or a dislike.
+    pub opinions: Vec<(String, bool)>,
     pub icon_source: usize,
     classes: Vec<(WarlordFamily, &'static str)>,
     conflicts: Vec<String>,
@@ -149,6 +154,16 @@ impl CampaignCeos<'_> {
         let nodes = sections(doc, "CEO_NODE_TABLE_POPULATE")?;
         let thresholds = sections(doc, "CEO_THRESHOLD_TABLE_POPULATE")?;
         let effects = ceo_effects(doc, loc, |_| true);
+        let details = super::ceo::effect_details(packs)?;
+        let lines = super::ceo::map_ceo_effects(
+            doc,
+            loc,
+            |_| true,
+            |effect, value, scope, template, _| {
+                super::ceo::effect_line(template, value, scope, loc, details.get(effect))
+            },
+        );
+        let opinions = opinion_sets(packs, loc)?;
         let managers = sections(doc, "CEO_EQUIPMENT_MANAGER_TABLE_POPULATE")?;
         let mut classes = BTreeMap::<_, Vec<_>>::new();
         for (manager, eligible) in class_managers(doc)? {
@@ -259,6 +274,28 @@ impl CampaignCeos<'_> {
                 icon: source.map(|_| icon),
                 icon_source: source.unwrap_or(0),
                 effects: effects.get(text(0)).cloned().unwrap_or_default(),
+                lines: {
+                    let mut lines: Vec<_> = lines
+                        .get(text(0))
+                        .into_iter()
+                        .flatten()
+                        .flatten()
+                        .cloned()
+                        .collect();
+                    lines.sort_by_key(|line| line.priority);
+                    lines
+                },
+                opinions: key
+                    .rsplit_once("_trait_")
+                    .and_then(|(_, rest)| rest.split_once('_'))
+                    .and_then(|(_, name)| {
+                        let suffix = format!("_{name}");
+                        opinions
+                            .iter()
+                            .find(|(set, _)| set.ends_with(&suffix))
+                            .map(|(_, opinions)| opinions.clone())
+                    })
+                    .unwrap_or_default(),
                 classes: classes.remove(key).unwrap_or_default(),
                 conflicts: doc
                     .text_array(data.get(12).context("Missing trait exclusions")?)?
@@ -270,4 +307,51 @@ impl CampaignCeos<'_> {
         traits.sort_by_cached_key(|t| (t.title.to_lowercase(), t.key.clone()));
         Ok(traits)
     }
+}
+
+/// Each opinion topic set's likings and dislikes, with the game's titles for them.
+fn opinion_sets(
+    packs: &[&rpfm_lib::files::pack::Pack],
+    loc: &super::Localization,
+) -> Result<Vec<(String, Vec<(String, bool)>)>> {
+    let Some((game, overlays)) = packs.split_first() else {
+        return Ok(Vec::new());
+    };
+    let source = crate::unlocks::Sources::new(game, overlays.iter().copied());
+    let mut sets = BTreeMap::<String, Vec<(String, bool)>>::new();
+    for row in source.effective(
+        "character_relationship_opinion_topic_set_to_topics",
+        &["topic", "topic_set", "opinion_type"],
+    )? {
+        let positive = match super::field(&row, "opinion_type") {
+            "positive" => true,
+            "negative" => false,
+            _ => continue,
+        };
+        let topic = super::field(&row, "topic");
+        let column = if positive {
+            "agreement_title"
+        } else {
+            "disagreement_title"
+        };
+        let Some(title) = loc
+            .get(&format!(
+                "character_relationship_opinion_topics_{column}_{topic}"
+            ))
+            .filter(|title| !title.trim().is_empty())
+        else {
+            continue;
+        };
+        let opinions = sets
+            .entry(super::field(&row, "topic_set").to_owned())
+            .or_default();
+        if !opinions.iter().any(|(existing, _)| existing == title) {
+            opinions.push((title.clone(), positive));
+        }
+    }
+    // The game lists likings first, each group by title.
+    for opinions in sets.values_mut() {
+        opinions.sort_by(|a, b| b.1.cmp(&a.1).then_with(|| a.0.cmp(&b.0)));
+    }
+    Ok(sets.into_iter().collect())
 }

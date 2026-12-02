@@ -655,7 +655,7 @@ pub fn customize(
         "Could not locate the founder's date of birth"
     );
     // Match the opening season and day so the chosen age is reached on turn one.
-    birth[4] = 190 - config.founder_age;
+    birth[4] = 190 - config.founder_age();
     for table in [&mut strings, &mut world_strings] {
         for name in table.values_mut() {
             if name.contains(BASE_KEY) {
@@ -692,7 +692,7 @@ pub fn customize(
             &mut world,
             &mut world_strings,
             mode,
-            config.element(),
+            config.founder.element(),
             class,
         )?;
     }
@@ -761,11 +761,11 @@ mod tests {
     #[test]
     fn founder_keeps_selected_location_age_and_art_in_both_campaign_modes() -> Result<()> {
         let pack = game::template()?;
-        let config = Config {
-            founder_age: MAX_FOUNDER_AGE,
+        let mut config = Config {
             start_region: "3k_main_yizhou_island_capital".into(),
             ..Config::default()
         };
+        config.founder.age = Some(MAX_FOUNDER_AGE);
         let key = config.key();
         let art = FounderArt {
             key: "3k_main_art_set_historical_zheng_jiang_general".into(),

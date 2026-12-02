@@ -81,7 +81,7 @@ fn audit_installed_portraits() -> Result<()> {
                 id
             });
             let gallery = Gallery::new(rows, &providers, workshop_id, &artwork);
-            let tiles = gallery.tiles("All", "", None);
+            let tiles = gallery.tiles(&super::PortraitFilters::default(), "", None);
             if let Some(out) = report.as_mut() {
                 let shown = tiles
                     .iter()

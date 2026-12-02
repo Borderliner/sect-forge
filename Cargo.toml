@@ -1,6 +1,6 @@
 [package]
 name = "sect-forge"
-version = "0.38.7"
+version = "0.39.0"
 edition = "2024"
 default-run = "sect-forge"
 
@@ -46,6 +46,10 @@ xmltree = "0.11"
 [target.'cfg(windows)'.dependencies]
 windows-sys = { version = "0.61.2", optional = true, features = ["Win32_Networking_WinHttp"] }
 
+[target.'cfg(target_os = "macos")'.dependencies]
+# Core Text rendering needs font-kit on macOS; runtime shaders avoid requiring Xcode's Metal Toolchain.
+gpui = { version = "=0.2.2", optional = true, default-features = false, features = ["font-kit", "runtime_shaders"] }
+
 [build-dependencies]
 embed-resource = "=3.0.12"
 
@@ -58,3 +62,9 @@ opt-level = 0
 
 [profile.dev.package.liblzma-sys]
 opt-level = 3
+
+# A copy of gpui 0.2.2 that shows tooltips without a delay, hides them as soon as
+# the pointer leaves, and receives middle-button drags on macOS (changes marked
+# "Sect Forge" in vendor/gpui).
+[patch.crates-io]
+gpui = { path = "vendor/gpui" }

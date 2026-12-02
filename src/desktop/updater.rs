@@ -1,11 +1,13 @@
 use std::{
-    env, fs,
+    fs,
     io::{self, Read, Write},
-    os::windows::process::CommandExt,
-    path::{Path, PathBuf},
+    path::Path,
     process::Command,
     sync::Arc,
 };
+
+#[cfg(windows)]
+use std::{env, os::windows::process::CommandExt, path::PathBuf};
 
 use anyhow::{Context, Result, ensure};
 use serde::Deserialize;
@@ -27,8 +29,14 @@ pub(super) enum Status {
     Error(String),
 }
 
+#[cfg(windows)]
 #[path = "update_http.rs"]
 mod http;
+#[cfg(target_os = "macos")]
+#[path = "updater_macos.rs"]
+mod macos;
+#[cfg(target_os = "macos")]
+pub(super) use macos::stage;
 
 pub(super) const RELEASES_URL: &str = "https://github.com/Borderliner/sect-forge/releases/latest";
 const MANIFEST_URL: &str =
@@ -36,8 +44,17 @@ const MANIFEST_URL: &str =
 const API_URL: &str = "https://api.github.com/repos/Borderliner/sect-forge/releases/latest";
 
 const REPOSITORY: &str = "Borderliner/sect-forge";
+#[cfg(windows)]
 const ASSET: &str = "sect-forge.exe";
+#[cfg(target_os = "macos")]
+const ASSET: &str = "Sect-Forge-macOS-arm64.zip";
+#[cfg(windows)]
+const FILE_MAGIC: &[u8; 2] = b"MZ";
+#[cfg(target_os = "macos")]
+const FILE_MAGIC: &[u8; 2] = b"PK";
+const USER_AGENT: &str = concat!("SectForge/", env!("CARGO_PKG_VERSION"));
 const DOWNLOAD_LIMIT: u64 = 256 * 1024 * 1024;
+#[cfg(windows)]
 const NO_WINDOW: u32 = 0x08000000;
 
 #[derive(Deserialize)]
@@ -66,6 +83,7 @@ fn version(value: &str) -> Option<[u64; 3]> {
     (parts.next().is_none()).then_some(numbers)
 }
 
+#[cfg(windows)]
 fn system32() -> Result<PathBuf> {
     Ok(
         PathBuf::from(env::var_os("SystemRoot").context("Windows system folder is unavailable.")?)
@@ -73,6 +91,7 @@ fn system32() -> Result<PathBuf> {
     )
 }
 
+#[cfg(windows)]
 fn powershell() -> Result<Command> {
     let mut command = Command::new(system32()?.join("WindowsPowerShell/v1.0/powershell.exe"));
     command
@@ -81,6 +100,7 @@ fn powershell() -> Result<Command> {
     Ok(command)
 }
 
+#[cfg(windows)]
 fn get(url: &str, maximum: u64, timeout: u64, output: impl Write) -> Result<()> {
     // WinHTTP handles the user's Windows proxy settings. Keep curl for users who
     // explicitly set its proxy environment variables, including NO_PROXY.
@@ -93,11 +113,21 @@ fn get(url: &str, maximum: u64, timeout: u64, output: impl Write) -> Result<()> 
     http::get(url, maximum, timeout, output)
 }
 
+#[cfg(target_os = "macos")]
+fn get(url: &str, maximum: u64, timeout: u64, output: impl Write) -> Result<()> {
+    get_with_curl(url, maximum, timeout, output)
+}
+
 fn get_with_curl(url: &str, maximum: u64, timeout: u64, output: impl Write) -> Result<()> {
     let staging = tempfile::tempdir()?;
     let response_body = staging.path().join("response");
-    let response = Command::new(system32()?.join("curl.exe"))
-        .creation_flags(NO_WINDOW)
+    #[cfg(windows)]
+    let mut command = Command::new(system32()?.join("curl.exe"));
+    #[cfg(windows)]
+    command.creation_flags(NO_WINDOW);
+    #[cfg(target_os = "macos")]
+    let mut command = Command::new("/usr/bin/curl");
+    let response = command
         .args([
             "--disable",
             "--silent",
@@ -113,7 +143,7 @@ fn get_with_curl(url: &str, maximum: u64, timeout: u64, output: impl Write) -> R
             "--max-time",
             &timeout.to_string(),
             "--user-agent",
-            http::USER_AGENT,
+            USER_AGENT,
             "--max-filesize",
             &maximum.to_string(),
             "--write-out",
@@ -123,7 +153,7 @@ fn get_with_curl(url: &str, maximum: u64, timeout: u64, output: impl Write) -> R
         .arg(&response_body)
         .arg(url)
         .output()
-        .context("Couldn’t start Windows curl for the configured proxy.")?;
+        .context("Couldn’t start curl for the GitHub request.")?;
     match response.status.code() {
         Some(0) => (),
         Some(28) => anyhow::bail!("GitHub request timed out."),
@@ -134,8 +164,26 @@ fn get_with_curl(url: &str, maximum: u64, timeout: u64, output: impl Write) -> R
         ),
     }
     let status = std::str::from_utf8(&response.stdout)?.parse()?;
-    http::check_status(status)?;
-    http::copy_limited(fs::File::open(response_body)?, output, maximum)
+    check_status(status)?;
+    copy_limited(fs::File::open(response_body)?, output, maximum)
+}
+
+fn check_status(status: u32) -> Result<()> {
+    match status {
+        200 => Ok(()),
+        407 => anyhow::bail!("The proxy requires authentication (HTTP 407)."),
+        429 => anyhow::bail!("GitHub is rate limiting requests (HTTP 429). Try again later."),
+        other => anyhow::bail!("GitHub returned HTTP {other}."),
+    }
+}
+
+fn copy_limited(mut input: impl Read, mut output: impl Write, max_bytes: u64) -> Result<()> {
+    io::copy(&mut input.by_ref().take(max_bytes), &mut output).context("Read GitHub response")?;
+    ensure!(
+        input.read(&mut [0])? == 0,
+        "GitHub response exceeds the update size limit."
+    );
+    Ok(())
 }
 
 fn release_from(url: &str, maximum: u64, installed: &str) -> Result<Option<Update>> {
@@ -176,7 +224,7 @@ fn available_update(release: Release, installed: &str) -> Result<Option<Update>>
         .assets
         .into_iter()
         .find(|asset| asset.name == ASSET)
-        .context("The latest release has no Windows executable.")?;
+        .with_context(|| format!("The latest release has no {ASSET}."))?;
     ensure!(
         (1..=DOWNLOAD_LIMIT).contains(&asset.size),
         "The update has an unexpected size."
@@ -195,6 +243,7 @@ fn available_update(release: Release, installed: &str) -> Result<Option<Update>>
     }))
 }
 
+#[cfg(windows)]
 pub(super) fn stage(update: &Update) -> Result<()> {
     let current = env::current_exe()?;
     let directory = current
@@ -211,6 +260,7 @@ pub(super) fn stage(update: &Update) -> Result<()> {
     Ok(())
 }
 
+#[cfg(windows)]
 fn start_installer(current: &Path, download: &Path, pid: u32) -> Result<std::process::Child> {
     powershell()?
         .arg(include_str!("apply_update.ps1"))
@@ -238,7 +288,10 @@ fn verify_download(update: &Update, download: &Path) -> Result<()> {
     );
     let mut header = [0; 2];
     file.read_exact(&mut header)?;
-    ensure!(&header == b"MZ", "The update is not a Windows executable.");
+    ensure!(
+        &header == FILE_MAGIC,
+        "The update does not match the expected file type."
+    );
     let mut digest = Sha256::new();
     digest.update(header);
     io::copy(&mut file, &mut digest)?;
@@ -276,9 +329,10 @@ mod tests {
 
     #[test]
     fn downloads_are_bounded_and_verified() -> Result<()> {
-        assert!(http::copy_limited(b"abcd".as_slice(), io::sink(), 3).is_err());
+        assert!(copy_limited(b"abcd".as_slice(), io::sink(), 3).is_err());
         let mut bytes = Vec::new();
-        http::copy_limited(b"MZabcd".as_slice(), &mut bytes, 6)?;
+        let valid = [FILE_MAGIC.as_slice(), b"abcd"].concat();
+        copy_limited(valid.as_slice(), &mut bytes, 6)?;
         let file = tempfile::NamedTempFile::new()?;
         fs::write(file.path(), &bytes)?;
         let update = Update {
@@ -287,12 +341,14 @@ mod tests {
             digest: Sha256::digest(&bytes).into(),
         };
         verify_download(&update, file.path())?;
-        fs::write(file.path(), b"MZabce")?;
+        bytes[5] = b'e';
+        fs::write(file.path(), &bytes)?;
         assert!(verify_download(&update, file.path()).is_err());
         Ok(())
     }
 
     #[test]
+    #[cfg(windows)]
     #[ignore = "downloads the latest public Windows release and replaces a disposable copy"]
     fn public_release_download_and_install() -> Result<()> {
         let update = check_for("0.0.0")?.context("No public release")?;

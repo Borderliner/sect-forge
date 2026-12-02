@@ -1,16 +1,15 @@
 use super::{catalog::filter_menu, ui_length};
 use std::collections::{BTreeMap, BTreeSet};
 
-use gpui::{AnyView, App, Context, Div, ObjectFit, Window, div, prelude::*, px, rgb};
+use gpui::{Context, Div, ObjectFit, WeakEntity, Window, div, prelude::*, px, rgb};
 
 use crate::{
-    config::{CLASSES, SLOTS},
+    config::CLASSES,
     game::{Equipment, EquipmentCatalog, EquipmentMode, EquipmentSet, WeaponType},
 };
 
 use super::{
-    Editor, GOLD, JADE, MUTED, PAPER, RARITIES, body, caption, col, control, panel, picture,
-    row_ui, stats_tooltip,
+    Editor, GOLD, JADE, MUTED, PAPER, RARITIES, body, caption, col, control, picture, row_ui,
 };
 
 #[derive(Clone, Copy, Default, PartialEq, Eq)]
@@ -40,6 +39,12 @@ pub(super) struct EquipmentFilters {
 }
 
 impl EquipmentFilters {
+    /// Show only items the edited character's class can equip.
+    pub(super) fn eligible_only(&mut self) {
+        self.class = ClassFilter::Current;
+        self.equippable_only = true;
+    }
+
     pub(super) fn matches(&self, item: &Equipment, current_class: &str, signature: bool) -> bool {
         let class_matches = match self.class {
             ClassFilter::Current => item.supports_class(current_class) || signature,
@@ -159,176 +164,6 @@ impl Editor {
             )
     }
 
-    pub(super) fn equipped_loadout(
-        &self,
-        catalog: &EquipmentCatalog,
-        worn: &BTreeMap<String, String>,
-        compact: bool,
-        cx: &mut Context<Self>,
-    ) -> Div {
-        let character = self.character();
-        let slot = self.slot;
-        let key = worn.get(slot);
-        let item = key.and_then(|k| catalog.get(k));
-        let chosen = character.starting_ancillaries.contains_key(slot);
-        let expanded = key.is_some() && self.inspecting.as_ref() == key;
-        panel()
-            .p_2()
-            .gap_1()
-            .when(compact, |panel| panel.p_1())
-            .child(
-                row_ui()
-                    .gap_2()
-                    .flex_wrap()
-                    .children(SLOTS.map(|(slot, _)| {
-                        let selected = worn.get(slot);
-                        let item = selected.and_then(|key| catalog.get(key));
-                        let title = item
-                            .map(|i| i.title.as_str())
-                            .or_else(|| selected.map(String::as_str))
-                            .unwrap_or("Campaign default");
-                        control(format!("slot-{slot}"), self.slot == slot)
-                            .flex_1()
-                            .min_w(px(122.))
-                            .min_h(ui_length(58.))
-                            .h_auto()
-                            .px_2()
-                            .py_2()
-                            .gap_2()
-                            .when(compact, |tile| tile.min_h(ui_length(40.)).py_1())
-                            .justify_start()
-                            .when_some(item, |tile, item| {
-                                tile.child(div().flex_shrink_0().size(px(30.)).child(picture(
-                                    self.catalog_art(item.icon_source, &item.icon),
-                                    "◇",
-                                    ObjectFit::Contain,
-                                )))
-                            })
-                            .when_some(selected.filter(|_| item.is_some()), |tile, key| {
-                                tile.tooltip(equipped_item_tooltip(key.clone(), cx))
-                            })
-                            .child(
-                                col()
-                                    .min_w_0()
-                                    .gap_1()
-                                    .child(caption(slot_title(slot)))
-                                    .child(
-                                        body(title.to_owned())
-                                            .when(compact, |text| text.truncate())
-                                            .text_color(rgb(if selected.is_some() {
-                                                PAPER
-                                            } else {
-                                                MUTED
-                                            })),
-                                    ),
-                            )
-                            .on_click(cx.listener(move |this, _, window, cx| {
-                                this.slot = slot;
-                                this.clear_search(window, cx);
-                                cx.notify();
-                            }))
-                    })),
-            )
-            .child(
-                row_ui()
-                    .items_center()
-                    .flex_wrap()
-                    .gap_2()
-                    .px_1()
-                    .child(caption(format!(
-                        "Equipped {}",
-                        slot_title(slot).to_lowercase()
-                    )))
-                    .child(
-                        body(
-                            item.map(|i| i.title.as_str())
-                                .or(key.map(String::as_str))
-                                .unwrap_or("Campaign default")
-                                .to_owned(),
-                        )
-                        .text_color(rgb(PAPER))
-                        .id("equipped-item-name")
-                        .when_some(
-                            key.filter(|_| item.is_some()),
-                            |name, key| {
-                                name.hover(|style| style.underline())
-                                    .tooltip(equipped_item_tooltip(key.clone(), cx))
-                            },
-                        ),
-                    )
-                    .when(item.is_some() && !chosen, |line| {
-                        line.child(caption("Campaign default"))
-                    })
-                    .when_some(item.and_then(|i| i.weapon_type), |line, kind| {
-                        line.child(caption(kind.label()))
-                    })
-                    .when_some(
-                        item.and_then(|i| RARITIES.iter().find(|(key, ..)| *key == i.rarity)),
-                        |line, (_, rarity, tone)| {
-                            line.child(caption(*rarity).text_color(rgb(*tone)))
-                        },
-                    )
-                    .when_some(
-                        item.and_then(|i| i.armour_model_note(None)),
-                        |line, note| line.child(body(note).text_color(rgb(JADE))),
-                    )
-                    .when(item.is_none() && key.is_some(), |line| {
-                        line.child(caption("Unavailable in this catalog"))
-                    })
-                    .child(div().flex_1())
-                    .when_some(key.filter(|_| item.is_some()), |line, key| {
-                        let key = key.clone();
-                        line.child(
-                            control("pinned-item-details", expanded)
-                                .h(ui_length(24.))
-                                .px_2()
-                                .child(if expanded {
-                                    "Hide details"
-                                } else {
-                                    "Item details"
-                                })
-                                .on_click(cx.listener(move |editor, _, _, cx| {
-                                    editor.inspecting = (!expanded).then(|| key.clone());
-                                    cx.notify();
-                                })),
-                        )
-                    })
-                    .when(chosen, |line| {
-                        line.child(
-                            control("gear-default", false)
-                                .h(ui_length(24.))
-                                .px_2()
-                                .child("Use campaign default")
-                                .on_click(cx.listener(move |editor, _, _, cx| {
-                                    editor.character_mut().starting_ancillaries.remove(slot);
-                                    editor.inspecting = None;
-                                    editor.edited(cx);
-                                })),
-                        )
-                    }),
-            )
-            .when_some(item.filter(|_| expanded), |panel, item| {
-                panel.child(
-                    col()
-                        .id("pinned-equipment-details")
-                        .max_h(ui_length(105.))
-                        .overflow_y_scroll()
-                        .gap_1()
-                        .px_2()
-                        .py_1()
-                        .child(super::equipment_stat_lines(item, None))
-                        .children(
-                            item.sets
-                                .iter()
-                                .map(|set| super::equipment_set_lines(set, worn)),
-                        )
-                        .when(!item.description.is_empty(), |details| {
-                            details.child(body(item.description.clone()))
-                        }),
-                )
-            })
-    }
-
     pub(super) fn equipped_set_summaries(
         &self,
         catalog: &EquipmentCatalog,
@@ -430,20 +265,210 @@ impl Editor {
     }
 }
 
-fn equipped_item_tooltip(
+/// Hover card with an equipped item's stats, set bonuses and description.
+#[derive(Clone)]
+pub(super) struct EquipmentTooltip {
+    editor: WeakEntity<Editor>,
     key: String,
-    cx: &Context<Editor>,
-) -> impl Fn(&mut Window, &mut App) -> AnyView + 'static {
-    stats_tooltip(cx, move |editor| {
-        let item = editor.equipment_catalog().ok()?.get(&key)?;
-        let no_stats = item.stats.battle.is_empty()
-            && item.stats.records.as_ref().is_none_or(Vec::is_empty)
-            && item.stats.effects.is_empty();
-        let lines = super::equipment_stat_lines(item, None).when(no_stats, |lines| {
-            lines.child(caption("No listed stats or modifiers"))
-        });
-        Some((item.title.as_str(), lines))
-    })
+}
+
+impl EquipmentTooltip {
+    pub(super) fn new(editor: WeakEntity<Editor>, key: String) -> Self {
+        Self { editor, key }
+    }
+}
+
+impl Render for EquipmentTooltip {
+    fn render(&mut self, _: &mut Window, cx: &mut Context<Self>) -> impl IntoElement {
+        let Some(editor) = self.editor.upgrade() else {
+            return super::hover_card::frame().w(ui_length(360.));
+        };
+        item_details(editor.read(cx), &self.key, false)
+    }
+}
+
+/// The equipped item for `slot`, shown in full beside the item cards.
+pub(super) fn selection_panel_for(
+    editor: &Editor,
+    slot: &str,
+    worn: &std::collections::BTreeMap<String, String>,
+) -> super::skill_editor::SelectionPanel {
+    let chosen = editor.character().starting_ancillaries.contains_key(slot);
+    let detail = if chosen {
+        "Your choice"
+    } else {
+        "Campaign default"
+    };
+    let contents = match worn.get(slot) {
+        Some(key) => item_details(editor, key, true),
+        None => div().child(super::body("Nothing equipped in this slot.")),
+    };
+    super::skill_editor::selection_panel(
+        "selected-item",
+        "EQUIPPED ITEM",
+        Some(detail.to_owned()),
+        contents,
+    )
+}
+
+/// An item as the game's item card shows it. `wide` fills the container instead of a
+/// hover card's width.
+pub(super) fn item_details(editor: &Editor, key: &str, wide: bool) -> Div {
+    use super::hover_card::{FLAVOUR, divider, frame, game_effect_lines};
+    let card = frame().gap_3();
+    let card = if wide {
+        card.w_full()
+    } else {
+        card.w(ui_length(360.))
+    };
+    {
+        let Some(catalog) = editor.equipment_catalog().ok() else {
+            return card;
+        };
+        let Some(item) = catalog.get(key) else {
+            return card;
+        };
+        let (rarity, tone) = RARITIES
+            .iter()
+            .find(|(raw, ..)| *raw == item.rarity)
+            .map_or(("", PAPER), |(_, label, tone)| (*label, *tone));
+        let art = editor.catalog_art(item.icon_source, &item.icon);
+        // The slot and class line ("Armour: Vanguard") is the small icon beside the name.
+        let is_slot_line = |line: &&crate::game::EffectLine| {
+            line.icon
+                .as_ref()
+                .is_some_and(|(_, path)| path.contains("3k_ceo_subcategory_"))
+        };
+        let slot_icon = item
+            .stats
+            .lines
+            .iter()
+            .find(is_slot_line)
+            .and_then(|line| line.icon.as_ref())
+            .and_then(|(index, path)| editor.catalog_art(*index, path));
+        let title_tone = if item.rarity == "unique" {
+            SET_GREEN
+        } else {
+            tone
+        };
+        // As in the game: rarity, name in the rarity's colour, a large ringed image, base
+        // stats with bars, each effect with its icon, sets, then the description.
+        card.child(
+            col()
+                .gap_1()
+                .when(!rarity.is_empty(), |title| {
+                    title.child(
+                        caption(rarity.to_uppercase())
+                            .text_size(ui_length(12.))
+                            .text_color(rgb(PAPER)),
+                    )
+                })
+                .child(
+                    row_ui()
+                        .gap_2()
+                        .items_center()
+                        .when_some(slot_icon, |title, icon| {
+                            title.child(div().size(ui_length(28.)).flex_shrink_0().child(picture(
+                                Some(icon),
+                                "",
+                                ObjectFit::Contain,
+                            )))
+                        })
+                        .child(
+                            body(item.title.to_uppercase())
+                                .text_size(ui_length(17.))
+                                .font_weight(gpui::FontWeight::BOLD)
+                                .text_color(rgb(title_tone)),
+                        ),
+                ),
+        )
+        .child(divider())
+        .child(
+            // The same badge as on the sheet, larger: art over a ring of matching weight.
+            row_ui()
+                .w_full()
+                .justify_center()
+                .py_4()
+                .child(super::attribute_preview::item_badge(
+                    art,
+                    130. * editor.text_size.factor(),
+                    tone,
+                    0x14301d,
+                    None,
+                )),
+        )
+        .children(item.stats.battle.iter().filter_map(|stat| {
+            let (label, value, shown) = split_stat(stat)?;
+            let most = catalog
+                .values()
+                .flat_map(|other| other.stats.battle.iter())
+                .filter_map(|other| split_stat(other))
+                .filter(|(other, ..)| *other == label)
+                .map(|(_, value, _)| value)
+                .fold(value, f64::max);
+            Some(stat_bar(&label, &shown, (value / most.max(1.)) as f32))
+        }))
+        .child(game_effect_lines(
+            editor,
+            item.stats.lines.iter().filter(|line| !is_slot_line(line)),
+        ))
+        .when(!item.sets.is_empty(), |card| {
+            card.child(divider()).child(
+                col()
+                    .gap_1()
+                    .child(body("Part of Sets:").text_color(rgb(PAPER)))
+                    .children(item.sets.iter().map(|set| {
+                        body(set.title.to_uppercase())
+                            .font_weight(gpui::FontWeight::BOLD)
+                            .text_color(rgb(SET_GREEN))
+                    })),
+            )
+        })
+        .when(!item.description.is_empty(), |card| {
+            card.child(divider()).child(
+                super::hover_card::description(&item.description)
+                    .italic()
+                    .text_color(rgb(FLAVOUR)),
+            )
+        })
+    }
+}
+
+/// The game's bright green for set names and stat bars.
+const SET_GREEN: u32 = 0x3ed94a;
+
+/// Splits a stat such as "Armour 65" or "Range 120 m" into its label, number and the
+/// value as shown.
+fn split_stat(stat: &str) -> Option<(String, f64, String)> {
+    let at = stat.find(|c: char| c.is_ascii_digit())?;
+    let label = stat[..at].trim().to_owned();
+    let shown = stat[at..].trim().to_owned();
+    let number = shown
+        .split(|c: char| !(c.is_ascii_digit() || c == '.'))
+        .next()?
+        .parse()
+        .ok()?;
+    Some((label, number, shown))
+}
+
+/// A base stat as the game shows it: "65 ARMOUR" over a bar filled to its share of the
+/// highest value any item has.
+fn stat_bar(label: &str, shown: &str, share: f32) -> Div {
+    col()
+        .gap_1()
+        .child(
+            body(format!("{shown} {}", label.to_uppercase()))
+                .font_weight(gpui::FontWeight::BOLD)
+                .text_color(rgb(PAPER)),
+        )
+        .child(
+            div().w_full().h(px(4.)).bg(rgb(0x4a4d47)).child(
+                div()
+                    .h_full()
+                    .w(gpui::relative(share.clamp(0., 1.)))
+                    .bg(rgb(SET_GREEN)),
+            ),
+        )
 }
 
 fn equipped_sets<'a>(
@@ -497,7 +522,7 @@ fn equippable_weapon_types(catalog: &EquipmentCatalog, element: &str) -> BTreeSe
         .collect()
 }
 
-fn slot_title(slot: &str) -> &'static str {
+pub(super) fn slot_title(slot: &str) -> &'static str {
     match slot {
         "weapon" => "Weapon",
         "armour" => "Armour",

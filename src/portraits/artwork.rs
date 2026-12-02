@@ -124,6 +124,40 @@ pub(super) fn best_standalone(pack: &Pack, paths: &[String]) -> Option<String> {
         })
 }
 
+/// Trims a portrait tightly to its figure, so different portraits show at the same scale:
+/// transparent edges go, and so does a flat background colour that fills all four corners.
+pub(crate) fn trim(image: &RgbaImage) -> Option<RgbaImage> {
+    let (width, height) = image.dimensions();
+    if width == 0 || height == 0 {
+        return None;
+    }
+    let near = |a: &image::Rgba<u8>, b: &image::Rgba<u8>| {
+        (0..3).all(|channel| a[channel].abs_diff(b[channel]) <= 18)
+    };
+    let corners = [
+        (0, 0),
+        (width - 1, 0),
+        (0, height - 1),
+        (width - 1, height - 1),
+    ]
+    .map(|(x, y)| *image.get_pixel(x, y));
+    let background = corners[0];
+    let flat = corners
+        .iter()
+        .all(|corner| corner[3] >= 96 && near(corner, &background));
+    let (mut left, mut top, mut right, mut bottom) = (width, height, 0, 0);
+    for (x, y, pixel) in image.enumerate_pixels() {
+        if pixel[3] >= 96 && !(flat && near(pixel, &background)) {
+            left = left.min(x);
+            top = top.min(y);
+            right = right.max(x + 1);
+            bottom = bottom.max(y + 1);
+        }
+    }
+    (right > left && bottom > top)
+        .then(|| imageops::crop_imm(image, left, top, right - left, bottom - top).to_image())
+}
+
 pub(crate) fn crop(image: &RgbaImage) -> Option<RgbaImage> {
     let (x, y, width, height) = visible_bounds(image)?;
     let margin = height.div_ceil(28);
@@ -132,4 +166,30 @@ pub(crate) fn crop(image: &RgbaImage) -> Option<RgbaImage> {
     let right = (x + width + margin).min(image.width());
     let bottom = (y + height + margin).min(image.height());
     Some(imageops::crop_imm(image, left, top, right - left, bottom - top).to_image())
+}
+
+#[cfg(test)]
+mod trim_tests {
+    use super::*;
+    use image::Rgba;
+
+    #[test]
+    fn trims_transparent_edges_and_flat_backgrounds() {
+        let mut clear = RgbaImage::new(20, 30);
+        for x in 5..12 {
+            for y in 8..25 {
+                clear.put_pixel(x, y, Rgba([200, 100, 50, 255]));
+            }
+        }
+        assert_eq!(trim(&clear).unwrap().dimensions(), (7, 17));
+
+        let mut backed = RgbaImage::from_pixel(20, 30, Rgba([20, 22, 24, 255]));
+        for x in 3..9 {
+            for y in 4..10 {
+                backed.put_pixel(x, y, Rgba([240, 240, 240, 255]));
+            }
+        }
+        assert_eq!(trim(&backed).unwrap().dimensions(), (6, 6));
+        assert!(trim(&RgbaImage::new(4, 4)).is_none());
+    }
 }

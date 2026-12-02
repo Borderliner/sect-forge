@@ -326,6 +326,7 @@ mod tests {
             title: title.into(),
             description: String::new(),
             effects,
+            lines: Vec::new(),
         }
     }
 

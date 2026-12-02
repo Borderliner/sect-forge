@@ -3,13 +3,15 @@ use super::catalog::filter_menu;
 use super::ui_length;
 use super::{
     Attribute, Button, CINNABAR, CLASSES, Career, Catalog, CatalogView, CharacterTab, Context, Div,
-    Editor, Entity, GOLD, Gender, Input, InputEvent, InputState, LINE, PAPER, SharedString,
-    Stateful, Window, body, caption, col, control, dot, name_generator, notice, panel, px,
-    relative, rgb, row_ui, stats_tooltip,
+    Editor, Entity, GOLD, Gender, Input, InputEvent, InputState, PAPER, SharedString, Stateful,
+    Window, body, caption, col, control, dot, name_generator, notice, panel, px, rgb, row_ui,
 };
 use crate::game::career_search::{self, CareerMatch, Direction, Scope, Sort};
 use crate::{
-    config::{DEFAULT_OFFICER_AGE, MAX_ATTRIBUTE, MAX_OFFICERS, MIN_ATTRIBUTE, Officer},
+    config::{
+        DEFAULT_OFFICER_AGE, MAX_ATTRIBUTE, MAX_FOUNDER_AGE, MAX_FOUNDER_TITLE, MAX_OFFICERS,
+        MIN_ATTRIBUTE, MIN_FOUNDER_AGE, Officer, Seat,
+    },
     portraits::words,
     startpos::Mode,
 };
@@ -17,10 +19,40 @@ use gpui::prelude::*;
 use gpui_component::select::{SearchableVec, Select, SelectEvent, SelectState};
 use gpui_component::{Disableable, Selectable, Sizable, button::ButtonVariants};
 
+/// A new custom officer with a random name and default build, as the library's Create new
+/// officer starts them.
+pub(super) fn new_officer(library_id: uuid::Uuid) -> Officer {
+    Officer {
+        starting_rank: None,
+        surname: name_generator::family_name("").into(),
+        forename: name_generator::given_name(Gender::Male, "").into(),
+        title: String::new(),
+        female: false,
+        age: Some(DEFAULT_OFFICER_AGE),
+        attributes: Default::default(),
+        legendary: false,
+        character: crate::config::CharacterBuild {
+            library_id: Some(library_id),
+            ..Default::default()
+        },
+    }
+}
+
+/// The officer a card opens: one in this project (founder or court), or a saved library
+/// copy.
+#[derive(Clone, Copy)]
+pub(super) enum CardOpens {
+    Project(Seat),
+    Library(uuid::Uuid),
+}
+
+/// The officer on the character screen, founder or court alike, with the text boxes of
+/// their personal details.
 pub(super) struct OfficerEditor {
-    pub(super) index: usize,
+    pub(super) seat: Seat,
     pub(super) tab: CharacterTab,
     pub(super) names: [Entity<InputState>; 2],
+    title: Entity<InputState>,
     age: Entity<InputState>,
     attributes: [Entity<InputState>; 5],
     _subscriptions: Vec<gpui::Subscription>,
@@ -30,13 +62,14 @@ impl Editor {
         window: &mut Window,
         cx: &mut Context<Self>,
         subscriptions: &mut Vec<gpui::Subscription>,
-        officer: Option<(usize, &Officer)>,
+        seat: Seat,
+        officer: &Officer,
     ) -> [Entity<InputState>; 5] {
         Attribute::ALL.map(|attribute| {
             let value = officer
-                .and_then(|(_, o)| o.attributes.get(&attribute))
+                .attributes
+                .get(&attribute)
                 .map_or_else(String::new, u16::to_string);
-            let index = officer.map(|(i, _)| i);
             let input = cx.new(|cx| {
                 InputState::new(window, cx)
                     .default_value(value)
@@ -53,13 +86,10 @@ impl Editor {
                 &input,
                 window,
                 move |editor, input, event: &InputEvent, window, cx| {
-                    let attributes = match index {
-                        Some(i) if editor.officer_editor.as_ref().is_some_and(|e| e.index == i) => {
-                            &mut editor.config.officers[i].attributes
-                        }
-                        Some(_) => return,
-                        None => &mut editor.config.founder_attributes,
-                    };
+                    if !editor.editing(seat) {
+                        return;
+                    }
+                    let attributes = &mut editor.config.member_mut(seat).attributes;
                     let value = input.read(cx).value();
                     let parsed = value
                         .parse::<u16>()
@@ -84,76 +114,48 @@ impl Editor {
                         }
                         _ => {}
                     }
+                    // Leaving a header value field returns it to showing the total.
+                    if matches!(event, InputEvent::Blur | InputEvent::PressEnter { .. }) {
+                        editor.editing_attribute = None;
+                        cx.notify();
+                    }
                 },
             ));
             input
         })
     }
 
-    pub(super) fn attribute_fields(
-        &self,
-        inputs: &[Entity<InputState>; 5],
-        officer_gender: Option<bool>,
-        legendary: bool,
-    ) -> Div {
-        let defaults = self
-            .character_catalog()
-            .and_then(|catalog| catalog.attributes.as_ref().map_err(String::as_str))
-            .map_err(str::to_owned)
-            .and_then(|stats| {
-                stats
-                    .class_defaults(
-                        self.character().element(),
-                        officer_gender,
-                        legendary,
-                        self.attribute_mode,
-                    )
-                    .map_err(|error| error.to_string())
-            });
-        let fields =
-            inputs
-                .iter()
-                .zip(Attribute::ALL)
-                .enumerate()
-                .map(|(i, (input, attribute))| {
-                    let tone = match attribute {
-                        Attribute::Authority => CLASSES[2].3,
-                        Attribute::Expertise => CLASSES[3].3,
-                        Attribute::Resolve => CLASSES[0].3,
-                        Attribute::Instinct => CLASSES[1].3,
-                        Attribute::Cunning => CLASSES[4].3,
-                    };
-                    let reference = match &defaults {
-                        Ok(values) => format!("Default {}", values[i]),
-                        Err(_) => "Default —".into(),
-                    };
-                    col()
-                        .gap_1()
-                        .flex_1()
-                        .min_w(ui_length(135.))
-                        .child(
-                            row_ui()
-                                .gap_2()
-                                .items_center()
-                                .child(dot(tone, 8.))
-                                .child(caption(words(attribute.db_key("romance")))),
-                        )
-                        .child(
-                            row_ui()
-                                .gap_2()
-                                .items_center()
-                                .child(col().flex_1().min_w_0().child(Input::new(input).w_full()))
-                                .child(caption(reference).flex_shrink_0()),
-                        )
-                });
-        col()
-            .gap_2()
-            .child(caption("Base attributes"))
-            .child(body(format!(
-                "Enter {MIN_ATTRIBUTE} to {MAX_ATTRIBUTE} to override a class default. Clear the field to remove the override."
-            )))
-            .when_some(defaults.as_ref().err(), |section, reason| section.child(caption(reason.clone())))
-            .child(row_ui().gap_3().flex_wrap().children(fields))
+    /// Whether the character screen shows the officer in `seat`.
+    pub(super) fn editing(&self, seat: Seat) -> bool {
+        self.officer_editor
+            .as_ref()
+            .is_some_and(|editor| editor.seat == seat)
+    }
+
+    /// The base attribute fields of the character being edited.
+    pub(super) fn active_attribute_inputs(&self) -> Option<&[Entity<InputState>; 5]> {
+        self.officer_editor
+            .as_ref()
+            .map(|editor| &editor.attributes)
+    }
+
+    /// Class default base attributes for the character being edited.
+    pub(super) fn default_attributes(&self) -> Option<[i64; 5]> {
+        let officer = self.member();
+        let gender = (self.seat() != Seat::Founder).then_some(officer.female);
+        let legendary = officer.legendary;
+        self.character_catalog()
+            .ok()?
+            .attributes
+            .as_ref()
+            .ok()?
+            .class_defaults(
+                self.character().element(),
+                gender,
+                legendary,
+                self.attribute_mode,
+            )
+            .ok()
     }
 
     pub(super) fn available_careers(&self) -> Option<&Result<Vec<Career>, String>> {
@@ -219,12 +221,17 @@ impl Editor {
         let topic = effect_picker.read(cx).selected_value().map(String::as_str);
         let filters = self.career_filters;
         let filtered = topic.is_some() || filters != Default::default();
+        // The chosen career keeps its place; opening the popup scrolls to it.
         let entries = filters.results(careers, &query, topic);
         let page = self.catalog_page(Catalog::Careers, entries.len());
+        let chosen_index = entries[page.range()]
+            .iter()
+            .position(|entry| Some(entry.career.key.as_str()) == selected);
         let grid = self.career_view == CatalogView::Grid;
-        let columns = if window.viewport_size().width < px(900. * self.text_size.factor()) {
+        // The selected career panel takes about a third of the width.
+        let columns = if window.viewport_size().width < px(1150. * self.text_size.factor()) {
             1
-        } else if window.viewport_size().width >= px(1200. * self.text_size.factor()) {
+        } else if window.viewport_size().width >= px(1600. * self.text_size.factor()) {
             3
         } else {
             2
@@ -239,24 +246,21 @@ impl Editor {
                     .flex_wrap()
                     .child(caption("In-game background"))
                     .child(
-                        body(current.to_owned())
-                            .text_color(rgb(tone))
-                            .id("selected-career-name")
-                            .when_some(chosen, |name, career| {
-                                let key = career.key.clone();
-                                name.hover(|style| style.underline()).tooltip(stats_tooltip(
-                                    cx,
-                                    move |editor| {
-                                        let career = editor
-                                            .available_careers()?
-                                            .as_ref()
-                                            .ok()?
-                                            .iter()
-                                            .find(|career| career.key == key)?;
-                                        Some((career.title.as_str(), career_effect_lines(career)))
-                                    },
-                                ))
-                            }),
+                        gpui::div()
+                            .id("current-career")
+                            .child(body(current.to_owned()).text_color(rgb(tone)))
+                            .when_some(
+                                selected.filter(|key| careers.iter().any(|c| c.key == *key)),
+                                |text, key| {
+                                    text.tooltip(
+                                        super::hover_card::HoverCard::new(
+                                            cx.weak_entity(),
+                                            super::hover_card::Subject::Career(key.to_owned()),
+                                        )
+                                        .builder(),
+                                    )
+                                },
+                            ),
                     )
                     .when(selected.is_some(), |row| {
                         row.child(
@@ -348,26 +352,97 @@ impl Editor {
             )
             .child(self.pagination(Catalog::Careers, page, cx))
             .child(
-                self.catalog_results(
-                    Catalog::Careers,
-                    col()
-                        .gap_2()
-                        .when(grid, |results| {
-                            results.grid().grid_cols(columns).items_start()
-                        })
-                        .children(
-                            entries[page.range()]
-                                .iter()
-                                .map(|career| self.career_entry(career, grid, cx)),
+                // As in the portrait popup: the careers on the left, the chosen one on the right.
+                row_ui()
+                    .flex_1()
+                    .min_h_0()
+                    .gap_4()
+                    .child(
+                        self.catalog_results(
+                            Catalog::Careers,
+                            col()
+                                .gap_2()
+                                .when(grid, |results| {
+                                    results.grid().grid_cols(columns).items_start()
+                                })
+                                .children(entries[page.range()].iter().enumerate().map(
+                                    |(index, career)| {
+                                        if self.career_cards.shows(index) {
+                                            self.career_entry(career, grid, cx)
+                                        } else {
+                                            self.career_placeholder(career.career, grid)
+                                        }
+                                    },
+                                ))
+                                .on_children_prepainted(
+                                    self.career_cards.track_revealing(
+                                        entries[page.range()]
+                                            .iter()
+                                            .map(|entry| entry.career.key.clone())
+                                            .collect(),
+                                        |editor| &mut editor.career_cards,
+                                        chosen_index,
+                                        &self.career_scroll,
+                                        self.reveal_passes,
+                                        cx,
+                                    ),
+                                )
+                                .when(entries.is_empty(), |sheet| {
+                                    sheet.child(body(
+                                        "No careers match this search and these filters.",
+                                    ))
+                                }),
+                        ),
+                    )
+                    .child(
+                        super::skill_editor::selection_panel(
+                            "selected-career",
+                            "SELECTED CAREER",
+                            None,
+                            match chosen {
+                                Some(career) => super::hover_card::subject_details(
+                                    self,
+                                    &super::hover_card::Subject::Career(career.key.clone()),
+                                    true,
+                                ),
+                                None => body(current.to_owned()).text_color(rgb(tone)),
+                            },
                         )
-                        .when(entries.is_empty(), |sheet| {
-                            sheet.child(body("No careers match this search and these filters."))
-                        }),
-                ),
+                        .build(),
+                    ),
             )
             .into_any_element()
     }
 
+    /// An empty card with the measured (or estimated) height of a career card out of view.
+    fn career_placeholder(&self, career: &Career, grid: bool) -> Stateful<Div> {
+        let height = self.career_cards.height(&career.key).unwrap_or_else(|| {
+            // Rough estimate from text length until the card has been measured.
+            let factor = self.text_size.factor();
+            let width = self.career_cards.width().unwrap_or(300. * factor);
+            let lines = |text: &str| super::lazy_cards::lines(text, width, factor);
+            let description = if career.description.is_empty() {
+                0.
+            } else {
+                lines(&career.description) * 20.
+            };
+            let effects = career
+                .effects
+                .iter()
+                .map(|effect| lines(&effect.label) * 17.)
+                .sum::<f32>()
+                .max(17.);
+            (if grid { 64. } else { 52. }) * factor + (description + effects) * factor
+        });
+        panel()
+            .id(SharedString::from(career.key.clone()))
+            .min_w_0()
+            .p_0()
+            .h(px(height))
+    }
+
+    /// A career card showing its description and every effect, like the trait cards.
+    /// Effects that match the current search or effect filter are highlighted.
     fn career_entry(
         &self,
         entry: &CareerMatch,
@@ -377,35 +452,10 @@ impl Editor {
         let career = entry.career;
         let key = &career.key;
         let chosen = self.character().starting_career.as_ref() == Some(key);
-        let expanded = self.inspecting.as_ref() == Some(key);
         let historical_name = key
             .split_once("_career_historical_")
             .map(|(_, name)| words(name));
-        let effects: Vec<_> = entry
-            .effects
-            .iter()
-            .take(2)
-            .map(|e| e.label.clone())
-            .collect();
-        let remaining = career.effects.len() - effects.len();
-        let modifiers = if effects.is_empty() {
-            vec!["No listed gameplay modifiers".into()]
-        } else if grid {
-            effects
-        } else {
-            vec![effects.join("  •  ")]
-        };
-        let preview = col()
-            .flex_1()
-            .min_w_0()
-            .when(grid, |preview| preview.min_h(ui_length(32.)))
-            .children(modifiers.into_iter().map(|effect| {
-                body(effect)
-                    .text_size(ui_length(12.))
-                    .line_height(ui_length(16.))
-                    .truncate()
-            }));
-        let details_key = key.clone();
+        let narrowed = entry.effects.len() < career.effects.len();
         let select_key = key.clone();
         panel()
             .id(SharedString::from(key.clone()))
@@ -418,13 +468,11 @@ impl Editor {
                 row_ui()
                     .min_w_0()
                     .gap_2()
-                    .when(grid, |entry| entry.flex_col().gap_1())
-                    .when(!grid, |entry| entry.items_center())
+                    .items_start()
                     .child(
                         col()
+                            .flex_1()
                             .min_w_0()
-                            .when(grid, |name| name.min_h(ui_length(34.)))
-                            .when(!grid, |name| name.w(relative(0.28)).flex_shrink_0())
                             .child(
                                 body(career.title.clone())
                                     .text_color(rgb(PAPER))
@@ -435,81 +483,51 @@ impl Editor {
                                 name.child(caption(donor).line_height(ui_length(17.)))
                             }),
                     )
-                    .when(!expanded, |entry| {
-                        entry.child(
-                            row_ui()
-                                .items_center()
-                                .gap_2()
-                                .min_w_0()
-                                .flex_1()
-                                .child(preview)
-                                .when(remaining > 0 && !grid, |row| {
-                                    row.child(caption(format!("+{remaining} more")).flex_shrink_0())
-                                }),
-                        )
-                    })
-                    .when(expanded && !grid, |entry| entry.child(gpui::div().flex_1()))
                     .child(
-                        row_ui()
-                            .gap_1()
-                            .justify_end()
-                            .items_center()
-                            .flex_shrink_0()
-                            .when(grid && !expanded && remaining > 0, |actions| {
-                                actions.child(caption(format!("+{remaining} more")).flex_1())
-                            })
-                            .child(
-                                Button::new("career-details")
-                                    .ghost()
-                                    .small()
-                                    .compact()
-                                    .label(if expanded { "Hide details" } else { "Details" })
-                                    .on_click(cx.listener(move |editor, _, _, cx| {
-                                        editor.inspecting = if expanded {
-                                            None
-                                        } else {
-                                            Some(details_key.clone())
-                                        };
-                                        cx.notify();
-                                    })),
-                            )
-                            .child(
-                                Button::new("select-career")
-                                    .outline()
-                                    .small()
-                                    .compact()
-                                    .selected(chosen)
-                                    .label(if chosen { "Selected" } else { "Select" })
-                                    .on_click(cx.listener(move |editor, _, _, cx| {
-                                        editor.character_mut().starting_career =
-                                            Some(select_key.clone());
-                                        editor.edited(cx);
-                                    })),
-                            ),
+                        Button::new("select-career")
+                            .outline()
+                            .small()
+                            .compact()
+                            .selected(chosen)
+                            .label(if chosen { "Selected" } else { "Select" })
+                            .on_click(cx.listener(move |editor, _, _, cx| {
+                                editor.character_mut().starting_career = Some(select_key.clone());
+                                editor.edited(cx);
+                            })),
                     ),
             )
-            .when(expanded, |entry| {
-                entry.child(
-                    col()
-                        .gap_1()
-                        .pt_2()
-                        .border_t_1()
-                        .border_color(rgb(LINE))
-                        .when(!career.description.is_empty(), |details| {
-                            details.child(body(career.description.clone()).pb_1())
-                        })
-                        .child(career_effect_lines(career)),
-                )
+            .when(!career.description.is_empty(), |details| {
+                details.child(body(career.description.clone()))
             })
+            .child(
+                col()
+                    .gap_1()
+                    .when(!grid, |effects| effects.pl_1())
+                    .children(career.effects.iter().map(|effect| {
+                        let matched =
+                            narrowed && entry.effects.iter().any(|m| std::ptr::eq(*m, effect));
+                        row_ui()
+                            .gap_2()
+                            .items_start()
+                            .child(caption("•").text_color(rgb(GOLD)).flex_shrink_0())
+                            .child(
+                                body(effect.label.clone())
+                                    .flex_1()
+                                    .min_w_0()
+                                    .text_size(ui_length(12.))
+                                    .text_color(rgb(if matched { GOLD } else { PAPER })),
+                            )
+                    }))
+                    .when(career.effects.is_empty(), |details| {
+                        details.child(caption("No listed gameplay modifiers"))
+                    }),
+            )
     }
 
-    pub(super) fn edit_officer(
-        &mut self,
-        index: usize,
-        window: &mut Window,
-        cx: &mut Context<Self>,
-    ) {
-        let o = &self.config.officers[index];
+    /// Opens the officer in `seat` on the character screen. The founder and the court use
+    /// the same screen.
+    pub(super) fn edit_officer(&mut self, seat: Seat, window: &mut Window, cx: &mut Context<Self>) {
+        let o = self.config.member(seat).clone();
         let mut subscriptions = Vec::new();
         let names = [&o.surname, &o.forename].map(|name| {
             cx.new(|cx| {
@@ -522,13 +540,8 @@ impl Editor {
             subscriptions.push(cx.subscribe(
                 input,
                 move |editor, input, event: &InputEvent, cx| {
-                    if matches!(event, InputEvent::Change)
-                        && editor
-                            .officer_editor
-                            .as_ref()
-                            .is_some_and(|e| e.index == index)
-                    {
-                        let officer = &mut editor.config.officers[index];
+                    if matches!(event, InputEvent::Change) && editor.editing(seat) {
+                        let officer = editor.config.member_mut(seat);
                         let name = if n == 0 {
                             &mut officer.surname
                         } else {
@@ -540,9 +553,25 @@ impl Editor {
                 },
             ));
         }
+        let title = cx.new(|cx| {
+            InputState::new(window, cx)
+                .default_value(o.title.clone())
+                .placeholder("e.g. Magistrate")
+                .validate(|value, _| value.chars().count() <= MAX_FOUNDER_TITLE)
+        });
+        subscriptions.push(
+            cx.subscribe(&title, move |editor, input, event: &InputEvent, cx| {
+                if matches!(event, InputEvent::Change) && editor.editing(seat) {
+                    editor.config.member_mut(seat).title = input.read(cx).value().to_string();
+                    editor.edited(cx);
+                }
+            }),
+        );
+        // A court officer's age may be left to the game; the founder's is always set.
+        let random_age = seat != Seat::Founder;
         let age = cx.new(|cx| {
             InputState::new(window, cx)
-                .placeholder("Random")
+                .placeholder(if random_age { "Random" } else { "" })
                 .default_value(o.age.map_or_else(String::new, |a| a.to_string()))
                 .validate(|s, _| s.len() <= 2 && s.bytes().all(|b| b.is_ascii_digit()))
         });
@@ -550,24 +579,24 @@ impl Editor {
             &age,
             window,
             move |editor, input, event: &InputEvent, window, cx| {
-                if !editor
-                    .officer_editor
-                    .as_ref()
-                    .is_some_and(|e| e.index == index)
-                {
+                if !editor.editing(seat) {
                     return;
                 }
                 let value = input.read(cx).value();
-                let age = value.parse::<u8>().ok().filter(|a| (18..=80).contains(a));
+                let age = value
+                    .parse::<u8>()
+                    .ok()
+                    .filter(|a| (MIN_FOUNDER_AGE..=MAX_FOUNDER_AGE).contains(a));
+                let accepted = age.is_some() || (random_age && value.is_empty());
                 match event {
-                    InputEvent::Change if value.is_empty() || age.is_some() => {
-                        editor.config.officers[index].age = age;
+                    InputEvent::Change if accepted => {
+                        editor.config.member_mut(seat).age = age;
                         editor.edited(cx);
                     }
-                    InputEvent::Blur | InputEvent::PressEnter { .. }
-                        if !value.is_empty() && age.is_none() =>
-                    {
-                        let previous = editor.config.officers[index]
+                    InputEvent::Blur | InputEvent::PressEnter { .. } if !accepted => {
+                        let previous = editor
+                            .config
+                            .member(seat)
                             .age
                             .map_or_else(String::new, |a| a.to_string());
                         input.update(cx, |input, cx| input.set_value(previous, window, cx));
@@ -576,24 +605,33 @@ impl Editor {
                 }
             },
         ));
-        let attributes = Self::attribute_inputs(window, cx, &mut subscriptions, Some((index, o)));
+        let attributes = Self::attribute_inputs(window, cx, &mut subscriptions, seat, &o);
         self.officer_editor = Some(OfficerEditor {
-            index,
+            seat,
             tab: CharacterTab::Identity,
             names,
+            title,
             age,
             attributes,
             _subscriptions: subscriptions,
         });
+        self.mark_character_unchanged();
         self.restore_portrait_source(cx);
         self.clear_search(window, cx);
         self.motion += 1;
         cx.notify();
     }
 
+    /// Personal details, the same for the founder and the court: name, title, age, gender
+    /// and, for court officers, starting rank.
     pub(super) fn officer_details(&self, editor: &OfficerEditor, cx: &mut Context<Self>) -> Div {
-        let index = editor.index;
-        let o = &self.config.officers[index];
+        let seat = editor.seat;
+        let o = self.config.member(seat);
+        let age_label = if seat == Seat::Founder {
+            format!("Starting age · {MIN_FOUNDER_AGE}–{MAX_FOUNDER_AGE}")
+        } else {
+            format!("Starting age · {MIN_FOUNDER_AGE}–{MAX_FOUNDER_AGE}, blank for random")
+        };
         panel()
             .gap_4()
             .child(
@@ -615,7 +653,7 @@ impl Editor {
                                                 let Some(editor) = &s.officer_editor else {
                                                     return;
                                                 };
-                                                let o = &s.config.officers[editor.index];
+                                                let o = s.config.member(editor.seat);
                                                 let name = if n == 0 {
                                                     name_generator::family_name(&o.surname)
                                                 } else {
@@ -638,16 +676,25 @@ impl Editor {
                 ),
             )
             .child(
+                col()
+                    .gap_1()
+                    .child(caption("Character title"))
+                    .child(Input::new(&editor.title).w_full())
+                    .child(body(
+                        "As founder, shown on campaign selection and loading screens.",
+                    )),
+            )
+            .child(
                 row_ui()
                     .gap_3()
                     .items_center()
-                    .child(caption("Starting age · 18–80"))
+                    .child(caption(age_label))
                     .child(gpui::div().w(px(90.)).child(Input::new(&editor.age)))
                     .children([(false, "Male"), (true, "Female")].map(|(female, label)| {
                         control(label, o.female == female)
                             .child(label)
                             .on_click(cx.listener(move |s, _, _, cx| {
-                                let o = &mut s.config.officers[index];
+                                let o = s.config.member_mut(seat);
                                 if o.female != female {
                                     o.female = female;
                                     o.art_set.clear();
@@ -659,33 +706,36 @@ impl Editor {
                             }))
                     })),
             )
-            .when_some(o.starting_rank, |panel, rank| {
-                panel.child(row_ui().items_center().gap_2()
-                    .child(caption(format!("Starting rank · {rank}")))
-                    .children([("officer-rank-down", -1, "−"), ("officer-rank-up", 1, "+")].map(|(id, step, label)| {
-                        Button::new(id)
-                            .label(label)
-                            .disabled(!(1..=10).contains(&(i16::from(rank) + step)))
-                            .on_click(cx.listener(move |s, _, _, cx| {
-                                let rank = &mut s.config.officers[index].starting_rank;
-                                *rank = Some((i16::from(rank.unwrap_or(1)) + step).clamp(1, 10) as u8);
-                                s.edited(cx);
-                            }))
-                    })))
-            })
-            .child(self.class_picker(cx))
-            .child(self.toggle(
-                "legendary-officer",
-                "Legendary officer",
-                "Marks this officer as unique and boosts their default primary attribute. The game grants the Legendary badge at a current attribute of 100 or more.",
-                o.legendary,
-                move |s, _| {
-                    let o = &mut s.config.officers[index];
-                    o.legendary = !o.legendary;
+            .when_some(
+                o.starting_rank.filter(|_| seat != Seat::Founder),
+                |panel, rank| {
+                    panel.child(
+                        row_ui()
+                            .items_center()
+                            .gap_2()
+                            .child(caption(format!("Starting rank · {rank}")))
+                            .children(
+                                [("officer-rank-down", -1, "−"), ("officer-rank-up", 1, "+")].map(
+                                    |(id, step, label)| {
+                                        Button::new(id)
+                                            .label(label)
+                                            .disabled(!(1..=10).contains(&(i16::from(rank) + step)))
+                                            .on_click(cx.listener(move |s, _, _, cx| {
+                                                let rank =
+                                                    &mut s.config.member_mut(seat).starting_rank;
+                                                *rank = Some(
+                                                    (i16::from(rank.unwrap_or(1)) + step)
+                                                        .clamp(1, 10)
+                                                        as u8,
+                                                );
+                                                s.edited(cx);
+                                            }))
+                                    },
+                                ),
+                            ),
+                    )
                 },
-                cx,
-            ))
-            .child(self.attribute_fields(&editor.attributes, Some(o.female), o.legendary))
+            )
     }
 
     pub(super) fn officers(&self, cx: &mut Context<Self>) -> gpui::AnyElement {
@@ -705,11 +755,20 @@ impl Editor {
                     .gap_3()
                     .items_center()
                     .flex_wrap()
+                    // Copying starts from the Officer Library, so it leads back there.
                     .child(
                         control("back-to-roster", false)
-                            .child("← Starting officers")
-                            .on_click(cx.listener(|s, _, window, cx| {
-                                s.return_to_officers(window, cx);
+                            .child(if copying {
+                                "← Officer Library"
+                            } else {
+                                "← Roster"
+                            })
+                            .on_click(cx.listener(move |s, _, window, cx| {
+                                if copying {
+                                    s.open_officer_library(window, cx);
+                                } else {
+                                    s.return_to_officers(window, cx);
+                                }
                             })),
                     )
                     .child(
@@ -723,14 +782,17 @@ impl Editor {
                         )
                         .flex_1(),
                     )
-                    .child(caption(format!(
-                        "{} / {MAX_OFFICERS} places filled",
-                        self.config.officer_count()
-                    ))),
+                    // The library is unlimited; only recruiting fills court places.
+                    .when(!copying, |row| {
+                        row.child(caption(format!(
+                            "{} / {MAX_OFFICERS} places filled",
+                            self.config.officer_count()
+                        )))
+                    }),
             );
             let builds = if copying {
                 picker = picker
-                    .child(body("Create a new editable officer from a historical build. The original character keeps their place in the campaign."))
+                    .child(body("Create a new officer in the library from a historical build. The original character keeps their place in the campaign."))
                     .child(row_ui().items_center().gap_2().child(caption("Copy loadout from"))
                         .children(Mode::ALL.into_iter().rev().map(|mode| {
                             control(format!("historical-copy-{}", mode.key()), self.attribute_mode == mode)
@@ -845,7 +907,8 @@ impl Editor {
                                             })
                                             .tooltip(key.clone())
                                             .disabled(
-                                                !selected
+                                                !copying
+                                                    && !selected
                                                     && self.config.officer_count() >= MAX_OFFICERS,
                                             )
                                             .on_click(cx.listener(move |s, _, window, cx| {
@@ -871,32 +934,142 @@ impl Editor {
                 );
             return picker.into_any_element();
         }
-        col()
+        let query = self.court_search.read(cx).value().trim().to_lowercase();
+        let matches = |o: &Officer| {
+            let class = CLASSES
+                .iter()
+                .find(|c| c.0 == o.subtype)
+                .map_or("", |c| c.1);
+            super::matches_text(&query, &[&o.name(), class, &o.title])
+        };
+        let court_officers = {
+            let court: Vec<(usize, &Officer)> = self
+                .config
+                .officers
+                .iter()
+                .enumerate()
+                .filter(|(_, o)| matches(o))
+                .collect();
+            self.sort_officers(court, |entry| entry.1, self.court_sort)
+                .into_iter()
+                .map(|(index, o)| {
+                    let buttons = vec![
+                        control(format!("promote-officer-{index}"), false)
+                            .child("Make founder")
+                            .on_click(cx.listener(move |s, _, _, cx| {
+                                cx.stop_propagation();
+                                if let Some(officer) = s.config.officers.get(index).cloned() {
+                                    s.promote_officer(officer, Some(index), cx);
+                                }
+                            }))
+                            .into_any_element(),
+                        control(format!("remove-officer-{index}"), false)
+                            .child("Remove from court")
+                            .on_click(cx.listener(move |s, _, _, cx| {
+                                cx.stop_propagation();
+                                s.config.officers.remove(index);
+                                crate::relationships::remove_officer(
+                                    &mut s.config.relationships,
+                                    index,
+                                );
+                                s.relationship_editor.clear_selection();
+                                s.edited(cx);
+                            }))
+                            .into_any_element(),
+                    ];
+                    self.roster_card(
+                        &format!("officer-{index}"),
+                        o,
+                        Some(CardOpens::Project(Seat::Court(index))),
+                        buttons,
+                        cx,
+                    )
+                })
+                .collect::<Vec<_>>()
+        };
+        let historical = self
+            .config
+            .historical_officers
+            .iter()
+            .filter_map(|key| {
+                let roster = catalog.and_then(|r| r.as_ref().ok());
+                let person = roster.and_then(|r| r.recruits.get(key));
+                let name = person
+                    .map(|r| r.name.clone())
+                    .unwrap_or_else(|| crate::relationships::display_key(key));
+                if !super::matches_text(&query, &[&name, key]) {
+                    return None;
+                }
+                let status = match (roster, person) {
+                    (Some(r), Some(_)) => {
+                        r.recruit_status(key, self.config.adult_historical_recruits)
+                    }
+                    (Some(_), None) => "Unavailable in the selected campaign".into(),
+                    _ => "Historical officer".into(),
+                };
+                let key = key.clone();
+                Some(
+                    panel().child(
+                        row_ui()
+                            .gap_3()
+                            .items_center()
+                            .child(col().flex_1().child(caption(name)).child(body(status)))
+                            .child(
+                                control(format!("remove-historical-{key}"), false)
+                                    .child("Remove")
+                                    .on_click(cx.listener(move |s, _, _, cx| {
+                                        s.remove_historical_officer(&key);
+                                        s.edited(cx);
+                                    })),
+                            ),
+                    ),
+                )
+            })
+            .collect::<Vec<_>>();
+        let has_members = !self.config.founder_pending || self.config.officer_count() > 0;
+        let no_matches =
+            has_members && court_officers.is_empty() && historical.is_empty() && !query.is_empty();
+        // The court: the faction leader fixed on top of the list, then the officers.
+        let list = col()
+            .gap_2()
+            .when(!has_members, |list| {
+                list.child(panel().child(body(
+                    "The court is empty. Pick a founder and officers from the Officer Library.",
+                )))
+            })
+            .when(!self.config.founder_pending, |list| {
+                list.child(caption("FACTION LEADER"))
+                    .child(self.roster_card(
+                        "founder",
+                        &self.config.founder,
+                        Some(CardOpens::Project(Seat::Founder)),
+                        Vec::new(),
+                        cx,
+                    ))
+            })
+            .when(self.config.officer_count() > 0, |list| {
+                list.child(caption("OFFICERS").pt_2())
+            })
+            .children(historical)
+            .children(court_officers)
+            .when(no_matches, |list| {
+                list.child(body("No court officers match your search."))
+            });
+        let court = col()
+            .flex_1()
+            .min_w_0()
+            .min_h_0()
             .gap_3()
-            .child(self.header(
-                "Starting officers",
-                "These officers join your court on turn one.",
-            ))
             .child(
                 row_ui()
                     .gap_2()
                     .flex_wrap()
                     .items_center()
-                    .child(
-                        caption(format!(
-                            "{} / {MAX_OFFICERS} places filled",
-                            self.config.officer_count()
-                        ))
-                        .flex_1()
-                        .min_w(ui_length(150.)),
-                    )
-                    .child(
-                        Button::new("open-officer-library")
-                            .label("Officer library")
-                            .on_click(cx.listener(|s, _, window, cx| {
-                                s.open_officer_library(window, cx);
-                            })),
-                    )
+                    .child(self.heading("Court", 28.).flex_1())
+                    .child(caption(format!(
+                        "{} / {MAX_OFFICERS} places filled",
+                        self.config.officer_count()
+                    )))
                     .child(
                         Button::new("add-historical-officer")
                             .label("Recruit historical")
@@ -906,137 +1079,316 @@ impl Editor {
                                 s.clear_search(window, cx);
                                 cx.notify();
                             })),
-                    )
-                    .child(
-                        Button::new("copy-historical-officer")
-                            .label("Copy historical")
-                            .disabled(self.config.officer_count() >= MAX_OFFICERS)
-                            .on_click(cx.listener(|s, _, window, cx| {
-                                s.court_view = CourtView::HistoricalTemplate;
-                                s.officer_notice = None;
-                                s.clear_search(window, cx);
-                                cx.notify();
-                            })),
-                    )
-                    .child(
-                        Button::new("add-officer")
-                            .label("Create officer")
-                            .disabled(self.config.officer_count() >= MAX_OFFICERS)
-                            .on_click(cx.listener(|s, _, window, cx| {
-                                if s.config.officer_count() >= MAX_OFFICERS {
-                                    return;
-                                }
-                                let i = s.config.officers.len();
-                                s.config.officers.push(Officer {
-                                    starting_rank: None,
-                                    surname: name_generator::family_name("").into(),
-                                    forename: name_generator::given_name(Gender::Male, "").into(),
-                                    title: String::new(),
-                                    female: false,
-                                    age: Some(DEFAULT_OFFICER_AGE),
-                                    attributes: Default::default(),
-                                    legendary: false,
-                                    character: crate::config::CharacterBuild {
-                                        library_id: Some(uuid::Uuid::new_v4()),
-                                        ..Default::default()
-                                    },
-                                });
-                                s.edit_officer(i, window, cx);
-                                s.edited(cx);
-                            })),
                     ),
             )
-            .children(self.config.historical_officers.iter().map(|key| {
-                let roster = catalog.and_then(|r| r.as_ref().ok());
-                let person = roster.and_then(|r| r.recruits.get(key));
-                let name = person
-                    .map(|r| r.name.clone())
-                    .unwrap_or_else(|| crate::relationships::display_key(key));
-                let status = match (roster, person) {
-                    (Some(r), Some(_)) => {
-                        r.recruit_status(key, self.config.adult_historical_recruits)
-                    }
-                    (Some(_), None) => "Unavailable in the selected campaign".into(),
-                    _ => "Historical officer".into(),
-                };
-                let key = key.clone();
-                panel().child(
-                    row_ui()
-                        .gap_3()
-                        .items_center()
-                        .child(col().flex_1().child(caption(name)).child(body(status)))
-                        .child(
-                            control(format!("remove-historical-{key}"), false)
-                                .child("Remove")
-                                .on_click(cx.listener(move |s, _, _, cx| {
-                                    s.remove_historical_officer(&key);
-                                    s.edited(cx);
-                                })),
-                        ),
-                )
-            }))
-            .children(self.config.officers.iter().enumerate().map(|(index, o)| {
-                let class = CLASSES
-                    .iter()
-                    .find(|c| c.0 == o.subtype)
-                    .unwrap_or(&CLASSES[0]);
-                panel().child(
-                    row_ui()
-                        .gap_3()
-                        .items_center()
-                        .flex_wrap()
-                        .child(dot(class.3, 9.))
-                        .child(
-                            col()
-                                .flex_1()
-                                .min_w(ui_length(150.))
-                                .child(caption(format!("{} {}", o.surname, o.forename)))
-                                .child(body(format!(
-                                    "{} · {} traits · {} equipped",
-                                    class.1,
-                                    o.starting_traits.len(),
-                                    o.starting_ancillaries.len()
-                                ))),
-                        )
-                        .child(
-                            control(format!("edit-officer-{index}"), false)
-                                .child("Edit character")
-                                .on_click(cx.listener(move |s, _, window, cx| {
-                                    s.edit_officer(index, window, cx)
-                                })),
-                        )
-                        .child(
-                            control(format!("save-officer-{index}"), false)
-                                .child("Save to library")
-                                .on_click(cx.listener(move |s, _, _, cx| {
-                                    s.save_to_officer_library(Some(index), cx);
-                                })),
-                        )
-                        .child(
-                            control(format!("promote-officer-{index}"), false)
-                                .child("Make founder")
-                                .on_click(cx.listener(move |s, _, window, cx| {
-                                    if let Some(officer) = s.config.officers.get(index).cloned() {
-                                        s.promote_officer(officer, Some(index), window, cx);
-                                    }
-                                })),
-                        )
-                        .child(
-                            control(format!("remove-officer-{index}"), false)
-                                .child("Remove")
-                                .on_click(cx.listener(move |s, _, _, cx| {
-                                    s.config.officers.remove(index);
-                                    crate::relationships::remove_officer(
-                                        &mut s.config.relationships,
-                                        index,
-                                    );
-                                    s.relationship_editor.clear_selection();
-                                    s.edited(cx);
-                                })),
-                        ),
-                )
-            }))
+            .child(body("These officers join your court on turn one."))
+            .child(
+                gpui_component::input::Input::new(&self.court_search)
+                    .prefix(gpui::div().text_color(rgb(super::GOLD)).child("⌕"))
+                    .w_full(),
+            )
+            .child(self.officer_sort_buttons(
+                "court",
+                self.court_sort,
+                |s, sort| s.court_sort = sort,
+                cx,
+            ))
+            .child(self.scroll_list("court-list", &self.court_scroll, list));
+        row_ui()
+            .flex_1()
+            .min_h_0()
+            .gap_6()
+            .child(self.roster_library(cx))
+            .child(court)
             .into_any_element()
+    }
+
+    /// The officer's career over a Roster card's attributes. Hovering it shows the
+    /// career's details, as on the character screen.
+    fn roster_career(&self, scope: &str, o: &Officer, cx: &mut Context<Self>) -> Stateful<Div> {
+        let found = o.starting_career.as_ref().and_then(|key| {
+            self.available_careers()
+                .and_then(|careers| careers.as_ref().ok())
+                .and_then(|careers| careers.iter().find(|career| &career.key == key))
+        });
+        let title = match (&o.starting_career, found) {
+            (None, _) => "Class default background".to_owned(),
+            (Some(_), Some(career)) => career.title.clone(),
+            (Some(_), None) => "Unavailable career".to_owned(),
+        };
+        let subject = found.map(|career| super::hover_card::Subject::OfficerCareer {
+            key: career.key.clone(),
+            subtype: o.subtype.clone(),
+            legendary: o.legendary,
+        });
+        gpui::div()
+            .id(SharedString::from(format!("{scope}-career")))
+            .child(
+                body(title.to_uppercase())
+                    .text_size(ui_length(16.))
+                    .font_weight(gpui::FontWeight::EXTRA_BOLD)
+                    .text_color(rgb(PAPER))
+                    .truncate(),
+            )
+            .when_some(subject, |text, subject| {
+                text.tooltip(super::hover_card::HoverCard::new(cx.weak_entity(), subject).builder())
+            })
+    }
+
+    /// A Roster card: the portrait with name, class and age, and beside it the attribute
+    /// table with the card's buttons under it. No traits, so two lists fit side by side.
+    pub(super) fn roster_card(
+        &self,
+        scope: &str,
+        o: &Officer,
+        opens: Option<CardOpens>,
+        buttons: Vec<gpui::AnyElement>,
+        cx: &mut Context<Self>,
+    ) -> Stateful<Div> {
+        let class = CLASSES
+            .iter()
+            .find(|c| c.0 == o.subtype)
+            .unwrap_or(&CLASSES[0]);
+        let factor = self.text_size.factor();
+        let age = o
+            .age
+            .map_or_else(|| "Random age".to_owned(), |age| format!("Age {age}"));
+        let founder = matches!(opens, Some(CardOpens::Project(Seat::Founder)));
+        panel()
+            .id(SharedString::from(format!("{scope}-card")))
+            .relative()
+            .when_some(opens, |card, opens| {
+                card.cursor_pointer()
+                    .when(!founder, |card| {
+                        card.hover(|card| card.border_color(rgb(0x806742)))
+                    })
+                    .on_click(cx.listener(move |s, _, window, cx| s.open_card(opens, window, cx)))
+            })
+            // The faction leader: a thick gold border and a crown badge in the corner.
+            .when(founder, |card| {
+                card.border_3()
+                    .border_color(rgb(super::GOLD))
+                    .bg(rgb(0x2a2418))
+                    .child(
+                        row_ui()
+                            .absolute()
+                            .top(px(10. * factor))
+                            .right(px(10. * factor))
+                            .gap_1()
+                            .items_center()
+                            .px_2()
+                            .py(px(2. * factor))
+                            .rounded(px(10. * factor))
+                            .bg(rgb(super::GOLD))
+                            .text_color(rgb(0x1a1a1a))
+                            .text_size(px(12. * factor))
+                            .font_weight(gpui::FontWeight::BOLD)
+                            .child("♛")
+                            .child("Founder"),
+                    )
+            })
+            .child(
+                row_ui()
+                    .gap_3()
+                    .items_start()
+                    .child(
+                        col()
+                            .gap_1()
+                            .w(px(124. * factor))
+                            .flex_shrink_0()
+                            .child(self.officer_portrait(scope, opens, o, cx))
+                            .child(
+                                body(format!("{} {}", o.surname, o.forename))
+                                    .text_color(rgb(PAPER))
+                                    .font_weight(gpui::FontWeight::SEMIBOLD),
+                            )
+                            .when(!o.title.is_empty(), |c| c.child(caption(o.title.clone())))
+                            .child(
+                                row_ui()
+                                    .gap_2()
+                                    .items_center()
+                                    .child(dot(class.3, 9.))
+                                    .child(caption(class.1)),
+                            )
+                            .child(caption(age)),
+                    )
+                    .child(
+                        col()
+                            .flex_1()
+                            .min_w_0()
+                            .max_w(px(super::attribute_preview::STATS_WIDTH * factor))
+                            .gap_2()
+                            .child(
+                                self.roster_career(scope, o, cx)
+                                    // Clear of the founder badge in the card's corner.
+                                    .when(founder, |career| career.mr(px(96. * factor))),
+                            )
+                            .child(self.attribute_block(
+                                self.officer_attributes(
+                                    o,
+                                    matches!(opens, Some(CardOpens::Project(Seat::Founder))),
+                                ),
+                                false,
+                                scope,
+                                cx,
+                            ))
+                            .child(row_ui().gap_2().flex_wrap().children(buttons)),
+                    ),
+            )
+    }
+
+    /// What clicking an officer card opens on the character screen.
+    pub(super) fn open_card(
+        &mut self,
+        opens: CardOpens,
+        window: &mut Window,
+        cx: &mut Context<Self>,
+    ) {
+        // Going back returns to this spot in the list.
+        self.remember_list_place(cx);
+        match opens {
+            CardOpens::Project(seat) => self.edit_officer(seat, window, cx),
+            CardOpens::Library(id) => self.edit_saved_officer(id, window, cx),
+        }
+    }
+
+    /// An officer's card, shared by Starting officers and the Officer Library: portrait,
+    /// name, class and counts, the character sheet's attributes and traits (read-only),
+    /// and the page's own `buttons` on the right. Clicking the card opens the officer on
+    /// the character screen (`opens`); clicking the portrait also opens the portrait picker.
+    pub(super) fn officer_card(
+        &self,
+        scope: &str,
+        o: &Officer,
+        opens: Option<CardOpens>,
+        buttons: Vec<gpui::AnyElement>,
+        cx: &mut Context<Self>,
+    ) -> Stateful<Div> {
+        let class = CLASSES
+            .iter()
+            .find(|c| c.0 == o.subtype)
+            .unwrap_or(&CLASSES[0]);
+        let factor = self.text_size.factor();
+        let age = o
+            .age
+            .map_or_else(|| "Random age".to_owned(), |age| format!("Age {age}"));
+        panel()
+            .id(SharedString::from(format!("{scope}-card")))
+            // Clicking anywhere on the card opens the officer; its buttons stop the click.
+            .when_some(opens, |card, opens| {
+                card.cursor_pointer()
+                    .hover(|card| card.border_color(rgb(0x806742)))
+                    .on_click(cx.listener(move |s, _, window, cx| s.open_card(opens, window, cx)))
+            })
+            .child(
+                row_ui()
+                    .gap_4()
+                    .items_start()
+                    .flex_wrap()
+                    .child(
+                        col()
+                            .gap_2()
+                            .w(ui_length(170.))
+                            .child(self.officer_portrait(scope, opens, o, cx))
+                            .child(
+                                body(format!("{} {}", o.surname, o.forename))
+                                    .text_color(rgb(PAPER))
+                                    .font_weight(gpui::FontWeight::SEMIBOLD),
+                            )
+                            .when(!o.title.is_empty(), |c| c.child(caption(o.title.clone())))
+                            .child(
+                                row_ui()
+                                    .gap_2()
+                                    .items_center()
+                                    .child(dot(class.3, 9.))
+                                    .child(caption(class.1)),
+                            )
+                            .child(caption(format!(
+                                "{age} · {} traits · {} equipped",
+                                o.starting_traits.len(),
+                                o.starting_ancillaries.len()
+                            ))),
+                    )
+                    // The same attributes and traits as the character sheet, read-only.
+                    .child(
+                        row_ui()
+                            .flex_1()
+                            .gap(px(super::attribute_preview::STATS_GAP * factor))
+                            .items_start()
+                            .child(
+                                gpui::div()
+                                    .w(px(super::attribute_preview::STATS_WIDTH * factor))
+                                    .flex_shrink_0()
+                                    .child(self.attribute_block(
+                                        self.officer_attributes(
+                                            o,
+                                            matches!(
+                                                opens,
+                                                Some(CardOpens::Project(Seat::Founder))
+                                            ),
+                                        ),
+                                        false,
+                                        scope,
+                                        cx,
+                                    )),
+                            )
+                            .child(self.trait_list(&o.starting_traits, false, scope, cx)),
+                    )
+                    .child(col().gap_2().items_start().children(buttons)),
+            )
+    }
+
+    /// An officer's portrait. Clicking it opens the officer with the portrait picker.
+    fn officer_portrait(
+        &self,
+        scope: &str,
+        opens: Option<CardOpens>,
+        officer: &Officer,
+        cx: &mut Context<Self>,
+    ) -> Stateful<Div> {
+        let armour = officer
+            .starting_ancillaries
+            .get("armour")
+            .map(String::as_str);
+        let art = self
+            .assigned_portrait(&officer.character)
+            .and_then(|(portrait, gallery)| gallery.image(portrait, armour));
+        let factor = self.text_size.factor();
+        // No frame, like the character sheet's portrait.
+        gpui::div()
+            .id(SharedString::from(format!("{scope}-portrait")))
+            .w(px(120. * factor))
+            .h(px(150. * factor))
+            .flex()
+            .flex_col()
+            .child(match art {
+                Some(art) => gpui::div().size_full().flex().child(super::picture(
+                    Some(art),
+                    "◇",
+                    gpui::ObjectFit::Contain,
+                )),
+                None => col()
+                    .size_full()
+                    .items_center()
+                    .justify_center()
+                    .gap_1()
+                    .child(caption("◇"))
+                    .child(caption(if officer.art_set.is_empty() {
+                        "Campaign default"
+                    } else {
+                        "Loading portrait"
+                    })),
+            })
+            .when_some(opens, |portrait, opens| {
+                portrait
+                    .cursor_pointer()
+                    .on_click(cx.listener(move |s, _, window, cx| {
+                        cx.stop_propagation();
+                        s.open_card(opens, window, cx);
+                        s.open_popup(super::Popup::Portrait, window, cx);
+                        cx.notify();
+                    }))
+            })
     }
 
     fn copy_historical_officer(
@@ -1046,9 +1398,6 @@ impl Editor {
         window: &mut Window,
         cx: &mut Context<Self>,
     ) {
-        if self.config.officer_count() >= MAX_OFFICERS {
-            return;
-        }
         let result = (|| {
             let error = |e: &String| anyhow::anyhow!("{e}");
             let catalog = self
@@ -1073,7 +1422,8 @@ impl Editor {
                 given,
             )
             .into();
-            officer.library_id = Some(uuid::Uuid::new_v4());
+            let id = uuid::Uuid::new_v4();
+            officer.library_id = Some(id);
             officer.validate()?;
             let message = if omitted.is_empty() {
                 format!("Created {} from {name}.", officer.name())
@@ -1084,11 +1434,9 @@ impl Editor {
                     omitted.join(", "),
                 )
             };
-            let index = self.config.officers.len();
-            self.config.officers.push(officer);
-            self.court_view = CourtView::Roster;
-            self.edit_officer(index, window, cx);
-            self.edited(cx);
+            // A new library character, as from "Create new officer"; the court is untouched.
+            self.court_view = CourtView::Library;
+            self.edit_library_officer(id, officer, window, cx);
             Ok(message)
         })();
         self.report_officer_action(result, cx);
@@ -1112,25 +1460,4 @@ impl Editor {
             self.relationship_editor.clear_selection();
         }
     }
-}
-
-fn career_effect_lines(career: &Career) -> Div {
-    col()
-        .gap_1()
-        .children(career.effects.iter().map(|effect| {
-            row_ui()
-                .gap_2()
-                .items_start()
-                .child(caption("•").text_color(rgb(GOLD)).flex_shrink_0())
-                .child(
-                    body(effect.label.clone())
-                        .flex_1()
-                        .min_w_0()
-                        .text_size(ui_length(12.))
-                        .text_color(rgb(PAPER)),
-                )
-        }))
-        .when(career.effects.is_empty(), |details| {
-            details.child(caption("No listed gameplay modifiers"))
-        })
 }

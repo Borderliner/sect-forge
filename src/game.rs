@@ -27,6 +27,7 @@ pub(crate) mod attributes;
 pub(crate) mod career_search;
 mod careers;
 mod ceo;
+pub use ceo::EffectLine;
 pub(crate) mod historical_builds;
 pub(crate) mod historical_officers;
 pub(crate) mod skills;
@@ -61,31 +62,118 @@ fn schema() -> Result<&'static Schema> {
 }
 
 pub fn discover_game() -> Option<PathBuf> {
-    let steam = steamlocate::SteamDir::locate().ok()?;
-    let (app, library) = steam.find_app(STEAM_APP).ok()??;
-    Some(library.resolve_app_dir(&app))
+    let native = steamlocate::SteamDir::locate()
+        .ok()
+        .and_then(|steam| steam.find_app(STEAM_APP).ok().flatten())
+        .map(|(app, library)| library.resolve_app_dir(&app))
+        .filter(|path| path.join("data").join("database.pack").is_file());
+    native.or_else(|| {
+        wine_steam_roots().into_iter().find_map(|steam| {
+            let game = steam
+                .join("steamapps")
+                .join("common")
+                .join("Total War THREE KINGDOMS");
+            game.join("data")
+                .join("database.pack")
+                .is_file()
+                .then_some(game)
+        })
+    })
+}
+
+/// Wine prefixes (CrossOver bottles, Whisky, plain Wine), where the Windows build of
+/// Three Kingdoms runs on macOS and Linux.
+fn wine_prefixes() -> Vec<PathBuf> {
+    let Some(home) = std::env::var_os("HOME").map(PathBuf::from) else {
+        return Vec::new();
+    };
+    let mut prefixes: Vec<PathBuf> = Vec::new();
+    for bottles in [
+        home.join("Library/Application Support/CrossOver/Bottles"),
+        home.join("Library/Containers/com.isaacmarovitz.Whisky/Bottles"),
+    ] {
+        prefixes.extend(read_dir(&bottles).filter(|path| path.is_dir()));
+    }
+    prefixes.push(home.join(".wine"));
+    prefixes.retain(|prefix| prefix.join("drive_c").is_dir());
+    prefixes
+}
+
+/// Steam installs inside Wine prefixes.
+fn wine_steam_roots() -> Vec<PathBuf> {
+    wine_prefixes()
+        .into_iter()
+        .flat_map(|prefix| {
+            ["Program Files (x86)", "Program Files"]
+                .map(|programs| prefix.join("drive_c").join(programs).join("Steam"))
+        })
+        .filter(|steam| steam.join("steamapps").is_dir())
+        .collect()
+}
+
+/// Every Steam library on this machine, native and inside Wine prefixes.
+fn steam_roots() -> Vec<PathBuf> {
+    let mut roots = wine_steam_roots();
+    if let Ok(steam) = steamlocate::SteamDir::locate()
+        && let Ok(libraries) = steam.libraries()
+    {
+        roots.extend(libraries.flatten().map(|library| library.path().to_owned()));
+    }
+    roots
+}
+
+/// Maps a pack path saved on another system to the same file on this one. Projects saved
+/// by the Windows build store paths such as `C:\Program Files (x86)\Steam\...`, which
+/// on macOS live inside a CrossOver or Wine prefix, or in another Steam library.
+pub fn resolve_pack_path(path: &Path) -> PathBuf {
+    if path.is_file() {
+        return path.to_owned();
+    }
+    let text = path.to_string_lossy().replace('\\', "/");
+    let bytes = text.as_bytes();
+    if bytes.len() > 3 && bytes[0].is_ascii_alphabetic() && bytes[1] == b':' && bytes[2] == b'/' {
+        let drive = bytes[0].to_ascii_lowercase() as char;
+        let rest = &text[3..];
+        for prefix in wine_prefixes() {
+            for root in [
+                prefix.join("dosdevices").join(format!("{drive}:")),
+                prefix.join(format!("drive_{drive}")),
+            ] {
+                let candidate = root.join(rest);
+                if candidate.is_file() {
+                    return candidate;
+                }
+            }
+        }
+    }
+    // The same Workshop item or game file in any Steam library on this machine.
+    if let Some(at) = text.to_ascii_lowercase().rfind("/steamapps/") {
+        let relative = &text[at + "/steamapps/".len()..];
+        for root in steam_roots() {
+            let candidate = root.join("steamapps").join(relative);
+            if candidate.is_file() {
+                return candidate;
+            }
+        }
+    }
+    path.to_owned()
 }
 
 pub fn workshop_packs() -> Vec<PathBuf> {
     let mut files = BTreeSet::new();
-    if let Ok(steam) = steamlocate::SteamDir::locate()
-        && let Ok(libraries) = steam.libraries()
-    {
-        for library in libraries.flatten() {
-            let content = library
-                .path()
-                .join("steamapps")
-                .join("workshop")
-                .join("content")
-                .join(STEAM_APP.to_string());
-            for folder in read_dir(&content).filter(|path| path.is_dir()) {
-                files.extend(read_dir(&folder).filter(|path| {
-                    path.is_file()
-                        && path
-                            .extension()
-                            .is_some_and(|ext| ext.eq_ignore_ascii_case("pack"))
-                }));
-            }
+    for root in steam_roots() {
+        let content = root
+            .join("steamapps")
+            .join("workshop")
+            .join("content")
+            .join(STEAM_APP.to_string());
+        for folder in read_dir(&content).filter(|path| path.is_dir()) {
+            files.extend(read_dir(&folder).filter(|path| {
+                path.is_file()
+                    && path
+                        .extension()
+                        .is_some_and(|ext| ext.eq_ignore_ascii_case("pack"))
+            }));
         }
     }
     let mut files: Vec<_> = files.into_iter().collect();
@@ -134,10 +222,18 @@ impl Game {
         }
         Ok(loc)
     }
+    /// Opens the installed base game. Campaign overlays are selected by each project.
     pub fn open(path: &Path) -> Result<Self> {
+        Self::open_with(path, &|_| {})
+    }
+
+    /// Like [`Game::open`], reporting each step as it starts.
+    pub fn open_with(path: &Path, report: &dyn Fn(String)) -> Result<Self> {
+        report("Reading the game files".into());
         let pack = Pack::read_and_merge_ca_packs(info(), path)
             .with_context(|| format!("Read the Three Kingdoms game files in {}", path.display()))?;
         let local_en = path.join("data/local_en.pack");
+        report("Reading the game's text".into());
         let loc = match localization(&pack, CEO_LOC) {
             Ok(loc) => loc,
             Err(_) => localization(&open_pack(&local_en)?, CEO_LOC)
@@ -148,6 +244,27 @@ impl Game {
             loc,
             local_en,
         })
+    }
+}
+
+impl Game {
+    /// The game's description of each class, keyed by subtype, as its character
+    /// tooltip shows under the class title.
+    pub fn class_descriptions(&self) -> BTreeMap<String, String> {
+        const PATH: &str = "text/db/ui_unit_groupings__.loc";
+        let text = localization(&self.pack, PATH)
+            .or_else(|_| localization(&open_pack(&self.local_en)?, PATH))
+            .unwrap_or_default();
+        crate::config::CLASSES
+            .iter()
+            .filter_map(|(subtype, ..)| {
+                let element = subtype.trim_start_matches("3k_general_");
+                let value = text
+                    .get(&format!("ui_unit_groupings_tooltip_3k_main_hero_{element}"))?
+                    .trim();
+                (!value.is_empty()).then(|| ((*subtype).to_owned(), value.to_owned()))
+            })
+            .collect()
     }
 }
 

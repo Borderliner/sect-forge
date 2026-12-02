@@ -56,8 +56,17 @@ impl Editor {
                         .is_some_and(|l| Arc::ptr_eq(&l.game, &game))
                     {
                         s.relationship_editor.rosters.insert(base, Some(result));
-                        cx.notify();
+                    } else if s
+                        .relationship_editor
+                        .rosters
+                        .get(&base)
+                        .is_some_and(Option::is_none)
+                    {
+                        // Stale: the game was reloaded. Let the next request read it again,
+                        // and don't leave the loading overlay waiting.
+                        s.relationship_editor.rosters.remove(&base);
                     }
+                    cx.notify();
                 })
                 .ok();
         })
@@ -66,7 +75,7 @@ impl Editor {
 
     fn person_name(&self, p: &Person, roster: &Roster) -> String {
         match p {
-            Person::Founder => format!("{} {}", self.config.surname, self.config.forename),
+            Person::Founder => self.config.founder.name(),
             Person::Officer(i) => self
                 .config
                 .officers
@@ -106,17 +115,21 @@ impl Editor {
             }
         };
         let query = self.query(cx);
-        let mut people = vec![(
-            Person::Founder,
-            self.person_name(&Person::Founder, roster),
-            "Founder".to_owned(),
-        )];
+        // A new faction has no founder until one is picked in the Roster.
+        let mut people = Vec::new();
+        if !self.config.founder_pending {
+            people.push((
+                Person::Founder,
+                self.person_name(&Person::Founder, roster),
+                "Founder".to_owned(),
+            ));
+        }
         for (i, _) in self.config.officers.iter().enumerate() {
             let p = Person::Officer(i);
             people.push((
                 p.clone(),
                 self.person_name(&p, roster),
-                "Starting officer".into(),
+                "Roster officer".into(),
             ));
         }
         let start = people.len();
@@ -127,7 +140,7 @@ impl Editor {
                 people.push((
                     Person::Historical(k.clone()),
                     recruit.name.clone(),
-                    "Historical starting officer".into(),
+                    "Historical roster officer".into(),
                 ));
             }
         }
@@ -137,7 +150,7 @@ impl Editor {
                 Person::Historical(key.clone()),
                 h.name.clone(),
                 if self.config.historical_officers.contains(key) {
-                    format!("Historical starting officer · {}{age}", h.faction)
+                    format!("Historical roster officer · {}{age}", h.faction)
                 } else {
                     format!("{}{age}", h.faction)
                 },
@@ -234,11 +247,8 @@ impl Editor {
                         else {
                             return;
                         };
-                        match s
-                            .founder_gender()
-                            .context("Wait for the founder portrait to load.")
-                            .and_then(|g| roster.validate(&s.config, g == Gender::Male, &links))
-                        {
+                        let male = s.founder_gender() == Gender::Male;
+                        match roster.validate(&s.config, male, &links) {
                             Ok(()) => {
                                 s.config.relationships = links;
                                 s.relationship_editor.pair[1] = None;

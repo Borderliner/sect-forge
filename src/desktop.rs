@@ -12,25 +12,24 @@ use std::{
 use anyhow::{Context as _, Result};
 use gpui::{
     Animation, AnimationExt as _, AnyElement, App, Application, AssetSource, Bounds, Context, Div,
-    Entity, Hsla, ObjectFit, PathPromptOptions, Pixels, Point, Render, RenderImage, Rgba,
-    ScrollHandle, ScrollWheelEvent, SharedString, Stateful, StyledImage as _, Subscription,
-    TitlebarOptions, Window, WindowBounds, WindowOptions, div, ease_in_out, img, linear_color_stop,
-    linear_gradient, point, prelude::*, px, relative, rgb, rgba, size,
+    Entity, FocusHandle, Hsla, ObjectFit, PathPromptOptions, Pixels, Point, Render, RenderImage,
+    Rgba, ScrollHandle, ScrollWheelEvent, SharedString, Stateful, StyledImage as _, Subscription,
+    TitlebarOptions, Window, WindowBounds, WindowOptions, canvas, div, ease_in_out, img,
+    linear_color_stop, linear_gradient, point, prelude::*, px, relative, rgb, rgba, size,
 };
 use gpui_component::{
-    Disableable, Root, Selectable, Sizable, Theme, ThemeMode,
+    Disableable, Root, Selectable, Sizable, Theme, ThemeMode, WindowExt as _,
     button::Button,
     color_picker::{ColorPicker, ColorPickerEvent, ColorPickerState},
     input::{Input, InputEvent, InputState},
     scroll::{Scrollbar, ScrollbarAxis, ScrollbarShow},
-    tooltip::Tooltip,
 };
 use rpfm_lib::files::{Container, pack::Pack};
 
 use crate::{
     config::{
-        Attribute, CLASSES, Config, HEPU, MAX_FOUNDER_AGE, MAX_FOUNDER_TITLE, MIN_FOUNDER_AGE,
-        SETTLEMENTS, Settlement, Variant, WarlordFamily, output_dir,
+        Attribute, CLASSES, Config, HEPU, SETTLEMENTS, Seat, Settlement, Variant, WarlordFamily,
+        output_dir,
     },
     expanded, export,
     game::{self, Career, EquipmentCatalog, Game, MAP_IMAGE, Trait, TraitCategory},
@@ -44,16 +43,19 @@ mod equipment_picker;
 mod folders;
 mod founder_options;
 mod game_font;
+mod hover_card;
+mod lazy_cards;
 mod map_portraits;
 mod portrait_picker;
-use portrait_picker::Gallery;
+use portrait_picker::{Gallery, PortraitFilters};
 mod name_generator;
 mod officer_library;
 mod relationship_editor;
 mod skill_editor;
+mod skill_tree;
 mod text_size;
 use text_size::{TextSize, ui_length};
-#[cfg(windows)]
+#[cfg(any(windows, target_os = "macos"))]
 mod updater;
 mod warlord_picker;
 use catalog::{Catalog, CatalogPage, CatalogView, RARITIES, TRAIT_CATEGORIES};
@@ -61,8 +63,10 @@ use equipment_picker::EquipmentFilters;
 use folders::Folder;
 use game_font::GameHeadingFont;
 use name_generator::Gender;
-use officer_library::CourtView;
+use officer_library::{CourtView, Leave};
 
+/// Portrait tiles that load artwork before the grid has been laid out.
+const PORTRAIT_WINDOW: usize = 24;
 const INK: u32 = 0x101210;
 const RAIL: u32 = 0x151814;
 const CARD: u32 = 0x1b201a;
@@ -142,6 +146,8 @@ struct Library {
     catalog: Result<CharacterCatalog, String>,
     trom_catalog: Option<Result<CharacterCatalog, String>>,
     trom_art: Option<[usize; 2]>,
+    /// Class descriptions by subtype, for the career card.
+    class_text: std::collections::BTreeMap<String, String>,
 }
 
 struct ExpandedMap {
@@ -189,49 +195,50 @@ impl CharacterCatalog {
 #[derive(Clone, Copy, PartialEq, Eq)]
 enum Page {
     Identity,
-    Founder,
     Officers,
     Relationships,
     Settlement,
     Review,
+    /// The officer library, shared by every project; opened from its own rail button.
+    Library,
 }
 
 impl Page {
-    const ALL: [(Self, &'static str, &'static str); 6] = [
+    const ALL: [(Self, &'static str, &'static str); 5] = [
         (Self::Identity, "Identity", "◇"),
-        (Self::Founder, "Founder", "♙"),
-        (Self::Officers, "Starting officers", "♖"),
+        (Self::Officers, "Roster", "♖"),
         (Self::Relationships, "Relationships", "∞"),
         (Self::Settlement, "Starting settlement", "⌖"),
         (Self::Review, "Review & export", "⇧"),
     ];
 }
 
+/// Catalogs that open in a popup over the character editor.
 #[derive(Clone, Copy, PartialEq, Eq)]
-enum CharacterTab {
-    Identity,
+enum Popup {
+    Career,
     Portrait,
     Traits,
-    Loadout,
-    Career,
+    /// One equipment slot, showing only items the character's class can equip.
+    Equipment(&'static str),
+    /// Personal details: name, age and the other identity fields.
+    Details,
+    /// The skill tree editor.
     Skills,
 }
 
-#[derive(Clone, Copy)]
-enum NameField {
-    Faction = 0,
-    Family = 1,
-    Given = 2,
+#[derive(Clone, Copy, PartialEq, Eq)]
+enum CharacterTab {
+    /// No tab open below the character sheet. Personal details are edited in a popup.
+    Identity,
 }
 
-impl NameField {
-    fn label(self) -> &'static str {
-        match self {
-            Self::Faction => "Faction name",
-            Self::Family => "Family name",
-            Self::Given => "Given name",
-        }
-    }
+/// A list's scroll positions, results page and search text.
+struct ListPlace {
+    workspace: Point<Pixels>,
+    results: Point<Pixels>,
+    results_page: usize,
+    query: String,
 }
 
 struct Editor {
@@ -244,6 +251,10 @@ struct Editor {
     library: Option<Library>,
     expanded_map: Option<Result<ExpandedMap, String>>,
     expanded_loading: bool,
+    /// The step the game loader is on, written by its background thread.
+    load_stage: Arc<std::sync::Mutex<String>>,
+    /// Whether a timer is redrawing the loading overlay.
+    load_ticker: bool,
     source: Option<PathBuf>,
     galleries: HashMap<Option<PathBuf>, Result<Gallery, String>>,
     pending_galleries: std::collections::HashSet<Option<PathBuf>>,
@@ -260,51 +271,106 @@ struct Editor {
     exporting: bool,
     export_status: Option<String>,
     page: Page,
-    founder_tab: CharacterTab,
     slot: &'static str,
     equipment_filters: EquipmentFilters,
     attribute_mode: crate::startpos::Mode,
+    /// The header attribute whose base value is being edited.
+    editing_attribute: Option<usize>,
+    /// The text an attribute box held when editing began, which Escape puts back.
+    attribute_edit_original: String,
+    /// The skill tree node being inspected.
     skill_node: Option<String>,
-    attribute_breakdown: bool,
     trait_category: Option<TraitCategory>,
     trait_view: CatalogView,
     career_view: CatalogView,
     career_filters: game::career_search::CareerFilters,
-    portrait_filter: &'static str,
+    portrait_filters: PortraitFilters,
     city_filter: &'static str,
     results_page: usize,
     workshop_page: usize,
     workspace_scroll: ScrollHandle,
     results_scroll: ScrollHandle,
+    /// Where the Roster or Officer Library list was when a card opened the character
+    /// screen, so going back returns to the same spot.
+    list_place: Option<ListPlace>,
+    career_scroll: ScrollHandle,
+    /// The open catalog popup, with the tab to return to afterwards.
+    popup: Option<(Popup, CharacterTab)>,
+    /// The popup's size once the user has resized it, and the drag in progress
+    /// (pointer and size when it started).
+    popup_size: Option<gpui::Size<Pixels>>,
+    popup_drag: Option<(Point<Pixels>, gpui::Size<Pixels>)>,
+    /// The project as it was when the popup opened, then after each change made in it
+    /// (serialized for comparison), so Undo can step back through them. A portrait can
+    /// also change the character's name and gender, so the whole project is kept.
+    popup_history: Vec<(String, Config)>,
+    /// Focus for the open popup, so Escape reaches it even when nothing inside is focused.
+    popup_focus: FocusHandle,
+    /// Frames left for the open popup's list to scroll its selected item into view.
+    reveal_passes: u8,
+    /// The character on the character screen as opened or last saved, so leaving knows
+    /// whether there are changes to confirm.
+    character_baseline: Option<(Seat, String)>,
+    /// The project when that baseline was taken, so Don't save can put the character back.
+    character_snapshot: Option<Config>,
+    /// While a saved officer from the library is on the character screen, the editor works
+    /// on a stand-in project holding just that officer; this keeps the real project.
+    library_edit: Option<(uuid::Uuid, Config)>,
+    /// The Officer Library's sort: the stat (`None` for the total) and whether ascending.
+    library_sort: Option<(Option<crate::config::Attribute>, bool)>,
+    /// How Starting officers sorts the court.
+    court_sort: Option<(Option<crate::config::Attribute>, bool)>,
     workshop_scroll: ScrollHandle,
     scale_factor: f32,
     app_icon: Option<Arc<RenderImage>>,
     zoom: f32,
     map_scroll: ScrollHandle,
+    /// A drag panning the settlement map: where it started, the map's scroll offset then,
+    /// and the button held.
+    map_drag: Option<(Point<Pixels>, Point<Pixels>, gpui::MouseButton)>,
+    /// Whether the current or last press moved the map, so releasing it over a settlement
+    /// doesn't also select it.
+    map_dragged: bool,
     warlords: bool,
     playstyle_family: WarlordFamily,
     inspecting: Option<String>,
-    hovered_portrait: Option<usize>,
+    /// Portrait tiles in or near view. Only these load artwork, so the unpaged grid
+    /// doesn't compose every portrait at once.
+    portrait_window: std::ops::Range<usize>,
+    /// Career and equipment cards render in full only near the visible area.
+    career_cards: lazy_cards::LazyCards,
+    equipment_cards: lazy_cards::LazyCards,
+    trait_cards: lazy_cards::LazyCards,
+    skill_cards: lazy_cards::LazyCards,
+    skill_filters: skill_editor::SkillFilters,
+    /// Size of the selected portrait panel, so hover cards can match it.
+    preview_size: Option<gpui::Size<Pixels>>,
     motion: usize,
-    fields: [Entity<InputState>; 5],
+    /// The faction name, then the primary and secondary colours.
+    fields: [Entity<InputState>; 3],
     colour_pickers: [Entity<ColorPickerState>; 2],
-    founder_age: Entity<InputState>,
-    founder_title: Entity<InputState>,
-    attribute_inputs: [Entity<InputState>; 5],
     officer_editor: Option<founder_options::OfficerEditor>,
     court_view: CourtView,
     saved_officers: officer_library::SavedOfficers,
     officer_notice: Option<(String, u32)>,
     relationship_editor: relationship_editor::RelationshipEditor,
-    #[cfg(windows)]
+    #[cfg(any(windows, target_os = "macos"))]
     update_status: updater::Status,
     search: Entity<InputState>,
     pack_search: Entity<InputState>,
+    /// The Roster's court list has its own search, apart from the library list's.
+    court_search: Entity<InputState>,
+    court_scroll: ScrollHandle,
     subscriptions: Vec<Subscription>,
 }
 
 impl Editor {
     fn heading(&self, text: impl Into<SharedString>, size: f32) -> Div {
+        self.heading_in(text, size, PAPER)
+    }
+
+    /// A heading in the game's font, drawn in `colour`.
+    fn heading_in(&self, text: impl Into<SharedString>, size: f32, colour: u32) -> Div {
         let text = text.into();
         let size = size * self.text_size.factor();
         let height = px(size * 1.16);
@@ -319,7 +385,7 @@ impl Editor {
         if let Some(heading) = self
             .heading_font
             .as_ref()
-            .and_then(|font| font.heading(text.as_ref(), pixel_em))
+            .and_then(|font| font.heading_in(text.as_ref(), pixel_em, colour))
         {
             return element.child(
                 img(heading.image)
@@ -333,6 +399,7 @@ impl Editor {
             div()
                 .min_w_0()
                 .font_weight(gpui::FontWeight::BOLD)
+                .text_color(rgb(colour))
                 .text_size(px(size))
                 .line_height(height)
                 .truncate()
@@ -355,17 +422,19 @@ impl Editor {
                 Some(Gender::Male),
                 &defaults.sect_name,
             ),
-            character: crate::config::CharacterBuild {
-                library_id: Some(uuid::Uuid::new_v4()),
-                art_set: "3k_main_art_set_historical_zhao_yun_general".into(),
-                ..Default::default()
+            // A new faction starts with an empty court: the founder is picked in the Roster.
+            founder: crate::config::Officer {
+                character: crate::config::CharacterBuild {
+                    art_set: "3k_main_art_set_historical_zhao_yun_general".into(),
+                    ..Default::default()
+                },
+                ..defaults.founder.clone()
             },
+            founder_pending: true,
             ..defaults
         };
         let fields = [
             config.sect_name.as_str(),
-            config.surname.as_str(),
-            config.forename.as_str(),
             config.primary_colour.as_str(),
             config.secondary_colour.as_str(),
         ]
@@ -373,35 +442,16 @@ impl Editor {
         let colour_pickers = [&config.primary_colour, &config.secondary_colour].map(|hex| {
             cx.new(|cx| ColorPickerState::new(window, cx).default_value(rgb(colour(hex, LINE))))
         });
-        let founder_age = cx.new(|cx| {
-            InputState::new(window, cx)
-                .default_value(config.founder_age.to_string())
-                .validate(|text, _| {
-                    text.len() <= 2 && text.bytes().all(|byte| byte.is_ascii_digit())
-                })
-        });
-        let founder_title = cx.new(|cx| {
-            InputState::new(window, cx)
-                .default_value(config.founder_title.clone())
-                .placeholder("e.g. Magistrate")
-                .validate(|value, _| value.chars().count() <= MAX_FOUNDER_TITLE)
-        });
         let mut subscriptions = Vec::new();
-        let attribute_inputs = Self::attribute_inputs(window, cx, &mut subscriptions, None);
-
+        // Remember the window's size and place for the next launch.
+        subscriptions.push(cx.observe_window_bounds(window, |_, window, cx| {
+            save_window_bounds(window, cx);
+        }));
         let search = cx.new(|cx| InputState::new(window, cx).placeholder("Search by name"));
+        let court_search = cx.new(|cx| InputState::new(window, cx).placeholder("Search the court"));
         let pack_search = cx.new(|cx| {
             InputState::new(window, cx).placeholder("Filter packs by name or Workshop ID")
         });
-        subscriptions.push(cx.subscribe(
-            &founder_title,
-            |editor, input, event: &InputEvent, cx| {
-                if matches!(event, InputEvent::Change) {
-                    editor.config.founder_title = input.read(cx).value().to_string();
-                    editor.edited(cx);
-                }
-            },
-        ));
         for (index, input) in fields.iter().enumerate() {
             subscriptions.push(cx.subscribe_in(
                 input,
@@ -409,12 +459,12 @@ impl Editor {
                 move |editor, input, event: &InputEvent, window, cx| {
                     if matches!(event, InputEvent::Change) {
                         let value = input.read(cx).value().to_string();
-                        if index >= 3 {
+                        if index >= 1 {
                             let hex = value.trim().trim_start_matches('#');
                             if hex.len() == 6
                                 && let Ok(colour) = u32::from_str_radix(hex, 16)
                             {
-                                editor.colour_pickers[index - 3].update(cx, |picker, cx| {
+                                editor.colour_pickers[index - 1].update(cx, |picker, cx| {
                                     picker.set_value(rgb(colour), window, cx);
                                 });
                             }
@@ -425,9 +475,7 @@ impl Editor {
                                 editor.config.faction_key = None;
                             }
                             0 => {}
-                            1 => editor.config.surname = value,
-                            2 => editor.config.forename = value,
-                            3 => editor.config.primary_colour = value,
+                            1 => editor.config.primary_colour = value,
                             _ => editor.config.secondary_colour = value,
                         }
                         editor.exported = None;
@@ -445,45 +493,21 @@ impl Editor {
                         let Rgba { r, g, b, .. } = Rgba::from(*colour);
                         let [r, g, b] = [r, g, b].map(|channel| (channel * 255.).round() as u8);
                         let hex = format!("{r:02X}{g:02X}{b:02X}");
-                        editor.fields[index + 3].update(cx, |input, cx| {
+                        editor.fields[index + 1].update(cx, |input, cx| {
                             input.set_value(hex, window, cx);
                         });
                     }
                 },
             ));
         }
-        subscriptions.push(cx.subscribe_in(
-            &founder_age,
-            window,
-            |editor, input, event: &InputEvent, window, cx| {
-                let value = input.read(cx).value();
-                let parsed = value.parse::<u8>().ok();
-                let range = MIN_FOUNDER_AGE..=MAX_FOUNDER_AGE;
-                let age = match event {
-                    InputEvent::Change => parsed.filter(|age| range.contains(age)),
-                    InputEvent::Blur | InputEvent::PressEnter { .. } => {
-                        let age = parsed
-                            .unwrap_or(editor.config.founder_age)
-                            .clamp(MIN_FOUNDER_AGE, MAX_FOUNDER_AGE);
-                        let text = age.to_string();
-                        if value.as_ref() != text {
-                            input.update(cx, |input, cx| input.set_value(text, window, cx));
-                        }
-                        Some(age)
-                    }
-                    InputEvent::Focus => None,
-                };
-                if let Some(age) = age
-                    && age != editor.config.founder_age
-                {
-                    editor.config.founder_age = age;
-                    editor.edited(cx);
-                }
-            },
-        ));
         subscriptions.push(cx.subscribe(&search, |editor, _, event, cx| {
             if matches!(event, InputEvent::Change) {
                 editor.set_results_page(0);
+                cx.notify();
+            }
+        }));
+        subscriptions.push(cx.subscribe(&court_search, |_, _, event, cx| {
+            if matches!(event, InputEvent::Change) {
                 cx.notify();
             }
         }));
@@ -503,6 +527,8 @@ impl Editor {
             library: None,
             expanded_map: None,
             expanded_loading: false,
+            load_stage: Default::default(),
+            load_ticker: false,
             source: None,
             galleries: HashMap::new(),
             pending_galleries: Default::default(),
@@ -519,50 +545,72 @@ impl Editor {
             exporting: false,
             export_status: None,
             page: Page::Identity,
-            founder_tab: CharacterTab::Identity,
             slot: "weapon",
             equipment_filters: EquipmentFilters::default(),
             attribute_mode: crate::startpos::Mode::Romance,
+            editing_attribute: None,
+            attribute_edit_original: String::new(),
             skill_node: None,
-            attribute_breakdown: false,
             trait_category: None,
-            trait_view: CatalogView::List,
-            career_view: CatalogView::List,
+            trait_view: CatalogView::Grid,
+            career_view: CatalogView::Grid,
             career_filters: Default::default(),
-            portrait_filter: "All",
+            portrait_filters: PortraitFilters::default(),
             city_filter: "All",
             results_page: 0,
             workshop_page: 0,
             workspace_scroll: ScrollHandle::new(),
             results_scroll: ScrollHandle::new(),
+            list_place: None,
+            career_scroll: ScrollHandle::new(),
+            popup: None,
+            popup_size: None,
+            popup_history: Vec::new(),
+            popup_focus: cx.focus_handle(),
+            reveal_passes: 0,
+            character_baseline: None,
+            character_snapshot: None,
+            library_edit: None,
+            library_sort: None,
+            court_sort: None,
+            popup_drag: None,
             workshop_scroll: ScrollHandle::new(),
             scale_factor: window.scale_factor(),
             app_icon: None,
             zoom: 1.,
             map_scroll: ScrollHandle::new(),
+            map_drag: None,
+            map_dragged: false,
             warlords: true,
             playstyle_family: WarlordFamily::Han,
             inspecting: None,
-            hovered_portrait: None,
+            portrait_window: 0..PORTRAIT_WINDOW,
+            career_cards: Default::default(),
+            equipment_cards: Default::default(),
+            trait_cards: Default::default(),
+            skill_cards: Default::default(),
+            skill_filters: Default::default(),
+            preview_size: None,
             motion: 0,
             fields,
             colour_pickers,
-            founder_age,
-            founder_title,
-            attribute_inputs,
             officer_editor: None,
             court_view: CourtView::Roster,
             saved_officers: Default::default(),
             officer_notice: None,
             relationship_editor: Default::default(),
-            #[cfg(windows)]
+            #[cfg(any(windows, target_os = "macos"))]
             update_status: updater::Status::Current,
             search,
             pack_search,
+            court_search,
+            court_scroll: ScrollHandle::new(),
             subscriptions,
         };
+        editor.load_library();
+        editor.reopen_last_project(window, cx);
         editor.load_game(cx);
-        #[cfg(windows)]
+        #[cfg(any(windows, target_os = "macos"))]
         editor.check_for_update(cx);
         editor
     }
@@ -575,16 +623,27 @@ impl Editor {
         self.error = None;
         let chosen = self.game_path.clone();
         let artwork = self.artwork.clone();
+        let stage = self.load_stage.clone();
+        let report = move |text: String| {
+            if let Ok(mut current) = stage.lock() {
+                *current = text;
+            }
+        };
         let work = cx.background_executor().spawn(async move {
             let path = chosen.context("Choose the folder where Three Kingdoms is installed.")?;
-            let game = Arc::new(Game::open(&path)?);
+            let game = Arc::new(Game::open_with(&path, &report)?);
+            report("Loading campaign map portraits".into());
             let map_portraits = map_portraits::load(&game.pack);
+            report("Finding Workshop packs".into());
             let workshop = game::workshop_packs();
+            report("Reading careers".into());
             let careers = game.careers(&[]).map_err(|error| format!("{error:#}"));
+            report("Reading traits, equipment and skills".into());
             let catalog = CharacterCatalog::read(&game, None).map_err(|error| format!("{error:#}"));
             let mut trom_art = None;
             let mut trom_careers = None;
             let trom_catalog = trom::packs(&workshop).ok().map(|[part_one, part_two]| {
+                report("Reading TROM".into());
                 (|| -> Result<_> {
                     let a = Arc::new(game::open_pack(&part_one)?);
                     let b = Arc::new(game::open_pack(&part_two)?);
@@ -599,7 +658,9 @@ impl Editor {
                 })()
                 .map_err(|error| format!("{error:#}"))
             });
+            report("Indexing artwork".into());
             let art_id = artwork.register(game.pack.clone());
+            let class_text = game.class_descriptions();
             Ok::<_, anyhow::Error>((
                 path,
                 Library {
@@ -611,6 +672,7 @@ impl Editor {
                     catalog,
                     trom_catalog,
                     trom_art,
+                    class_text,
                 },
                 workshop,
             ))
@@ -667,7 +729,6 @@ impl Editor {
         self.pending_galleries.clear();
         self.gallery_epoch += 1;
         self.inspecting = None;
-        self.hovered_portrait = None;
     }
 
     fn browse_portraits(&mut self, path: Option<PathBuf>, cx: &mut Context<Self>) {
@@ -676,10 +737,14 @@ impl Editor {
         self.show_workshop = false;
         self.source_error = None;
         self.inspecting = None;
-        self.hovered_portrait = None;
         self.set_results_page(0);
         self.refresh_galleries(cx);
         cx.notify();
+    }
+
+    /// Pages that list the Officer Library's characters with their portraits.
+    fn shows_library_portraits(&self) -> bool {
+        matches!(self.page, Page::Library | Page::Officers)
     }
 
     fn refresh_galleries(&mut self, cx: &mut Context<Self>) {
@@ -710,11 +775,26 @@ impl Editor {
                 packs.push((id, registry[&id].clone()));
             }
         }
-        let needed = [
+        // Officers' packs too, so the starting officers list can show their portraits.
+        let mut needed = vec![
             self.source.clone(),
-            self.config.portrait_pack.clone(),
+            self.config.founder.portrait_pack.clone(),
             self.character().portrait_pack.clone(),
         ];
+        for officer in &self.config.officers {
+            if !needed.contains(&officer.portrait_pack) {
+                needed.push(officer.portrait_pack.clone());
+            }
+        }
+        // The Officer Library, and the Roster's library list, show every saved officer's
+        // portrait. Keeping them loaded means going back to the list doesn't load them again.
+        if self.shows_library_portraits() {
+            for (_, officer) in self.saved_officers.entries() {
+                if !needed.contains(&officer.portrait_pack) {
+                    needed.push(officer.portrait_pack.clone());
+                }
+            }
+        }
         self.galleries.retain(|path, gallery| {
             if needed.contains(path) {
                 return true;
@@ -754,13 +834,23 @@ impl Editor {
                     .update(cx, |editor, cx| {
                         if editor.gallery_epoch == epoch {
                             editor.pending_galleries.remove(&path);
-                            if [
+                            let wanted = [
                                 &editor.source,
-                                &editor.config.portrait_pack,
+                                &editor.config.founder.portrait_pack,
                                 &editor.character().portrait_pack,
                             ]
                             .contains(&&path)
-                            {
+                                || editor
+                                    .config
+                                    .officers
+                                    .iter()
+                                    .any(|officer| officer.portrait_pack == path)
+                                || (editor.shows_library_portraits()
+                                    && editor
+                                        .saved_officers
+                                        .entries()
+                                        .any(|(_, officer)| officer.portrait_pack == path));
+                            if wanted {
                                 editor.galleries.insert(path, result);
                                 cx.notify();
                                 return;
@@ -832,6 +922,7 @@ impl Editor {
     }
 
     fn change_page(&mut self, page: Page, window: &mut Window, cx: &mut Context<Self>) {
+        self.end_library_edit(cx);
         if self.page != page {
             if self.officer_editor.take().is_some() {
                 self.restore_portrait_source(cx);
@@ -839,6 +930,9 @@ impl Editor {
             self.court_view = CourtView::Roster;
             self.officer_notice = None;
             self.page = page;
+            self.mark_character_unchanged();
+            // Load every gallery this page shows, such as all officers' portraits.
+            self.refresh_galleries(cx);
             self.load_campaign_roster(cx);
             self.clear_search(window, cx);
             self.motion += 1;
@@ -851,14 +945,16 @@ impl Editor {
         self.inspecting = None;
         self.workspace_scroll.set_offset(point(px(0.), px(0.)));
         let placeholder = if self.in_character_editor()
-            && self.character_tab() == CharacterTab::Career
+            && matches!(self.popup, Some((Popup::Career, _)))
         {
             "Search a name, stat or bonus, e.g. reduced faction-wide army upkeep"
         } else if self.page == Page::Officers && self.court_view == CourtView::HistoricalTemplate {
             "Search historical officers by name or class"
         } else if self.page == Page::Officers && self.court_view == CourtView::Historical {
             "Search historical officers by name, faction or class"
-        } else if self.page == Page::Officers && self.court_view == CourtView::Library {
+        } else if self.page == Page::Library
+            || (self.page == Page::Officers && self.court_view == CourtView::Library)
+        {
             "Search saved officers by name, class or title"
         } else {
             "Search by name"
@@ -869,26 +965,12 @@ impl Editor {
         });
     }
 
-    fn sync_founder_fields(&self, config: &Config, window: &mut Window, cx: &mut Context<Self>) {
-        for (input, name) in self.fields[1..3]
-            .iter()
-            .zip([&config.surname, &config.forename])
-        {
-            input.update(cx, |input, cx| input.set_value(name.clone(), window, cx));
-        }
-        self.founder_age.update(cx, |input, cx| {
-            input.set_value(config.founder_age.to_string(), window, cx);
-        });
-        self.founder_title.update(cx, |input, cx| {
-            input.set_value(config.founder_title.clone(), window, cx);
-        });
-        for (input, attribute) in self.attribute_inputs.iter().zip(Attribute::ALL) {
-            let value = config
-                .founder_attributes
-                .get(&attribute)
-                .map_or_else(String::new, u16::to_string);
-            input.update(cx, |input, cx| input.set_value(value, window, cx));
-        }
+    /// Puts the faction name box back to the project's name, keeping its faction key.
+    fn show_faction_name(&mut self, name: String, window: &mut Window, cx: &mut Context<Self>) {
+        let faction = self.config.faction_key.clone();
+        self.fields[0].update(cx, |input, cx| input.set_value(name, window, cx));
+        // Typing a sect name clears the faction; keep the restored one.
+        self.config.faction_key = faction;
     }
 
     fn open_project(&mut self, window: &mut Window, cx: &mut Context<Self>) {
@@ -923,26 +1005,7 @@ impl Editor {
                 .update_in(cx, |editor, window, cx| {
                     match result {
                         Ok(Some((config, path))) => {
-                            for (index, value) in [
-                                (0, &config.sect_name),
-                                (3, &config.primary_colour),
-                                (4, &config.secondary_colour),
-                            ] {
-                                let input = &editor.fields[index];
-                                input.update(cx, |input, cx| {
-                                    input.set_value(value.to_owned(), window, cx)
-                                });
-                            }
-                            editor.sync_founder_fields(&config, window, cx);
-                            editor.officer_editor = None;
-                            editor.founder_tab = CharacterTab::Identity;
-                            editor.court_view = CourtView::Roster;
-                            editor.officer_notice = None;
-                            editor.relationship_editor.clear_selection();
-                            if let Some(warlord) = config.warlord() {
-                                editor.playstyle_family = warlord.family;
-                            }
-                            editor.config = config;
+                            editor.use_project(config, &path, window, cx);
                             editor.load_campaign_roster(cx);
                             editor.load_expanded(cx);
                             editor.clear_galleries();
@@ -950,7 +1013,6 @@ impl Editor {
                             editor.clear_search(window, cx);
                             editor.exported = None;
                             editor.export_status = None;
-                            editor.remember_project_folder(&path);
                         }
                         Ok(None) => {}
                         Err(error) => editor.export_status = Some(format!("{error:#}")),
@@ -982,6 +1044,56 @@ impl Editor {
         .detach();
     }
 
+    /// Puts a project's settings into the editor and remembers it for the next launch.
+    fn use_project(
+        &mut self,
+        config: Config,
+        path: &Path,
+        window: &mut Window,
+        cx: &mut Context<Self>,
+    ) {
+        // Opening a project ends any library edit; the stand-in is simply dropped.
+        self.library_edit = None;
+        for (index, value) in [
+            (0, &config.sect_name),
+            (1, &config.primary_colour),
+            (2, &config.secondary_colour),
+        ] {
+            let input = &self.fields[index];
+            input.update(cx, |input, cx| {
+                input.set_value(value.to_owned(), window, cx)
+            });
+        }
+        self.officer_editor = None;
+        self.court_view = CourtView::Roster;
+        self.officer_notice = None;
+        self.relationship_editor.clear_selection();
+        if let Some(warlord) = config.warlord() {
+            self.playstyle_family = warlord.family;
+        }
+        self.config = config;
+        // The Roster and founder are the library's characters.
+        self.remember_project_folder(path);
+    }
+
+    /// Reopens the project last opened or saved. Called before the game loads, which then
+    /// reads the campaign data and portraits this project uses.
+    fn reopen_last_project(&mut self, window: &mut Window, cx: &mut Context<Self>) {
+        let Some(path) = Folder::LastProject.load().filter(|path| path.is_file()) else {
+            return;
+        };
+        match folders::read_project(&path) {
+            Ok(config) => {
+                self.use_project(config, &path, window, cx);
+                self.export_status = Some(format!("Reopened {}", filename(&path)));
+            }
+            Err(error) => {
+                self.export_status =
+                    Some(format!("Could not reopen {}: {error:#}", filename(&path)));
+            }
+        }
+    }
+
     fn remember_project_folder(&mut self, file: &Path) {
         if let Some(folder) = file.parent() {
             self.project_folder = Some(folder.to_owned());
@@ -990,10 +1102,13 @@ impl Editor {
                     Some(format!("Could not remember the project folder: {error:#}"));
             }
         }
+        if let Err(error) = Folder::LastProject.remember(file) {
+            self.export_status = Some(format!("Could not remember the project: {error:#}"));
+        }
     }
 
     fn save_project(&self, window: &Window, cx: &mut Context<Self>) {
-        let config = self.config.clone();
+        let config = self.project_config().clone();
         let choice = folders::dialog(
             window,
             "Save Sect Forge project",
@@ -1044,7 +1159,7 @@ impl Editor {
         let Some(game) = self.library.as_ref().map(|data| data.game.clone()) else {
             return;
         };
-        let config = self.config.clone();
+        let config = self.project_config().clone();
         let output = self.output.clone();
         let (send, receive) = async_channel::unbounded();
         self.exporting = true;
@@ -1086,18 +1201,29 @@ impl Editor {
         cx.notify();
     }
 
+    /// The seat of the officer on the character screen; the founder when none is open.
+    fn seat(&self) -> Seat {
+        self.officer_editor
+            .as_ref()
+            .map_or(Seat::Founder, |editor| editor.seat)
+    }
+
+    /// The officer on the character screen.
+    fn member(&self) -> &crate::config::Officer {
+        self.config.member(self.seat())
+    }
+
+    fn member_mut(&mut self) -> &mut crate::config::Officer {
+        let seat = self.seat();
+        self.config.member_mut(seat)
+    }
+
     fn character(&self) -> &crate::config::CharacterBuild {
-        match &self.officer_editor {
-            Some(e) => &self.config.officers[e.index].character,
-            None => &self.config.character,
-        }
+        &self.member().character
     }
 
     fn character_mut(&mut self) -> &mut crate::config::CharacterBuild {
-        match &self.officer_editor {
-            Some(e) => &mut self.config.officers[e.index].character,
-            None => &mut self.config.character,
-        }
+        &mut self.member_mut().character
     }
 
     fn restore_portrait_source(&mut self, cx: &mut Context<Self>) {
@@ -1219,6 +1345,47 @@ impl Editor {
             .find(|site| site.key == self.config.start_region)
     }
 
+    /// A compact 190 Expanded switch for the map's toolbar; hovering explains it.
+    fn expanded_switch(&self, cx: &mut Context<Self>) -> Stateful<Div> {
+        let enabled = self.config.expanded_compat;
+        let note = if self.expanded_loading {
+            "Reading the installed map and settlement ownership…"
+        } else if self.expanded_map.as_ref().is_some_and(Result::is_ok)
+            || expanded::packs(&self.workshop).is_ok()
+        {
+            "190 Expanded compatibility: use Extra Regions, including starts in Korea and the northwest."
+        } else {
+            "190 Expanded compatibility requires Extra Regions and Factions & Characters from Workshop."
+        };
+        row_ui()
+            .id("expanded-switch")
+            .gap_2()
+            .items_center()
+            .px_2()
+            .h(ui_length(30.))
+            .rounded(px(5.))
+            .border_1()
+            .border_color(rgb(LINE))
+            .cursor_pointer()
+            .child(
+                row_ui()
+                    .w(px(28.))
+                    .h(px(16.))
+                    .px(px(2.))
+                    .items_center()
+                    .when(enabled, |pill| pill.justify_end())
+                    .bg(rgb(if enabled { 0x4c663e } else { 0x343b31 }))
+                    .rounded_full()
+                    .child(dot(if enabled { 0xd1e5c2 } else { 0x989c90 }, 11.)),
+            )
+            .child(caption("190 Expanded").text_color(rgb(if enabled { JADE } else { MUTED })))
+            .tooltip(hover_card::Note::new(note.to_owned()).builder())
+            .on_click(cx.listener(|this, _, _, cx| {
+                this.expanded_base(!this.config.expanded_compat, cx);
+                this.edited(cx);
+            }))
+    }
+
     fn expanded_toggle(&self, cx: &mut Context<Self>) -> Stateful<Div> {
         let status = if self.expanded_loading {
             "Reading the installed map and settlement ownership…"
@@ -1291,7 +1458,7 @@ impl Editor {
             .character_catalog()
             .ok()
             .and_then(|c| c.historical.as_ref().ok());
-        let invalid = std::iter::once(&self.config.character)
+        let invalid = std::iter::once(&self.config.founder.character)
             .chain(self.config.officers.iter().map(|o| &o.character))
             .enumerate()
             .flat_map(|(i, c)| {
@@ -1309,7 +1476,7 @@ impl Editor {
             .collect::<Vec<_>>();
         for (i, slot) in invalid {
             let character = if i == 0 {
-                &mut self.config.character
+                &mut self.config.founder.character
             } else {
                 &mut self.config.officers[i - 1].character
             };
@@ -1335,7 +1502,7 @@ impl Editor {
     }
 
     fn selected_art(&self) -> Option<String> {
-        let founder = &self.config.character;
+        let founder = &self.config.founder.character;
         let (portrait, gallery) = self.assigned_portrait(founder)?;
         gallery.image(
             portrait,
@@ -1346,15 +1513,17 @@ impl Editor {
         )
     }
 
-    fn founder_gender(&self) -> Option<Gender> {
-        if let Some(model) = self.config.portrait_model {
-            return Some(model);
+    fn founder_gender(&self) -> Gender {
+        if self.config.founder.female {
+            Gender::Female
+        } else {
+            Gender::Male
         }
-        let (portrait, _) = self.assigned_portrait(&self.config.character)?;
-        Gender::from_label(portrait.gender)
     }
 
-    fn choose_founder(
+    /// Gives the officer on the character screen a portrait. A portrait of known gender sets
+    /// theirs, with a matching given name; the founder's also retitles the faction.
+    fn choose_portrait(
         &mut self,
         key: &str,
         pack: Option<PathBuf>,
@@ -1367,52 +1536,49 @@ impl Editor {
             .and_then(|gallery| gallery.find(key))
             .filter(|item| item.needs_model())
             .and(gender);
-        if let Some(e) = &self.officer_editor {
-            let o = &mut self.config.officers[e.index];
-            if o.art_set != key || o.portrait_pack != pack || o.portrait_model != model {
-                o.art_set = key.into();
-                o.portrait_pack = pack;
-                o.portrait_model = model;
-                if let Some(gender) = gender {
-                    let female = gender == Gender::Female;
-                    if o.female != female {
-                        o.female = female;
-                        let name = name_generator::given_name(gender, &o.forename);
-                        e.names[1].update(cx, |input, cx| input.set_value(name, window, cx));
-                    }
-                }
-                self.edited(cx);
-            }
-            return;
-        }
-        if self.config.art_set == key
-            && self.config.portrait_pack == pack
-            && self.config.portrait_model == model
-        {
+        let seat = self.seat();
+        let o = self.config.member_mut(seat);
+        if o.art_set == key && o.portrait_pack == pack && o.portrait_model == model {
             cx.notify();
             return;
         }
-        let previous_gender = self.founder_gender();
-        self.config.art_set = key.into();
-        self.config.portrait_pack = pack;
-        self.config.portrait_model = model;
+        o.art_set = key.into();
+        o.portrait_pack = pack;
+        o.portrait_model = model;
         if let Some(gender) = gender {
-            if gender == Gender::Female || previous_gender == Some(Gender::Female) {
-                let name = name_generator::given_name(gender, &self.config.forename);
-                self.set_name(NameField::Given, name, window, cx);
+            let female = gender == Gender::Female;
+            if o.female != female {
+                o.female = female;
+                let name = name_generator::given_name(gender, &o.forename);
+                match &self.officer_editor {
+                    Some(e) => e.names[1].update(cx, |input, cx| input.set_value(name, window, cx)),
+                    None => o.forename = name.into(),
+                }
             }
-            if let Cow::Owned(title) = name_generator::faction_title(&self.config.sect_name, gender)
+            // The founder leads the faction, whose title follows their gender.
+            if seat == Seat::Founder
+                && let Cow::Owned(title) =
+                    name_generator::faction_title(&self.config.sect_name, gender)
                 && title.chars().count() <= 64
             {
-                self.set_name(NameField::Faction, title, window, cx);
+                self.fields[0].update(cx, |input, cx| input.set_value(title, window, cx));
             }
         }
         self.edited(cx);
     }
 
     fn edited(&mut self, cx: &mut Context<Self>) {
+        if self.popup_undoable() {
+            let state = self.popup_state();
+            if self.popup_history.last().map(|(last, _)| last) != Some(&state) {
+                self.popup_history.push((state, self.config.clone()));
+            }
+        }
         self.exported = None;
         self.export_status = None;
+        // The Roster's characters live in the officer library; every edit goes there.
+        // An edit can add an officer or change a portrait pack; load any gallery it needs.
+        self.refresh_galleries(cx);
         cx.notify();
     }
 
@@ -1437,19 +1603,17 @@ impl Editor {
                         div()
                             .flex_1()
                             .min_w_0()
-                            .child(Input::new(&self.fields[index + 3]).w_full()),
+                            .child(Input::new(&self.fields[index + 1]).w_full()),
                     ),
             )
     }
 
-    fn name_field(&self, field: NameField, cx: &mut Context<Self>) -> Div {
-        let label = field.label();
-        let needs_portrait = matches!(field, NameField::Given) && self.founder_gender().is_none();
+    fn faction_name_field(&self, cx: &mut Context<Self>) -> Div {
         col()
             .flex_1()
             .min_w_0()
             .gap_2()
-            .child(caption(label))
+            .child(caption("Faction name"))
             .child(
                 row_ui()
                     .items_center()
@@ -1458,51 +1622,27 @@ impl Editor {
                         div()
                             .flex_1()
                             .min_w_0()
-                            .child(Input::new(&self.fields[field as usize]).w_full()),
+                            .child(Input::new(&self.fields[0]).w_full()),
                     )
                     .child(
-                        Button::new(("reroll-name", field as usize))
+                        Button::new("reroll-faction-name")
                             .outline()
                             .compact()
                             .label("Reroll")
-                            .disabled(needs_portrait)
-                            .tooltip(if needs_portrait {
-                                "Choose a founder portrait to match the given name".into()
-                            } else {
-                                format!("Randomize {}", label.to_ascii_lowercase())
-                            })
-                            .on_click(cx.listener(move |this, _, window, cx| {
-                                this.reroll_name(field, window, cx)
+                            .tooltip("Randomize faction name")
+                            .on_click(cx.listener(|this, _, window, cx| {
+                                let current = this.fields[0].read(cx).value();
+                                let next = name_generator::faction_name(
+                                    this.config.variant,
+                                    Some(this.founder_gender()),
+                                    &current,
+                                );
+                                this.fields[0]
+                                    .update(cx, |input, cx| input.set_value(next, window, cx));
+                                this.edited(cx);
                             })),
                     ),
             )
-    }
-
-    fn reroll_name(&mut self, field: NameField, window: &mut Window, cx: &mut Context<Self>) {
-        let current = self.fields[field as usize].read(cx).value();
-        let gender = self.founder_gender();
-        let next = match field {
-            NameField::Faction => {
-                name_generator::faction_name(self.config.variant, gender, &current)
-            }
-            NameField::Family => name_generator::family_name(&current).into(),
-            NameField::Given => {
-                let Some(gender) = gender else { return };
-                name_generator::given_name(gender, &current).into()
-            }
-        };
-        self.set_name(field, next, window, cx);
-        self.edited(cx);
-    }
-
-    fn set_name(
-        &self,
-        field: NameField,
-        value: impl Into<SharedString>,
-        window: &mut Window,
-        cx: &mut Context<Self>,
-    ) {
-        self.fields[field as usize].update(cx, |input, cx| input.set_value(value, window, cx));
     }
 
     fn rail(&self, cx: &mut Context<Self>) -> Stateful<Div> {
@@ -1568,11 +1708,34 @@ impl Editor {
                             )
                             .child(title)
                             .on_click(cx.listener(move |this, _, window, cx| {
-                                this.change_page(page, window, cx)
+                                this.leave_character(Leave::To(page), window, cx)
                             }))
                     })),
             )
             .child(div().flex_1())
+            // The officer library is shared by every project, so it sits apart from the
+            // project's own pages, at the bottom of the upper half.
+            .child(
+                col().px_3().pb_3().child(
+                    control("nav-officer-library", self.page == Page::Library)
+                        .h(ui_length(43.))
+                        .w_full()
+                        .justify_start()
+                        .gap_3()
+                        .px_3()
+                        .child(
+                            div()
+                                .w(ui_length(16.))
+                                .flex_shrink_0()
+                                .text_color(rgb(MUTED))
+                                .child("☰"),
+                        )
+                        .child("Officer Library")
+                        .on_click(cx.listener(|this, _, window, cx| {
+                            this.leave_character(Leave::To(Page::Library), window, cx);
+                        })),
+                ),
+            )
             .child(
                 col()
                     .gap_2()
@@ -1607,12 +1770,12 @@ impl Editor {
     }
 
     fn update_notice(&self, cx: &mut Context<Self>) -> Option<AnyElement> {
-        #[cfg(not(windows))]
+        #[cfg(not(any(windows, target_os = "macos")))]
         {
             let _ = cx;
             None
         }
-        #[cfg(windows)]
+        #[cfg(any(windows, target_os = "macos"))]
         {
             let status = match &self.update_status {
                 updater::Status::Available(update) => {
@@ -1627,9 +1790,26 @@ impl Editor {
                 updater::Status::Downloading => {
                     return Some(body("Downloading update…").into_any_element());
                 }
+                #[cfg(windows)]
                 updater::Status::Ready => {
                     return Some(
                         notice("Update installs when you close Sect Forge.", JADE)
+                            .into_any_element(),
+                    );
+                }
+                #[cfg(target_os = "macos")]
+                updater::Status::Ready => {
+                    return Some(
+                        col()
+                            .gap_1()
+                            .child(notice("Update is ready to install.", JADE))
+                            .child(
+                                Button::new("restart-after-update")
+                                    .small()
+                                    .outline()
+                                    .label("Quit to install")
+                                    .on_click(|_, _, cx| cx.quit()),
+                            )
                             .into_any_element(),
                     );
                 }
@@ -1666,7 +1846,7 @@ impl Editor {
         }
     }
 
-    #[cfg(windows)]
+    #[cfg(any(windows, target_os = "macos"))]
     fn check_for_update(&mut self, cx: &mut Context<Self>) {
         if !matches!(
             self.update_status,
@@ -1693,7 +1873,7 @@ impl Editor {
         cx.notify();
     }
 
-    #[cfg(windows)]
+    #[cfg(any(windows, target_os = "macos"))]
     fn stage_update(&mut self, update: Arc<updater::Update>, cx: &mut Context<Self>) {
         if !matches!(self.update_status, updater::Status::Available(_)) {
             return;
@@ -1732,7 +1912,7 @@ impl Editor {
             .child(row_ui().gap_6().items_start().when(stacked, |row| row.flex_col())
                 .child(col().flex_1().min_w_0().gap_5().when(stacked, |col| col.w_full().flex_none())
                     .child(panel().gap_4().child(self.heading("Banner", 30.))
-                        .child(self.name_field(NameField::Faction, cx))
+                        .child(self.faction_name_field(cx))
                         .child(row_ui().gap_4().child(self.colour_field(0, "Primary colour")).child(self.colour_field(1, "Secondary colour")))
                         .child(row_ui().gap_2().items_center().flex_wrap()
                             .children([("A34434","D3AD6C"), ("326151","D2BA78"), ("34496D","D0D7DD"), ("644F73","CEADD4"), ("3E422C","B4AF75")].map(|(primary, secondary)| {
@@ -1876,7 +2056,11 @@ impl Editor {
                     .child(
                         div()
                             .text_size(ui_length(14.))
-                            .child(format!("{} {}", self.config.surname, self.config.forename)),
+                            .child(if self.config.founder_pending {
+                                "No founder yet".to_owned()
+                            } else {
+                                self.config.founder.name()
+                            }),
                     )
                     .child(body(format!(
                         "{place}  ·  {}",
@@ -1938,243 +2122,274 @@ impl Editor {
             }))
     }
 
+    /// Remembers where the list is before a card opens the character screen.
+    fn remember_list_place(&mut self, cx: &mut Context<Self>) {
+        self.list_place = Some(ListPlace {
+            workspace: self.workspace_scroll.offset(),
+            results: self.results_scroll.offset(),
+            results_page: self.results_page,
+            query: self.search.read(cx).value().to_string(),
+        });
+    }
+
+    /// Puts the list back where it was when the character screen opened: the same search,
+    /// results page and scroll position.
+    fn restore_list_place(&mut self, window: &mut Window, cx: &mut Context<Self>) {
+        let Some(place) = self.list_place.take() else {
+            return;
+        };
+        self.search
+            .update(cx, |input, cx| input.set_value(place.query, window, cx));
+        // Changing the search text resets the results page and scroll once its event
+        // arrives, so put them back after that.
+        cx.defer_in(window, move |this, _, cx| {
+            this.set_results_page(place.results_page);
+            this.workspace_scroll.set_offset(place.workspace);
+            this.results_scroll.set_offset(place.results);
+            cx.notify();
+        });
+    }
+
     fn return_to_officers(&mut self, window: &mut Window, cx: &mut Context<Self>) {
+        if self.library_edit.is_some() {
+            self.end_library_edit(cx);
+            if self.page == Page::Library {
+                self.open_officer_library(window, cx);
+                self.restore_list_place(window, cx);
+                return;
+            }
+            // A library officer viewed from the Roster's library list goes back to the Roster.
+        }
         if self.officer_editor.take().is_some() {
             self.restore_portrait_source(cx);
         }
         self.court_view = CourtView::Roster;
         self.officer_notice = None;
         self.clear_search(window, cx);
+        self.restore_list_place(window, cx);
         self.motion += 1;
+        // The roster shows every officer's portrait.
+        self.refresh_galleries(cx);
         cx.notify();
     }
 
     fn in_character_editor(&self) -> bool {
-        self.page == Page::Founder || (self.page == Page::Officers && self.officer_editor.is_some())
+        (matches!(self.page, Page::Officers | Page::Library) && self.officer_editor.is_some())
+    }
+
+    /// A library preview opened from the Roster is read-only.
+    fn character_read_only(&self) -> bool {
+        self.page == Page::Officers && self.library_edit.is_some()
+    }
+
+    /// The open project, even while a library officer is on the character screen.
+    fn project_config(&self) -> &Config {
+        self.library_edit
+            .as_ref()
+            .map_or(&self.config, |(_, project)| project)
+    }
+
+    /// Opens a saved officer from the library on the character screen. The real project
+    /// is set aside, untouched, until editing ends.
+    fn edit_saved_officer(&mut self, id: uuid::Uuid, window: &mut Window, cx: &mut Context<Self>) {
+        let Some(saved) = self.saved_officers.get(id) else {
+            return;
+        };
+        let officer = saved.clone();
+        self.edit_library_officer(id, officer, window, cx);
+    }
+
+    /// Starts a new officer in the library and opens it on the character screen.
+    fn create_saved_officer(&mut self, window: &mut Window, cx: &mut Context<Self>) {
+        let id = uuid::Uuid::new_v4();
+        self.edit_library_officer(id, founder_options::new_officer(id), window, cx);
+    }
+
+    fn edit_library_officer(
+        &mut self,
+        id: uuid::Uuid,
+        mut officer: crate::config::Officer,
+        window: &mut Window,
+        cx: &mut Context<Self>,
+    ) {
+        officer.library_id = Some(id);
+        self.end_library_edit(cx);
+        let mut stand_in = self.config.clone();
+        stand_in.officers = vec![officer];
+        stand_in.relationships.clear();
+        stand_in.historical_officers.clear();
+        let project = std::mem::replace(&mut self.config, stand_in);
+        self.library_edit = Some((id, project));
+        self.edit_officer(Seat::Court(0), window, cx);
+    }
+
+    /// Ends a library edit, putting the real project back.
+    fn end_library_edit(&mut self, cx: &mut Context<Self>) {
+        let Some((_, project)) = self.library_edit.take() else {
+            return;
+        };
+        self.officer_editor = None;
+        self.config = project;
+        self.restore_portrait_source(cx);
+        cx.notify();
     }
 
     fn character_tab(&self) -> CharacterTab {
         self.officer_editor
             .as_ref()
-            .map_or(self.founder_tab, |editor| editor.tab)
+            .map_or(CharacterTab::Identity, |editor| editor.tab)
     }
 
     fn in_character_catalog(&self) -> bool {
         self.page == Page::Relationships
+            || self.page == Page::Library
             || (self.page == Page::Officers && self.court_view != CourtView::Roster)
+            // The Roster's two lists each scroll on their own under fixed headers.
+            || (self.page == Page::Officers && self.officer_editor.is_none())
             || (self.in_character_editor() && self.character_tab() != CharacterTab::Identity)
     }
 
-    fn character_editor(&self, window: &mut Window, cx: &mut Context<Self>) -> AnyElement {
-        let tabs = [
-            (CharacterTab::Identity, "Personal details"),
-            (CharacterTab::Career, "Career"),
-            (CharacterTab::Portrait, "Portrait"),
-            (CharacterTab::Traits, "Traits"),
-            (CharacterTab::Loadout, "Equipment"),
-            (CharacterTab::Skills, "Skill tree"),
-        ];
+    fn character_editor(&self, _window: &mut Window, cx: &mut Context<Self>) -> AnyElement {
         let officer = self.officer_editor.as_ref();
-        let selected_tab = self.character_tab();
         let catalog = self.in_character_catalog();
         let mut view = if catalog {
             self.catalog_column().w_full().gap_2()
         } else {
             col().gap_5()
         };
-        if let Some(e) = officer {
-            let o = &self.config.officers[e.index];
-            view = view.child(
+        view = view
+            .child(
                 row_ui()
+                    .gap_2()
                     .items_center()
-                    .gap_3()
-                    .child(
-                        control("back-to-officers", false)
-                            .child("← Starting officers")
-                            .on_click(cx.listener(|s, _, window, cx| {
-                                s.return_to_officers(window, cx);
-                            })),
-                    )
-                    .child(self.heading(format!("{} {}", o.surname, o.forename), 28.)),
-            );
-        } else if catalog {
-            view = view.child(self.heading(
-                format!("Founder · {} {}", self.config.surname, self.config.forename),
-                24.,
-            ));
-        } else {
-            view = view.child(self.header(
-                "Founding leader",
-                "Set your founder’s age, class, appearance, traits and starting equipment.",
-            ));
-        }
-        view.child(
-            row_ui()
-                .gap_2()
-                .flex_wrap()
-                .pt_1()
-                .pb_3()
-                .flex_shrink_0()
-                .border_b_1()
-                .border_color(rgb(LINE))
-                .children(tabs.map(|(tab, title)| {
-                    let text = if tab == CharacterTab::Traits {
-                        format!("Traits · {}", self.character().starting_traits.len())
-                    } else {
-                        title.into()
-                    };
-                    control(title, selected_tab == tab)
-                        .child(text)
-                        .on_click(cx.listener(move |this, _, window, cx| {
-                            match this.officer_editor.as_mut() {
-                                Some(editor) => editor.tab = tab,
-                                None => this.founder_tab = tab,
-                            }
-                            this.clear_search(window, cx);
-                            this.skill_node = None;
-                            this.motion += 1;
-                            cx.notify();
-                        }))
-                })),
-        )
-        .child(match selected_tab {
-            CharacterTab::Identity => match officer {
-                Some(e) => self.officer_details(e, cx),
-                None => self.founder_identity(cx),
-            }
-            .into_any_element(),
-            CharacterTab::Portrait => self.portraits(cx),
-            CharacterTab::Traits => self.traits(window, cx),
-            CharacterTab::Loadout => self.equipment(window, cx),
-            CharacterTab::Career => self.career_picker(window, cx),
-            CharacterTab::Skills => self.skill_editor(window, cx),
-        })
-        .into_any_element()
-    }
-
-    fn founder_identity(&self, cx: &mut Context<Self>) -> Div {
-        panel()
-            .gap_5()
-            .child(
-                row_ui()
-                    .gap_4()
-                    .child(self.name_field(NameField::Family, cx))
-                    .child(self.name_field(NameField::Given, cx)),
-            )
-            .child(
-                col()
-                    .gap_2()
-                    .child(caption("Character title"))
-                    .child(Input::new(&self.founder_title).w_full())
-                    .child(body("Shown on campaign selection and loading screens.")),
-            )
-            .child(self.toggle(
-                "legendary-founder",
-                "Legendary founder",
-                "Marks the founder as unique and boosts their default primary attribute. The game grants the Legendary badge at a current attribute of 100 or more.",
-                self.config.legendary_founder,
-                |editor, _| editor.config.legendary_founder = !editor.config.legendary_founder,
-                cx,
-            ))
-            .child(self.attribute_fields(
-                &self.attribute_inputs,
-                None,
-                self.config.legendary_founder,
-            ))
-            .child(
-                col()
-                    .gap_2()
-                    .child(caption(format!(
-                        "Starting age · {MIN_FOUNDER_AGE}–{MAX_FOUNDER_AGE}"
-                    )))
-                    .child(
-                        row_ui()
-                            .id("founder-age")
-                            .items_center()
-                            .gap_1()
-                            .w(px(152.))
-                            .on_key_down(cx.listener(
-                                |this, event: &gpui::KeyDownEvent, window, cx| {
-                                    let step = match event.keystroke.key.as_str() {
-                                        "up" => 1,
-                                        "down" => -1,
-                                        _ => return,
-                                    };
-                                    this.step_founder_age(step, window, cx);
-                                    cx.stop_propagation();
-                                },
-                            ))
-                            .child(self.age_step_button(-1, cx))
-                            .child(
-                                div()
-                                    .flex_1()
-                                    .min_w_0()
-                                    .child(Input::new(&self.founder_age).w_full()),
+                    .justify_between()
+                    .when(officer.is_some(), |row| {
+                        row.child(
+                            control("back-to-officers", false)
+                                .child(if self.page == Page::Library {
+                                    "← Officer Library"
+                                } else {
+                                    "← Roster"
+                                })
+                                .on_click(cx.listener(|s, _, window, cx| {
+                                    s.leave_character(Leave::Back, window, cx);
+                                })),
+                        )
+                    })
+                    .when_some(
+                        officer.filter(|_| !self.character_read_only()),
+                        |row, editor| {
+                            let seat = editor.seat;
+                            let editing_library = self.library_edit.is_some();
+                            row.child(
+                                row_ui()
+                                    .gap_2()
+                                    .flex_wrap()
+                                    .when(
+                                        !editing_library && self.can_update_from_library(seat),
+                                        |actions| {
+                                            actions.child(
+                                                control("update-from-library", false)
+                                                    .child("Update from library")
+                                                    .on_click(cx.listener(
+                                                        move |s, _, window, cx| {
+                                                            s.update_from_library(seat, window, cx);
+                                                        },
+                                                    )),
+                                            )
+                                        },
+                                    )
+                                    .child(
+                                        control("save-to-library", false)
+                                            .child(if editing_library {
+                                                "Save officer"
+                                            } else {
+                                                "Save to library"
+                                            })
+                                            .on_click(cx.listener(move |s, _, window, cx| {
+                                                let message =
+                                                    match s.save_character_to_library(seat) {
+                                                        Ok(message) => {
+                                                            if editing_library {
+                                                                s.mark_character_unchanged();
+                                                            }
+                                                            cx.notify();
+                                                            message
+                                                        }
+                                                        Err(error) => format!("{error:#}"),
+                                                    };
+                                                window.push_notification(message, cx);
+                                            })),
+                                    )
+                                    .child(
+                                        control("reset-character", false).child("Reset").on_click(
+                                            cx.listener(|s, _, window, cx| {
+                                                s.reset_character(window, cx);
+                                            }),
+                                        ),
+                                    ),
                             )
-                            .child(self.age_step_button(1, cx)),
+                        },
                     ),
             )
-            .child(self.class_picker(cx))
-            .child(
-                row_ui().child(
-                    Button::new("save-founder-to-library")
-                        .label("Save to officer library")
-                        .on_click(cx.listener(|s, _, _, cx| s.save_to_officer_library(None, cx))),
-                ),
-            )
+            .child(self.character_sheet(cx));
+        // Personal details, career, portrait, traits and equipment all open in popups from
+        // the character sheet, so nothing shows below it.
+        view.into_any_element()
     }
 
+    /// Compact class buttons for the character sheet header, beside the class title.
     fn class_picker(&self, cx: &mut Context<Self>) -> Div {
-        col().gap_2().child(caption("Character class")).child(
-            row_ui()
-                .gap_2()
-                .flex_wrap()
-                .children(CLASSES.map(|(class, name, _, tone)| {
-                    control(class, self.character().subtype == class)
-                        .gap_2()
-                        .child(dot(tone, 8.))
-                        .child(name)
-                        .on_click(cx.listener(move |this, _, _, cx| {
-                            this.character_mut().subtype = class.into();
-                            this.remove_incompatible_equipment();
-                            this.set_results_page(0);
-                            this.edited(cx);
-                        }))
-                })),
-        )
-    }
-
-    fn age_step_button(&self, step: i8, cx: &mut Context<Self>) -> Button {
-        let (id, tooltip, sign, limit) = if step < 0 {
-            ("younger", "Decrease age", "−", MIN_FOUNDER_AGE)
-        } else {
-            ("older", "Increase age", "+", MAX_FOUNDER_AGE)
-        };
-        let disabled = self.config.founder_age == limit;
-        Button::new(id)
-            .w(ui_length(36.))
-            .disabled(disabled)
-            .tooltip(tooltip)
-            .child(
-                div()
-                    .text_size(ui_length(20.))
-                    .line_height(relative(1.))
-                    .text_color(rgb(if disabled { MUTED } else { PAPER }))
-                    .child(sign),
-            )
-            .on_click(
-                cx.listener(move |this, _, window, cx| this.step_founder_age(step, window, cx)),
-            )
-    }
-
-    fn step_founder_age(&mut self, step: i8, window: &mut Window, cx: &mut Context<Self>) {
-        let age = self
-            .config
-            .founder_age
-            .saturating_add_signed(step)
-            .clamp(MIN_FOUNDER_AGE, MAX_FOUNDER_AGE);
-        self.founder_age
-            .update(cx, |input, cx| input.set_value(age.to_string(), window, cx));
+        row_ui()
+            .gap_1()
+            .flex_wrap()
+            .children(CLASSES.map(|(class, name, _, tone)| {
+                let selected = self.character().subtype == class;
+                control(class, selected)
+                    // Focus returns to the clicked button when the confirmation closes, so a
+                    // focus border would make a cancelled class look chosen. Only the
+                    // character's actual class is highlighted.
+                    .focus(move |style| {
+                        style.border_color(rgb(if selected { 0x806742 } else { LINE }))
+                    })
+                    .h(ui_length(22.))
+                    .px_2()
+                    .gap_1()
+                    .text_size(ui_length(11.))
+                    .child(dot(tone, 7.))
+                    .child(name)
+                    .on_click(cx.listener(move |this, _, window, cx| {
+                        if this.character().subtype == class {
+                            return;
+                        }
+                        // Changing class drops equipment the new class can't use, so ask first.
+                        let editor = cx.weak_entity();
+                        window.open_dialog(cx, move |dialog, _, _| {
+                            let editor = editor.clone();
+                            dialog
+                                .title("Change class?")
+                                .child(body(
+                                    "Changing class will also remove some equipped items not \
+                                     available for the new class. Proceed?",
+                                ))
+                                .confirm()
+                                .button_props(
+                                    gpui_component::dialog::DialogButtonProps::default()
+                                        .ok_text("Proceed")
+                                        .cancel_text("Cancel"),
+                                )
+                                .on_ok(move |_, _, cx| {
+                                    let _ = editor.update(cx, |this, cx| {
+                                        this.character_mut().subtype = class.into();
+                                        this.remove_incompatible_equipment();
+                                        this.set_results_page(0);
+                                        this.edited(cx);
+                                    });
+                                    true
+                                })
+                        });
+                    }))
+            }))
     }
 
     fn portraits(&self, cx: &mut Context<Self>) -> AnyElement {
@@ -2260,103 +2475,150 @@ impl Editor {
             .then(|| gallery.find(&self.character().art_set))
             .flatten()
             .map(|p| p.key.as_str());
-        let matches = gallery.tiles(self.portrait_filter, &query, selected);
+        let matches = gallery.tiles(&self.portrait_filters, &query, selected);
         let page = self.catalog_page(Catalog::Portraits, matches.len());
         let visible = &matches[page.range()];
+        // The side panel keeps the selected portrait for comparison; hovering enlarges tiles in place.
         let preview = self
-            .hovered_portrait
-            .and_then(|index| visible.get(index).copied())
-            .or_else(|| self.inspecting.as_ref().and_then(|key| gallery.find(key)))
+            .inspecting
+            .as_ref()
+            .and_then(|key| gallery.find(key))
             .map(|item| (item, gallery, Some(item.key.as_str()) == selected))
             .or_else(|| {
                 self.assigned_portrait(self.character())
                     .map(|(item, gallery)| (item, gallery, true))
             });
-        let portraits = visible
-            .iter()
-            .map(|&item| {
-                let key = item.key.clone();
-                let label = item.label.clone();
-                let current = Some(item.key.as_str()) == selected;
-                let from = self.source.clone();
-                let playable = item.can_export && gallery.complete(item);
-                let gender = Gender::from_label(item.gender);
-                let tile = control(format!("portrait-{key}"), current)
-                    .w_full()
-                    .h(px(110. + 50. * self.text_size.factor()))
-                    .p_0()
-                    .flex_col()
-                    .justify_start()
-                    .gap_0()
-                    .overflow_hidden()
-                    .child(
-                        div()
-                            .w_full()
-                            .h(px(110.))
-                            .bg(rgb(INK))
-                            .flex()
-                            .items_center()
-                            .justify_center()
-                            .child(picture(gallery.image(item, None), "◇", ObjectFit::Contain)),
-                    )
-                    .child(
-                        col()
-                            .w_full()
-                            .px_2()
-                            .py_1()
-                            .gap_0()
-                            .items_start()
-                            .child(
-                                div()
-                                    .w_full()
-                                    .truncate()
-                                    .text_size(ui_length(12.))
-                                    .child(label),
-                            )
-                            .child(
-                                div()
-                                    .text_size(ui_length(10.))
-                                    .text_color(rgb(if current { GOLD } else { MUTED }))
-                                    .child(if current {
-                                        "Selected"
-                                    } else {
-                                        gallery.detail(item)
-                                    }),
-                            ),
-                    )
-                    .on_click(cx.listener(move |this, _, window, cx| {
-                        if playable {
-                            this.inspecting = None;
-                            this.choose_founder(&key, from.clone(), gender, window, cx);
-                        } else {
-                            this.inspecting = Some(key.clone());
-                            cx.notify();
-                        }
-                    }));
-                col().w(ui_length(138.)).child(tile)
-            })
-            .collect::<Vec<_>>();
-        let previous_hover = self.hovered_portrait;
+        let tile_size = self
+            .preview_size
+            .unwrap_or_else(|| size(px(270.), px(400.)));
+        let portraits =
+            visible
+                .iter()
+                .enumerate()
+                .map(|(index, &item)| {
+                    // Tiles away from the visible area are plain boxes of the same size, so
+                    // each frame lays out only a few dozen full tiles.
+                    if !self.portrait_window.contains(&index) {
+                        return div()
+                            .w(tile_size.width)
+                            .h(tile_size.height)
+                            .flex_shrink_0()
+                            .rounded(px(5.))
+                            .bg(rgb(CARD))
+                            .into_any_element();
+                    }
+                    let key = item.key.clone();
+                    let label = item.label.clone();
+                    let current = Some(item.key.as_str()) == selected;
+                    let from = self.source.clone();
+                    let playable = item.can_export && gallery.complete(item);
+                    let gender = Gender::from_label(item.gender);
+                    let status = if current {
+                        "Selected"
+                    } else if playable {
+                        "Click to select"
+                    } else {
+                        gallery.detail(item)
+                    };
+                    let details = [Some(item.gender), item.class(), Some(status)]
+                        .into_iter()
+                        .flatten()
+                        .collect::<Vec<_>>()
+                        .join(" · ");
+                    // Each tile mirrors the selected portrait panel, at the same size.
+                    control(format!("portrait-{key}"), current)
+                        .w(tile_size.width)
+                        .h(tile_size.height)
+                        .flex_shrink_0()
+                        .p_0()
+                        .flex_col()
+                        .items_start()
+                        .justify_start()
+                        .gap_0()
+                        .overflow_hidden()
+                        .child(
+                            div()
+                                .relative()
+                                .min_h_0()
+                                .flex_1()
+                                .w_full()
+                                .overflow_hidden()
+                                .bg(rgb(INK))
+                                // The plain picture is composed once and shared with earlier
+                                // views; the selected panel shows the current armour.
+                                .child(div().absolute().inset_0().size_full().flex().child(
+                                    picture(gallery.image(item, None), "◇", ObjectFit::Contain),
+                                )),
+                        )
+                        .child(
+                            col()
+                                .w_full()
+                                .flex_shrink_0()
+                                .p_3()
+                                .gap_1()
+                                .child(self.heading(label, 23.))
+                                .child(caption(details).text_color(rgb(if current {
+                                    GOLD
+                                } else {
+                                    MUTED
+                                }))),
+                        )
+                        .on_click(cx.listener(move |this, _, window, cx| {
+                            if playable {
+                                this.inspecting = None;
+                                this.choose_portrait(&key, from.clone(), gender, window, cx);
+                            } else {
+                                this.inspecting = Some(key.clone());
+                                cx.notify();
+                            }
+                        }))
+                        .into_any_element()
+                })
+                .collect::<Vec<_>>();
+        let previous_window = self.portrait_window.clone();
         let editor = cx.weak_entity();
+        // Opening the popup scrolls to the selected portrait.
+        let reveal = lazy_cards::reveal_selection(
+            self.reveal_passes,
+            visible
+                .iter()
+                .position(|item| Some(item.key.as_str()) == selected),
+            self.results_scroll.clone(),
+            cx,
+        );
         let grid = row_ui()
-            .gap_2()
+            .gap_3()
             .flex_wrap()
             .children(portraits)
             .on_children_prepainted(move |tiles, window, cx| {
-                // Use the clipped, scrolled tile bounds so the preview also follows a stationary pointer.
-                let pointer = window.mouse_position();
-                let hovered = if window.is_window_hovered()
-                    && window.content_mask().bounds.contains(&pointer)
-                {
-                    tiles.iter().position(|bounds| bounds.contains(&pointer))
-                } else {
-                    None
+                reveal(&tiles, window, cx);
+                let viewport = window.content_mask().bounds;
+                let within = |screens: f32| {
+                    let reach = viewport.size.height * screens;
+                    let near = |bounds: &Bounds<Pixels>| {
+                        bounds.bottom() >= viewport.top() - reach
+                            && bounds.top() <= viewport.bottom() + reach
+                    };
+                    tiles
+                        .iter()
+                        .position(near)
+                        .map(|first| first..tiles.iter().rposition(near).unwrap_or(first) + 1)
                 };
-                if hovered != previous_hover {
+                // Render tiles within 1.5 screens of the view, but only move that range once
+                // the view comes within half a screen of its edge. Most scroll frames then
+                // need no update and no re-render.
+                let needed = within(0.5);
+                let covered = needed.as_ref().is_none_or(|needed| {
+                    previous_window.start <= needed.start && needed.end <= previous_window.end
+                });
+                if !covered {
+                    let window_range =
+                        within(1.5).unwrap_or_else(|| 0..PORTRAIT_WINDOW.min(tiles.len()));
                     let editor = editor.clone();
+                    let window_range = window_range.clone();
                     cx.defer(move |cx| {
                         let _ = editor.update(cx, |editor, cx| {
-                            editor.hovered_portrait = hovered;
+                            editor.portrait_window = window_range;
                             cx.notify();
                         });
                     });
@@ -2371,16 +2633,17 @@ impl Editor {
                     .children(["All", "Male", "Female", "Unknown"].map(|filter| {
                         control(
                             format!("portrait-filter-{filter}"),
-                            self.portrait_filter == filter,
+                            self.portrait_filters.gender == filter,
                         )
                         .child(filter)
                         .on_click(cx.listener(move |this, _, _, cx| {
-                            this.portrait_filter = filter;
+                            this.portrait_filters.gender = filter;
                             this.set_results_page(0);
                             cx.notify();
                         }))
                     })),
             )
+            .child(self.portrait_filter_bar(cx))
             .when(self.officer_editor.is_some(), |view| {
                 view.child(
                     row_ui().child(
@@ -2414,7 +2677,7 @@ impl Editor {
                                 .child(grid)
                                 .when(matches.is_empty(), |element| {
                                     let message =
-                                        if query.is_empty() && self.portrait_filter == "All" {
+                                        if query.is_empty() && self.portrait_filters.is_default() {
                                             "This source has no complete character portraits."
                                         } else {
                                             "No portraits match this search."
@@ -2426,6 +2689,29 @@ impl Editor {
                     .child(self.portrait_preview(preview, cx)),
             )
             .into_any_element()
+    }
+
+    /// Records the selected portrait panel's size after layout.
+    fn preview_size_probe(&self, cx: &mut Context<Self>) -> impl IntoElement {
+        let editor = cx.weak_entity();
+        let known = self.preview_size;
+        canvas(
+            move |bounds, _, cx| {
+                if known != Some(bounds.size) {
+                    let editor = editor.clone();
+                    cx.defer(move |cx| {
+                        let _ = editor.update(cx, |editor, cx| {
+                            editor.preview_size = Some(bounds.size);
+                            cx.notify();
+                        });
+                    });
+                }
+            },
+            |_, _, _, _| {},
+        )
+        .absolute()
+        .inset_0()
+        .size_full()
     }
 
     fn portrait_preview(
@@ -2441,13 +2727,15 @@ impl Editor {
             .max_h(px(560.))
             .flex_shrink_0()
             .p_0()
-            .overflow_hidden();
+            .overflow_hidden()
+            .relative()
+            .child(self.preview_size_probe(cx));
         let Some((item, gallery, selected)) = preview else {
             return frame
                 .items_center()
                 .justify_center()
                 .p_3()
-                .child(body("Hover over a portrait to preview it."));
+                .child(body("Select a portrait to preview it here."));
         };
         let armour = self
             .character()
@@ -2526,7 +2814,7 @@ impl Editor {
                                             .on_click(
                                                 cx.listener(move |this, _, window, cx| {
                                                     this.inspecting = None;
-                                                    this.choose_founder(
+                                                    this.choose_portrait(
                                                         &key,
                                                         source.clone(),
                                                         Some(model),
@@ -2650,7 +2938,14 @@ impl Editor {
                 },
             );
             let key = key.clone();
+            let card = item.map(|_| {
+                hover_card::HoverCard::new(
+                    cx.weak_entity(),
+                    hover_card::Subject::Trait(key.clone()),
+                )
+            });
             control(format!("remove-{key}"), true)
+                .when_some(card, |chip, card| chip.tooltip(card.builder()))
                 .gap_2()
                 .child(div().size(px(22.)).child(picture(
                     item.and_then(|t| self.catalog_art(t.icon_source, t.icon.as_deref()?)),
@@ -2692,14 +2987,26 @@ impl Editor {
                             }))
                     })))
             .child(self.pagination(Catalog::Traits, page, cx))
-            .child(self.catalog_results(Catalog::Traits, col().gap_3()
-                .when(self.trait_view == CatalogView::Grid, |grid| grid.grid().grid_cols(columns))
-                .children(entries[page.range()].iter().map(|item| self.trait_card(item, traits, cx)))
+            .child(self.catalog_results(Catalog::Traits, col().gap_2()
+                .when(self.trait_view == CatalogView::Grid, |grid| grid.grid().grid_cols(columns).items_start())
+                .children(entries[page.range()].iter().enumerate().map(|(index, item)| {
+                    if self.trait_cards.shows(index) {
+                        self.trait_card(item, traits, cx)
+                    } else {
+                        self.trait_placeholder(item)
+                    }
+                }))
+                .on_children_prepainted(self.trait_cards.track(
+                    entries[page.range()].iter().map(|item| item.key.clone()).collect(),
+                    |editor| &mut editor.trait_cards,
+                    cx,
+                ))
             .when(entries.is_empty(), |element| element.child(notice("No matching traits.", MUTED)))
             ))
             .into_any_element()
     }
 
+    /// A trait card, laid out like the career cards. Only its button adds or removes it.
     fn trait_card(&self, item: &Trait, traits: &[Trait], cx: &mut Context<Self>) -> Stateful<Div> {
         let selected = self.character().starting_traits.contains(&item.key);
         let family = self.config.character_family();
@@ -2710,7 +3017,8 @@ impl Editor {
             self.historical_donor()
                 .map_or(&[][..], game::historical_builds::Build::traits),
         );
-        let can_add = self.character().starting_traits.len() < 3 && issue.is_none();
+        let full = self.character().starting_traits.len() >= 3;
+        let can_add = !full && issue.is_none();
         let classes: Vec<_> = CLASSES
             .iter()
             .filter(|(subtype, ..)| item.fits(family, subtype))
@@ -2734,104 +3042,250 @@ impl Editor {
             .icon
             .as_deref()
             .and_then(|path| self.catalog_art(item.icon_source, path));
-        let grid = self.trait_view == CatalogView::Grid;
-        let marker = if selected {
-            "✓"
-        } else if can_add {
-            "+"
-        } else {
-            ""
-        };
-        control(format!("trait-{key}"), selected)
-            .w_full()
-            .h_auto()
-            .p_3()
-            .items_start()
-            .justify_start()
-            .gap_3()
-            .when(grid, |card| card.flex_col())
+        panel()
+            .id(SharedString::from(format!("trait-{key}")))
+            .min_w_0()
+            .px_3()
+            .py_2()
+            .gap_2()
+            .when(selected, |card| card.border_color(rgb(GOLD)))
             .when(!selected && !can_add, |card| card.opacity(0.62))
             .child(
                 row_ui()
-                    .justify_between()
-                    .when(grid, |header| header.w_full())
+                    .min_w_0()
+                    .gap_3()
+                    .items_start()
                     .child(div().size(px(38.)).flex_shrink_0().child(picture(
                         icon,
                         "◇",
                         ObjectFit::Contain,
                     )))
-                    .when(grid, |header| {
-                        header.child(
-                            div()
-                                .text_color(rgb(GOLD))
-                                .text_size(ui_length(16.))
-                                .child(marker),
-                        )
-                    }),
-            )
-            .child(
-                col()
-                    .flex_1()
-                    .min_w_0()
-                    .gap_2()
-                    .when(grid, |content| content.w_full())
-                    .child(
-                        row_ui()
-                            .items_center()
-                            .gap_2()
-                            .flex_wrap()
-                            .child(item.title.clone())
-                            .child(caption(kind))
-                            .child(caption(access))
-                            .when_some(category, |heading, (_, label, tone)| {
-                                heading.child(caption(*label).text_color(rgb(*tone)))
-                            }),
-                    )
-                    .when_some(issue, |content, reason| {
-                        content.child(caption(reason).text_color(rgb(GOLD)))
-                    })
-                    .when(!item.description.is_empty(), |content| {
-                        content.child(body(item.description.clone()))
-                    })
                     .child(
                         col()
+                            .flex_1()
+                            .min_w_0()
                             .gap_1()
-                            .font_weight(gpui::FontWeight::NORMAL)
-                            .text_size(ui_length(12.))
-                            .text_color(rgb(PAPER))
-                            .children(item.effects.iter().map(|effect| {
-                                row_ui()
-                                    .gap_2()
-                                    .items_start()
-                                    .child(div().flex_shrink_0().text_color(rgb(GOLD)).child("•"))
-                                    .child(div().flex_1().min_w_0().child(effect.clone()))
-                            }))
-                            .when(item.effects.is_empty(), |effects| {
-                                effects.child(caption("No listed gameplay modifiers"))
-                            }),
+                            .child(
+                                body(item.title.clone())
+                                    .text_color(rgb(PAPER))
+                                    .font_weight(gpui::FontWeight::SEMIBOLD),
+                            )
+                            .child(row_ui().gap_2().flex_wrap().child(caption(kind)).when_some(
+                                category,
+                                |line, (_, label, tone)| {
+                                    line.child(caption(*label).text_color(rgb(*tone)))
+                                },
+                            )),
+                    )
+                    .child(
+                        Button::new("select-trait")
+                            .outline()
+                            .small()
+                            .compact()
+                            .selected(selected)
+                            .disabled(!selected && !can_add)
+                            .label(if selected { "Remove" } else { "Select" })
+                            .when(!selected && full && issue.is_none(), |button| {
+                                button.tooltip("Three traits are already selected")
+                            })
+                            .on_click(cx.listener(move |this, _, _, cx| {
+                                let traits = &mut this.character_mut().starting_traits;
+                                if let Some(at) = traits.iter().position(|item| item == &key) {
+                                    traits.remove(at);
+                                } else if traits.len() < 3 {
+                                    traits.push(key.clone());
+                                } else {
+                                    return;
+                                }
+                                this.edited(cx);
+                            })),
                     ),
             )
-            .when(!grid, |card| {
-                card.child(
-                    div()
-                        .flex_shrink_0()
-                        .text_color(rgb(GOLD))
-                        .text_size(ui_length(16.))
-                        .child(marker),
-                )
+            .child(caption(access))
+            .when_some(issue, |card, reason| {
+                card.child(caption(reason).text_color(rgb(GOLD)))
             })
-            .on_click(cx.listener(move |this, _, _, cx| {
-                if selected {
-                    this.character_mut()
-                        .starting_traits
-                        .retain(|item| item != &key);
-                } else if can_add {
-                    this.character_mut().starting_traits.push(key.clone());
-                } else {
-                    return;
+            .when(!item.description.is_empty(), |card| {
+                card.child(body(item.description.clone()))
+            })
+            .child(
+                col()
+                    .gap_1()
+                    .font_weight(gpui::FontWeight::NORMAL)
+                    .text_size(ui_length(12.))
+                    .text_color(rgb(PAPER))
+                    .children(item.effects.iter().map(|effect| {
+                        row_ui()
+                            .gap_2()
+                            .items_start()
+                            .child(div().flex_shrink_0().text_color(rgb(GOLD)).child("•"))
+                            .child(div().flex_1().min_w_0().child(effect.clone()))
+                    }))
+                    .when(item.effects.is_empty(), |effects| {
+                        effects.child(caption("No listed gameplay modifiers"))
+                    }),
+            )
+    }
+
+    /// An empty card with the measured (or estimated) height of a trait card.
+    fn trait_placeholder(&self, item: &Trait) -> Stateful<Div> {
+        let height = self.trait_cards.height(&item.key).unwrap_or_else(|| {
+            let factor = self.text_size.factor();
+            let width = self.trait_cards.width().unwrap_or(300. * factor);
+            let lines = |text: &str| lazy_cards::lines(text, width, factor);
+            let description = if item.description.is_empty() {
+                0.
+            } else {
+                lines(&item.description) * 20.
+            };
+            let effects = item
+                .effects
+                .iter()
+                .map(|effect| lines(effect) * 17.)
+                .sum::<f32>()
+                .max(17.);
+            (80. + description + effects) * factor
+        });
+        panel()
+            .id(SharedString::from(format!("trait-{}", item.key)))
+            .min_w_0()
+            .p_0()
+            .h(px(height))
+    }
+
+    /// The loading overlay's heading: what kind of work is running.
+    fn busy_title(&self) -> &'static str {
+        if self.exporting && !self.loading {
+            "Exporting"
+        } else {
+            "Loading"
+        }
+    }
+
+    /// What is loading right now, if anything, in words for the loading overlay.
+    fn busy_message(&self) -> Option<String> {
+        if self.exporting && !self.loading {
+            return Some(
+                self.export_status
+                    .clone()
+                    .unwrap_or_else(|| "Building the mod pack".into()),
+            );
+        }
+        if self.loading {
+            let stage = self
+                .load_stage
+                .lock()
+                .map(|s| s.clone())
+                .unwrap_or_default();
+            return Some(if stage.is_empty() {
+                "Reading the game files".into()
+            } else {
+                stage
+            });
+        }
+        if self.expanded_loading {
+            return Some("Loading the 190 Expanded map and characters".into());
+        }
+        if !self.pending_galleries.is_empty() {
+            return Some("Loading portraits".into());
+        }
+        if self
+            .relationship_editor
+            .rosters
+            .values()
+            .any(Option::is_none)
+        {
+            return Some("Reading historical characters".into());
+        }
+        None
+    }
+
+    /// Covers the window while anything loads, naming the step, so clicks can't start
+    /// more loading meanwhile.
+    fn busy_overlay(&mut self, cx: &mut Context<Self>) -> Option<Stateful<Div>> {
+        let message = self.busy_message()?;
+        // Redraw while visible so the step stays current.
+        if !self.load_ticker {
+            self.load_ticker = true;
+            cx.spawn(async move |entity, cx| {
+                loop {
+                    cx.background_executor()
+                        .timer(Duration::from_millis(200))
+                        .await;
+                    let busy = entity
+                        .update(cx, |editor, cx| {
+                            let busy = editor.busy_message().is_some();
+                            if !busy {
+                                editor.load_ticker = false;
+                            }
+                            cx.notify();
+                            busy
+                        })
+                        .unwrap_or(false);
+                    if !busy {
+                        break;
+                    }
                 }
-                this.edited(cx);
-            }))
+            })
+            .detach();
+        }
+        Some(
+            div()
+                .id("busy-overlay")
+                .absolute()
+                .inset_0()
+                .occlude()
+                .bg(rgba(0x000000c0))
+                .flex()
+                .items_center()
+                .justify_center()
+                .child(
+                    panel()
+                        .w(ui_length(420.))
+                        .p_5()
+                        .gap_3()
+                        .items_center()
+                        .child(self.heading(self.busy_title(), 24.))
+                        .child(body(message).text_center().text_color(rgb(PAPER)))
+                        .child(
+                            div()
+                                .w_full()
+                                .h(px(3.))
+                                .rounded(px(2.))
+                                .bg(rgb(LINE))
+                                .overflow_hidden()
+                                .child(
+                                    div()
+                                        .h_full()
+                                        .w(relative(0.3))
+                                        .bg(rgb(GOLD))
+                                        .with_animation(
+                                            "busy-bar",
+                                            Animation::new(Duration::from_millis(1200))
+                                                .repeat()
+                                                .with_easing(ease_in_out),
+                                            |bar, progress| bar.ml(relative(progress * 0.7)),
+                                        ),
+                                ),
+                        )
+                        .child(caption("Please wait — the app is busy.")),
+                ),
+        )
+    }
+
+    /// The edited character's starting equipment, including campaign defaults.
+    fn worn_equipment(&self) -> std::collections::BTreeMap<String, String> {
+        // The founder's defaults come from the faction leader's template, not a gendered one.
+        let gender = (self.seat() != Seat::Founder).then_some(self.member().female);
+        self.character_catalog()
+            .ok()
+            .and_then(|c| c.attributes.as_ref().ok())
+            .and_then(|attrs| {
+                attrs
+                    .starting_equipment(self.character(), gender, self.attribute_mode)
+                    .ok()
+            })
+            .unwrap_or_else(|| self.character().starting_ancillaries.clone())
     }
 
     fn equipment(&self, window: &Window, cx: &mut Context<Self>) -> AnyElement {
@@ -2845,20 +3299,7 @@ impl Editor {
             Err(error) => return notice(error.to_owned(), GOLD).into_any_element(),
         };
         let element = self.character().element();
-        let gender = self
-            .officer_editor
-            .as_ref()
-            .map(|editor| self.config.officers[editor.index].female);
-        let worn = self
-            .character_catalog()
-            .ok()
-            .and_then(|c| c.attributes.as_ref().ok())
-            .and_then(|attrs| {
-                attrs
-                    .starting_equipment(self.character(), gender, self.attribute_mode)
-                    .ok()
-            })
-            .unwrap_or_else(|| self.character().starting_ancillaries.clone());
+        let worn = self.worn_equipment();
         let donor = self.historical_donor();
         let signature = |key: &str, item: &game::Equipment| {
             donor.is_some_and(|donor| donor.permits_gear(key, item))
@@ -2885,6 +3326,8 @@ impl Editor {
                         .any(|set| matches_text(&query, &[&set.title])))
             })
             .collect::<Vec<_>>();
+        // The equipped item keeps its place; opening the popup scrolls to it.
+        let equipped = worn.get(slot).map(String::as_str);
         entries.sort_by_cached_key(|(key, item)| {
             (
                 !(item.fits(element) || signature(key, item)),
@@ -2892,14 +3335,38 @@ impl Editor {
             )
         });
         let page = self.catalog_page(Catalog::Equipment, entries.len());
+        let equipped_index = entries[page.range()]
+            .iter()
+            .position(|(key, _)| Some(key.as_str()) == equipped);
+        // The selected item panel takes about a third of the width.
+        let columns = if window.viewport_size().width < px(1150. * self.text_size.factor()) {
+            1
+        } else if window.viewport_size().width >= px(1600. * self.text_size.factor()) {
+            3
+        } else {
+            2
+        };
         self.catalog_column()
             .gap_2()
-            .child(self.equipped_loadout(
-                catalog,
-                &worn,
-                window.viewport_size().height < px(780. * self.text_size.factor()),
-                cx,
-            ))
+            // Whether this slot uses the campaign's item or a chosen one, with a way back.
+            .child(row_ui().gap_3().items_center().flex_wrap().map(|row| {
+                if self.character().starting_ancillaries.contains_key(slot) {
+                    row.child(caption("Your choice replaces the campaign default."))
+                        .child(
+                            control("gear-default", false)
+                                .h(ui_length(26.))
+                                .px_2()
+                                .child("Use campaign default")
+                                .on_click(cx.listener(move |editor, _, _, cx| {
+                                    editor.character_mut().starting_ancillaries.remove(slot);
+                                    editor.inspecting = None;
+                                    editor.edited(cx);
+                                })),
+                        )
+                } else {
+                    row.child(caption("Using the campaign default."))
+                }
+            }))
             .child(self.search_box())
             .child(self.equipment_filter_bar(catalog, cx))
             .when(slot == "weapon", |view| {
@@ -2910,119 +3377,549 @@ impl Editor {
             })
             .child(self.pagination(Catalog::Equipment, page, cx))
             .child(
-                self.catalog_results(
-                    Catalog::Equipment,
-                    col()
-                        .gap_2()
-                        .children(self.equipped_set_summaries(catalog, &worn, cx))
-                        .children(entries[page.range()].iter().map(|(key, item)| {
-                            let current = worn.get(slot) == Some(*key);
-                            let key = (*key).clone();
-                            let unavailable = item.unavailable.or_else(|| {
-                                (!(item.fits(element) || signature(&key, item)))
-                                    .then_some("Requires a different character class")
-                            });
-                            let icon = self.catalog_art(item.icon_source, &item.icon);
-                            let (rarity, tone) = RARITIES
-                                .iter()
-                                .find(|(raw, _, _)| *raw == item.rarity)
-                                .map_or(("Unknown", MUTED), |(_, label, tone)| (*label, *tone));
-                            control(format!("equipment-{key}"), current)
-                                .when(unavailable.is_some(), |row| {
-                                    row.tab_index(-1).cursor_default()
-                                })
-                                .w_full()
-                                .h_auto()
-                                .min_h(px(62.))
-                                .py_2()
-                                .items_start()
-                                .justify_start()
-                                .gap_4()
-                                .child(div().size(px(44.)).flex_shrink_0().child(picture(
-                                    icon,
-                                    "◇",
-                                    ObjectFit::Contain,
-                                )))
+                // As in the portrait popup: the items on the left, the equipped one on the right.
+                row_ui()
+                    .flex_1()
+                    .min_h_0()
+                    .gap_4()
+                    .child(
+                        self.catalog_results(
+                            Catalog::Equipment,
+                            col()
+                                .gap_2()
+                                .children(self.equipped_set_summaries(catalog, &worn, cx))
                                 .child(
                                     col()
-                                        .flex_1()
-                                        .min_w_0()
-                                        .items_start()
-                                        .gap_1()
-                                        .child(
-                                            row_ui()
-                                                .gap_2()
-                                                .items_center()
-                                                .flex_wrap()
-                                                .child(item.title.clone())
-                                                .child(caption(rarity).text_color(rgb(tone)))
-                                                .when_some(item.weapon_type, |line, kind| {
-                                                    line.child(caption(kind.label()))
-                                                })
-                                                .when_some(
-                                                    item.modes.campaign_restriction(),
-                                                    |line, label| line.child(caption(label)),
-                                                )
-                                                .when(!item.removable, |line| {
-                                                    line.child(
-                                                        caption("Locked when equipped")
-                                                            .text_color(rgb(GOLD)),
-                                                    )
-                                                }),
-                                        )
-                                        .when_some(
-                                            item.armour_model_note(self.equipment_filters.mode),
-                                            |entry, note| {
-                                                entry.child(body(note).text_color(rgb(JADE)))
-                                            },
-                                        )
-                                        .child(equipment_stat_lines(
-                                            item,
-                                            self.equipment_filters.mode,
-                                        ))
-                                        .children(
-                                            item.sets
-                                                .iter()
-                                                .map(|set| equipment_set_lines(set, &worn)),
-                                        )
-                                        .when(!item.description.is_empty(), |element| {
-                                            element.child(body(item.description.clone()).w_full())
+                                        .gap_2()
+                                        .when(columns > 1, |grid| {
+                                            grid.grid().grid_cols(columns).items_start()
                                         })
-                                        .when_some(unavailable, |element, reason| {
-                                            element.child(caption(reason).text_color(rgb(MUTED)))
-                                        }),
+                                        .children(entries[page.range()].iter().enumerate().map(
+                                            |(index, (key, item))| {
+                                                if self.equipment_cards.shows(index) {
+                                                    self.equipment_card(
+                                                        key, item, &worn, element, cx,
+                                                    )
+                                                } else {
+                                                    self.equipment_placeholder(key, item)
+                                                }
+                                            },
+                                        ))
+                                        .on_children_prepainted(
+                                            self.equipment_cards.track_revealing(
+                                                entries[page.range()]
+                                                    .iter()
+                                                    .map(|(key, _)| (*key).clone())
+                                                    .collect(),
+                                                |editor| &mut editor.equipment_cards,
+                                                equipped_index,
+                                                &self.results_scroll,
+                                                self.reveal_passes,
+                                                cx,
+                                            ),
+                                        ),
                                 )
-                                .when(unavailable.is_none(), |row| {
-                                    row.child(
-                                        div()
-                                            .flex_shrink_0()
-                                            .text_color(rgb(GOLD))
-                                            .text_size(ui_length(16.))
-                                            .child(if current { "✓" } else { "+" }),
-                                    )
-                                    .on_click(cx.listener(
-                                        move |this, _, _, cx| {
-                                            this.character_mut()
-                                                .starting_ancillaries
-                                                .insert(slot.into(), key.clone());
-                                            this.edited(cx);
-                                        },
+                                .when(entries.is_empty(), |element| {
+                                    element.child(notice(
+                                        "No equipment matches the current filters.",
+                                        MUTED,
                                     ))
-                                })
-                        }))
-                        .when(entries.is_empty(), |element| {
-                            element
-                                .child(notice("No equipment matches the current filters.", MUTED))
-                        }),
-                ),
+                                }),
+                        ),
+                    )
+                    .child(equipment_picker::selection_panel_for(self, slot, &worn).build()),
             )
             .into_any_element()
     }
 
+    /// An equipment card, laid out like the career cards. Only its Select button equips it.
+    fn equipment_card(
+        &self,
+        key: &str,
+        item: &game::Equipment,
+        worn: &std::collections::BTreeMap<String, String>,
+        element: &str,
+        cx: &mut Context<Self>,
+    ) -> Stateful<Div> {
+        let slot = self.slot;
+        let current = worn.get(slot).map(String::as_str) == Some(key);
+        let unavailable = item.unavailable.or_else(|| {
+            let signature = self
+                .historical_donor()
+                .is_some_and(|donor| donor.permits_gear(key, item));
+            (!(item.fits(element) || signature)).then_some("Requires a different character class")
+        });
+        let icon = self.catalog_art(item.icon_source, &item.icon);
+        let (rarity, tone) = RARITIES
+            .iter()
+            .find(|(raw, _, _)| *raw == item.rarity)
+            .map_or(("Unknown", MUTED), |(_, label, tone)| (*label, *tone));
+        let select_key = key.to_owned();
+        panel()
+            .id(SharedString::from(format!("equipment-{key}")))
+            .min_w_0()
+            .px_3()
+            .py_2()
+            .gap_2()
+            .when(current, |card| card.border_color(rgb(GOLD)))
+            .child(
+                row_ui()
+                    .min_w_0()
+                    .gap_3()
+                    .items_start()
+                    .child(div().size(px(44.)).flex_shrink_0().child(picture(
+                        icon,
+                        "◇",
+                        ObjectFit::Contain,
+                    )))
+                    .child(
+                        col()
+                            .flex_1()
+                            .min_w_0()
+                            .gap_1()
+                            .child(
+                                body(item.title.clone())
+                                    .text_color(rgb(PAPER))
+                                    .font_weight(gpui::FontWeight::SEMIBOLD),
+                            )
+                            .child(
+                                row_ui()
+                                    .gap_2()
+                                    .flex_wrap()
+                                    .child(caption(rarity).text_color(rgb(tone)))
+                                    .when_some(item.weapon_type, |line, kind| {
+                                        line.child(caption(kind.label()))
+                                    })
+                                    .when_some(item.modes.campaign_restriction(), |line, label| {
+                                        line.child(caption(label))
+                                    })
+                                    .when(!item.removable, |line| {
+                                        line.child(
+                                            caption("Locked when equipped").text_color(rgb(GOLD)),
+                                        )
+                                    }),
+                            ),
+                    )
+                    .child(
+                        Button::new("select-equipment")
+                            .outline()
+                            .small()
+                            .compact()
+                            .selected(current)
+                            .disabled(unavailable.is_some())
+                            .label(if current { "Selected" } else { "Select" })
+                            .on_click(cx.listener(move |this, _, _, cx| {
+                                this.character_mut()
+                                    .starting_ancillaries
+                                    .insert(slot.into(), select_key.clone());
+                                this.edited(cx);
+                            })),
+                    ),
+            )
+            .when_some(
+                item.armour_model_note(self.equipment_filters.mode),
+                |card, note| card.child(body(note).text_color(rgb(JADE))),
+            )
+            .child(equipment_stat_lines(item, self.equipment_filters.mode))
+            .children(item.sets.iter().map(|set| equipment_set_lines(set, worn)))
+            .when(!item.description.is_empty(), |card| {
+                card.child(body(item.description.clone()).w_full())
+            })
+            .when_some(unavailable, |card, reason| {
+                card.child(caption(reason).text_color(rgb(MUTED)))
+            })
+    }
+
+    /// An empty card with the measured (or estimated) height of an equipment card.
+    fn equipment_placeholder(&self, key: &str, item: &game::Equipment) -> Stateful<Div> {
+        let height = self.equipment_cards.height(key).unwrap_or_else(|| {
+            let factor = self.text_size.factor();
+            let width = self.equipment_cards.width().unwrap_or(300. * factor);
+            let lines = |text: &str| lazy_cards::lines(text, width, factor);
+            let stats = item.stats.battle.len() + item.stats.effects.len();
+            let description = if item.description.is_empty() {
+                0.
+            } else {
+                lines(&item.description) * 20.
+            };
+            (64. + (stats as f32 / 3.).ceil() * 24. + item.sets.len() as f32 * 60. + description)
+                * factor
+        });
+        panel()
+            .id(SharedString::from(format!("equipment-{key}")))
+            .min_w_0()
+            .p_0()
+            .h(px(height))
+    }
+
     fn set_results_page(&mut self, index: usize) {
-        self.hovered_portrait = None;
+        self.portrait_window = 0..PORTRAIT_WINDOW;
+        self.career_cards.reset();
+        self.equipment_cards.reset();
+        self.trait_cards.reset();
+        self.skill_cards.reset();
         self.results_page = index;
         self.results_scroll.set_offset(point(px(0.), px(0.)));
+        self.career_scroll.set_offset(point(px(0.), px(0.)));
+    }
+
+    fn set_character_tab(&mut self, tab: CharacterTab) {
+        if let Some(editor) = self.officer_editor.as_mut() {
+            editor.tab = tab;
+        }
+    }
+
+    /// Opens a catalog (careers or portraits) in a popup. The page behind shows Personal
+    /// details, so the popup's search box and list have no twin on the page.
+    fn open_popup(&mut self, kind: Popup, window: &mut Window, cx: &mut Context<Self>) {
+        // Every popup edits the character; the Roster's view has none.
+        if self.character_read_only() {
+            return;
+        }
+        let back = match self.popup {
+            Some((_, tab)) => tab,
+            None => self.character_tab(),
+        };
+        self.popup = Some((kind, back));
+        self.popup_history = vec![(self.popup_state(), self.config.clone())];
+        self.skill_node = None;
+        self.set_character_tab(CharacterTab::Identity);
+        self.set_results_page(0);
+        self.clear_search(window, cx);
+        // The list scrolls to the current choice once it is laid out.
+        self.reveal_passes = lazy_cards::REVEAL_PASSES;
+        self.popup_focus.focus(window);
+        cx.notify();
+    }
+
+    /// Whether anything changed since the popup opened.
+    fn popup_changed(&self) -> bool {
+        self.popup_history
+            .first()
+            .is_some_and(|(opened, _)| *opened != self.popup_state())
+    }
+
+    /// Done, Escape or a click outside the popup. With changes since it opened, first asks
+    /// whether to keep them (Save), put them back (Don't save) or stay (Cancel), as leaving
+    /// the character screen does.
+    fn request_close_popup(&mut self, window: &mut Window, cx: &mut Context<Self>) {
+        let Some((kind, _)) = self.popup else {
+            return;
+        };
+        if !self.popup_changed() {
+            self.close_popup(window, cx);
+            return;
+        }
+        let title = match kind {
+            Popup::Equipment(slot) => equipment_picker::slot_title(slot).to_lowercase(),
+            Popup::Career => "career".into(),
+            Popup::Portrait => "portrait".into(),
+            Popup::Traits => "traits".into(),
+            Popup::Details => "personal details".into(),
+            Popup::Skills => "skill tree".into(),
+        };
+        let question =
+            format!("Save the {title} changes before closing? Don't save discards them.");
+        let editor = cx.weak_entity();
+        window.open_dialog(cx, move |dialog, _, _| {
+            let save = editor.clone();
+            let skip = editor.clone();
+            dialog
+                .title("Save changes?")
+                .child(body(question.clone()))
+                .overlay_closable(false)
+                .button_props(
+                    gpui_component::dialog::DialogButtonProps::default()
+                        .ok_text("Save")
+                        .cancel_text("Cancel"),
+                )
+                .footer(move |ok, cancel, window, cx| {
+                    let skip = skip.clone();
+                    vec![
+                        cancel(window, cx),
+                        Button::new("popup-dont-save")
+                            .label("Don't save")
+                            .on_click(move |_, window, cx| {
+                                window.close_dialog(cx);
+                                let _ = skip.update(cx, |this, cx| this.cancel_popup(window, cx));
+                            })
+                            .into_any_element(),
+                        ok(window, cx),
+                    ]
+                })
+                .on_ok(move |_, window, cx| {
+                    let _ = save.update(cx, |this, cx| this.close_popup(window, cx));
+                    true
+                })
+        });
+    }
+
+    /// Don't save: puts the project back as it was when the popup opened, then closes it.
+    fn cancel_popup(&mut self, window: &mut Window, cx: &mut Context<Self>) {
+        if self.popup_history.len() > 1 {
+            // Undo straight back to the opening state in one step.
+            self.popup_history.truncate(1);
+            self.popup_history
+                .push((self.popup_state(), self.config.clone()));
+            self.undo_popup_change(window, cx);
+        }
+        self.close_popup(window, cx);
+    }
+
+    fn close_popup(&mut self, window: &mut Window, cx: &mut Context<Self>) {
+        if let Some((_, tab)) = self.popup.take() {
+            self.set_character_tab(tab);
+        }
+        self.popup_drag = None;
+        self.popup_history.clear();
+        self.reveal_passes = 0;
+        self.clear_search(window, cx);
+        cx.notify();
+    }
+
+    /// Popups whose changes Undo can step back through.
+    fn popup_undoable(&self) -> bool {
+        matches!(
+            self.popup,
+            Some((
+                Popup::Career | Popup::Equipment(_) | Popup::Skills | Popup::Portrait,
+                _
+            ))
+        )
+    }
+
+    fn popup_state(&self) -> String {
+        serde_json::to_string(&self.config).unwrap_or_default()
+    }
+
+    /// Steps back to the project before the popup's last change. The name changes a
+    /// portrait brings arrive just after it, so they are undone together with it.
+    fn undo_popup_change(&mut self, window: &mut Window, cx: &mut Context<Self>) {
+        if self.popup_history.len() < 2 {
+            return;
+        }
+        let Some((_, undone)) = self.popup_history.pop() else {
+            return;
+        };
+        let seat = self.seat();
+        let build = |config: &Config| match seat {
+            Seat::Founder => Some(config.founder.character.clone()),
+            Seat::Court(index) => config.officers.get(index).map(|o| o.character.clone()),
+        };
+        let undone = build(&undone);
+        while self.popup_history.len() > 1
+            && self
+                .popup_history
+                .last()
+                .is_some_and(|(_, config)| build(config) == undone)
+        {
+            self.popup_history.pop();
+        }
+        let Some((_, previous)) = self.popup_history.last().cloned() else {
+            return;
+        };
+        self.config = previous;
+        // Name boxes hold their own text; show the restored names. The founder's portrait
+        // can also have retitled the faction.
+        if let Some(editor) = &self.officer_editor {
+            let officer = self.config.member(editor.seat);
+            for (input, name) in editor
+                .names
+                .iter()
+                .zip([officer.surname.clone(), officer.forename.clone()])
+            {
+                input.update(cx, |input, cx| input.set_value(name, window, cx));
+            }
+        }
+        if self.seat() == Seat::Founder {
+            self.show_faction_name(self.config.sect_name.clone(), window, cx);
+        }
+        if matches!(self.popup, Some((Popup::Portrait, _))) {
+            self.restore_portrait_source(cx);
+        }
+        // The restored project is the history's newest entry; record nothing new for it.
+        let state = self.popup_state();
+        if let Some(last) = self.popup_history.last_mut() {
+            last.0 = state;
+        }
+        self.edited(cx);
+    }
+
+    /// The popup's size: what the user dragged it to, or 90% × 88% of the window.
+    fn popup_size(&self, window: &Window) -> gpui::Size<Pixels> {
+        let viewport = window.viewport_size();
+        let limit = |wanted: gpui::Size<Pixels>| {
+            size(
+                wanted
+                    .width
+                    .clamp(px(560.), (viewport.width - px(24.)).max(px(560.))),
+                wanted
+                    .height
+                    .clamp(px(360.), (viewport.height - px(24.)).max(px(360.))),
+            )
+        };
+        limit(self.popup_size.unwrap_or_else(|| {
+            size(
+                (viewport.width * 0.9).min(px(1500.)),
+                viewport.height * 0.88,
+            )
+        }))
+    }
+
+    fn popup_view(
+        &self,
+        kind: Popup,
+        window: &mut Window,
+        cx: &mut Context<Self>,
+    ) -> Stateful<Div> {
+        let popup = self.popup_size(window);
+        let dragging = self.popup_drag.is_some();
+        let (title, content) = match kind {
+            Popup::Career => ("Career", self.career_picker(window, cx)),
+            Popup::Portrait => ("Portrait", self.portraits(cx)),
+            Popup::Traits => ("Traits", self.traits(window, cx)),
+            Popup::Skills => ("Skill tree", self.skill_editor(window, cx)),
+            Popup::Details => (
+                "Personal details",
+                div()
+                    .id("details-popup-scroll")
+                    .flex_1()
+                    .min_h_0()
+                    .overflow_y_scroll()
+                    .children(
+                        self.officer_editor
+                            .as_ref()
+                            .map(|editor| self.officer_details(editor, cx)),
+                    )
+                    .into_any_element(),
+            ),
+            Popup::Equipment(slot) => (
+                equipment_picker::slot_title(slot),
+                self.equipment(window, cx),
+            ),
+        };
+        div()
+            .id("career-popup")
+            .absolute()
+            .inset_0()
+            .occlude()
+            .bg(rgba(0x000000b0))
+            .flex()
+            .items_center()
+            .justify_center()
+            .when(dragging, |backdrop| backdrop.cursor_nwse_resize())
+            // The panel stays centred, so it grows on both sides: twice the pointer's travel.
+            .on_mouse_move(cx.listener(|this, event: &gpui::MouseMoveEvent, _, cx| {
+                if let Some((start, from)) = this.popup_drag {
+                    let delta = event.position - start;
+                    this.popup_size =
+                        Some(size(from.width + delta.x * 2., from.height + delta.y * 2.));
+                    cx.notify();
+                }
+            }))
+            .on_mouse_up(
+                gpui::MouseButton::Left,
+                cx.listener(|this, _, _, cx| {
+                    if this.popup_drag.take().is_some() {
+                        cx.stop_propagation();
+                        cx.notify();
+                    }
+                }),
+            )
+            .on_mouse_up_out(
+                gpui::MouseButton::Left,
+                cx.listener(|this, _, _, cx| {
+                    if this.popup_drag.take().is_some() {
+                        cx.notify();
+                    }
+                }),
+            )
+            // The resize grip stops its mouse-down, so a resize never counts as a click here.
+            .on_click(cx.listener(|this, _, window, cx| this.request_close_popup(window, cx)))
+            .child(
+                col()
+                    .id("career-popup-panel")
+                    .track_focus(&self.popup_focus)
+                    // Escape closes the popup like Done, asking first about any changes.
+                    // Open dropdowns take Escape first through their own key bindings.
+                    .on_key_down(cx.listener(|this, event: &gpui::KeyDownEvent, window, cx| {
+                        if event.keystroke.key == "escape" {
+                            cx.stop_propagation();
+                            this.request_close_popup(window, cx);
+                        }
+                    }))
+                    .relative()
+                    .w(popup.width)
+                    .h(popup.height)
+                    .p_5()
+                    .gap_3()
+                    .bg(rgb(INK))
+                    .border_1()
+                    .border_color(rgb(LINE))
+                    .rounded(px(8.))
+                    .shadow_lg()
+                    // Clicks inside the panel don't reach the backdrop, which closes it.
+                    .on_click(|_, _, cx| cx.stop_propagation())
+                    .child(
+                        row_ui()
+                            .justify_between()
+                            .items_center()
+                            .child(self.heading(title, 24.))
+                            .child(
+                                row_ui()
+                                    .gap_2()
+                                    .items_center()
+                                    .when(self.popup_undoable(), |buttons| {
+                                        let can_undo = self.popup_history.len() > 1;
+                                        buttons.child(
+                                            control("career-popup-undo", false)
+                                                .child("Undo")
+                                                .when(!can_undo, |button| {
+                                                    button.opacity(0.4).cursor_default()
+                                                })
+                                                .on_click(cx.listener(|this, _, window, cx| {
+                                                    cx.stop_propagation();
+                                                    this.undo_popup_change(window, cx);
+                                                })),
+                                        )
+                                    })
+                                    .child(
+                                        control("career-popup-done", true).child("Done").on_click(
+                                            cx.listener(|this, _, window, cx| {
+                                                cx.stop_propagation();
+                                                this.request_close_popup(window, cx);
+                                            }),
+                                        ),
+                                    ),
+                            ),
+                    )
+                    .child(content)
+                    .child(
+                        // Drag the bottom-right corner to resize the popup.
+                        div()
+                            .id("career-popup-resize")
+                            .absolute()
+                            .right_0()
+                            .bottom_0()
+                            .size(px(18.))
+                            .cursor_nwse_resize()
+                            .flex()
+                            .items_end()
+                            .justify_end()
+                            .pr_1()
+                            .text_size(px(12.))
+                            .text_color(rgb(MUTED))
+                            .child("◢")
+                            .on_mouse_down(
+                                gpui::MouseButton::Left,
+                                cx.listener(move |this, event: &gpui::MouseDownEvent, _, cx| {
+                                    cx.stop_propagation();
+                                    this.popup_drag = Some((event.position, popup));
+                                    cx.notify();
+                                }),
+                            ),
+                    ),
+            )
     }
 
     fn set_workshop_page(&mut self, index: usize) {
@@ -3041,9 +3938,16 @@ impl Editor {
     fn catalog_results(&self, catalog: Catalog, contents: Div) -> Div {
         let scroll = if catalog == Catalog::Workshop {
             &self.workshop_scroll
+        } else if catalog == Catalog::Careers {
+            &self.career_scroll
         } else {
             &self.results_scroll
         };
+        self.scroll_list(catalog.label(), scroll, contents)
+    }
+
+    /// A list that fills the space left to it and scrolls on its own.
+    fn scroll_list(&self, id: &'static str, scroll: &ScrollHandle, contents: Div) -> Div {
         div()
             .relative()
             .flex_1()
@@ -3055,7 +3959,7 @@ impl Editor {
             .overflow_hidden()
             .child(
                 div()
-                    .id(catalog.label())
+                    .id(id)
                     .absolute()
                     .inset_0()
                     .size_full()
@@ -3182,8 +4086,14 @@ impl Editor {
             })
     }
 
+    /// How much map labels and pins grow with zoom: with the map up to 250%, then they
+    /// hold their size so close zooms stay readable.
+    fn marker_scale(&self) -> f32 {
+        self.zoom.min(2.5)
+    }
+
     fn zoom_map(&mut self, zoom: f32, cursor: Option<Point<Pixels>>, cx: &mut Context<Self>) {
-        let zoom = zoom.clamp(1., 2.5);
+        let zoom = zoom.clamp(1., MAX_MAP_ZOOM);
         if zoom == self.zoom {
             return;
         }
@@ -3194,6 +4104,35 @@ impl Editor {
         self.map_scroll
             .set_offset(anchor + point(offset.x * scale, offset.y * scale));
         self.zoom = zoom;
+        cx.notify();
+    }
+
+    /// Pans the map while the middle button is held, as in the game.
+    fn drag_map(&mut self, event: &gpui::MouseMoveEvent, _: &mut Window, cx: &mut Context<Self>) {
+        let Some((start, offset, button)) = self.map_drag else {
+            return;
+        };
+        if event.pressed_button != Some(button) {
+            self.map_drag = None;
+            cx.notify();
+            return;
+        }
+        // A left press only pans once it moves a few pixels, so a click still selects.
+        let moved = event.position - start;
+        if !self.map_dragged {
+            if button == gpui::MouseButton::Left
+                && f32::from(moved.x).abs().max(f32::from(moved.y).abs()) < MAP_DRAG_THRESHOLD
+            {
+                return;
+            }
+            self.map_dragged = true;
+        }
+        let max = self.map_scroll.max_offset();
+        let moved = offset + (event.position - start);
+        self.map_scroll.set_offset(point(
+            moved.x.clamp(-max.width, px(0.)),
+            moved.y.clamp(-max.height, px(0.)),
+        ));
         cx.notify();
     }
 
@@ -3232,13 +4171,15 @@ impl Editor {
             .collect();
         let site = self.starting_site();
         let viewport = window.viewport_size();
-        let fit_height = (f32::from(viewport.height) - 402.).clamp(290., 600.);
+        let fit_height = (f32::from(viewport.height) - 215.).max(290.);
         let available_width = (f32::from(viewport.width)
             - RAIL_WIDTH * self.text_size.factor()
             - PAGE_PAD * 2.
             - 256.)
             .max(220.);
-        let fit = available_width.min(fit_height * 892. / 702.5);
+        // At 100% the map covers its frame (the frame's width and the height available),
+        // with the rest reached by panning.
+        let fit = available_width.max(fit_height * 892. / 702.5);
         let width = fit * self.zoom;
         let height = width * 702.5 / 892.;
         let mut map = div()
@@ -3326,7 +4267,7 @@ impl Editor {
                             .border(self.map_px(1.))
                             .border_color(rgb(secondary))
                             .bg(rgb(primary))
-                            .text_size(ui_length(14. * self.zoom))
+                            .text_size(ui_length(14. * self.marker_scale()))
                             .child(match face {
                                 Some(face) => img(face.clone())
                                     .size_full()
@@ -3365,20 +4306,16 @@ impl Editor {
         if let Some(site) = site {
             map = map.child(self.site_marker(site, width, height, true, cx));
         }
+        // The map takes the page: no heading, and the 190 Expanded switch sits in the toolbar.
         col()
-            .gap_4()
-            .child(self.header(
-                "Starting settlement",
-                "Choose a city or county on the 190 CE campaign map.",
-            ))
-            .child(self.expanded_toggle(cx))
+            .gap_3()
             .child(
                 row_ui()
                     .gap_3()
                     .items_center()
                     .justify_between()
                     .child(
-                        row_ui().gap_2().children(
+                        row_ui().gap_2().items_center().child(self.expanded_switch(cx)).children(
                             ["All", "Unoccupied", "Han Empire"]
                                 .into_iter()
                                 .chain(self.config.expanded_compat.then_some("Rebel-held"))
@@ -3432,7 +4369,7 @@ impl Editor {
                                     .id("settlement-map")
                                     .relative()
                                     .w_full()
-                                    .h(px(fit * 702.5 / 892. + 2.))
+                                    .h(px(fit_height + 2.))
                                     .occlude()
                                     .rounded(px(6.))
                                     .border_1()
@@ -3443,6 +4380,42 @@ impl Editor {
                                             .size_full()
                                             .overflow_scroll()
                                             .track_scroll(&self.map_scroll)
+                                            .when(
+                                                self.map_drag.is_some_and(|(.., button)| {
+                                                    button == gpui::MouseButton::Middle
+                                                }) || (self.map_drag.is_some() && self.map_dragged),
+                                                |viewport| {
+                                                viewport.cursor(gpui::CursorStyle::ClosedHand)
+                                            })
+                                            .on_mouse_move(cx.listener(Self::drag_map))
+                                            .on_mouse_up(
+                                                gpui::MouseButton::Middle,
+                                                cx.listener(|this, _, _, cx| {
+                                                    this.map_drag = None;
+                                                    cx.notify();
+                                                }),
+                                            )
+                                            .on_mouse_up_out(
+                                                gpui::MouseButton::Middle,
+                                                cx.listener(|this, _, _, cx| {
+                                                    this.map_drag = None;
+                                                    cx.notify();
+                                                }),
+                                            )
+                                            .on_mouse_up(
+                                                gpui::MouseButton::Left,
+                                                cx.listener(|this, _, _, cx| {
+                                                    this.map_drag = None;
+                                                    cx.notify();
+                                                }),
+                                            )
+                                            .on_mouse_up_out(
+                                                gpui::MouseButton::Left,
+                                                cx.listener(|this, _, _, cx| {
+                                                    this.map_drag = None;
+                                                    cx.notify();
+                                                }),
+                                            )
                                             .child(
                                                 // Make the hitbox cover the map and any empty viewport space.
                                                 div()
@@ -3451,6 +4424,32 @@ impl Editor {
                                                     .min_w(relative(1.))
                                                     .min_h(relative(1.))
                                                     .on_scroll_wheel(cx.listener(Self::wheel_map))
+                                                    // Hold the middle or left button and drag to pan.
+                                                    .on_mouse_down(
+                                                        gpui::MouseButton::Middle,
+                                                        cx.listener(|this, event: &gpui::MouseDownEvent, _, cx| {
+                                                            this.map_drag = Some((
+                                                                event.position,
+                                                                this.map_scroll.offset(),
+                                                                gpui::MouseButton::Middle,
+                                                            ));
+                                                            this.map_dragged = false;
+                                                            cx.stop_propagation();
+                                                            cx.notify();
+                                                        }),
+                                                    )
+                                                    // Settlements still get left clicks.
+                                                    .on_mouse_down(
+                                                        gpui::MouseButton::Left,
+                                                        cx.listener(|this, event: &gpui::MouseDownEvent, _, _| {
+                                                            this.map_drag = Some((
+                                                                event.position,
+                                                                this.map_scroll.offset(),
+                                                                gpui::MouseButton::Left,
+                                                            ));
+                                                            this.map_dragged = false;
+                                                        }),
+                                                    )
                                                     .child(map),
                                             ),
                                     )
@@ -3488,7 +4487,7 @@ impl Editor {
                                         row.child(legend(CINNABAR, "Guangxin · Han capital"))
                                     })
                                     .child(legend(PAPER, "Selected"))
-                                    .child(body("Scroll to zoom · Use scrollbars to pan")),
+                                    .child(body("Scroll to zoom · Drag to pan")),
                             ),
                     )
                     .child(
@@ -3518,7 +4517,7 @@ impl Editor {
                             .child(
                                 col()
                                     .id("settlement-results")
-                                    .h(px((fit * 702.5 / 892. - 135.).clamp(190., 465.)))
+                                    .h(px((fit_height - 135.).max(190.)))
                                     .overflow_y_scroll()
                                     .occlude()
                                     .gap_1()
@@ -3562,7 +4561,7 @@ impl Editor {
     }
 
     fn map_px(&self, at_fit: f32) -> Pixels {
-        px(at_fit * self.zoom)
+        px(at_fit * self.marker_scale())
     }
 
     fn map_pin(&self, center_x: f32, center_y: f32, diameter_at_fit: f32) -> Div {
@@ -3585,7 +4584,7 @@ impl Editor {
             .whitespace_nowrap()
             .bg(rgb(INK))
             .px(self.map_px(padding_at_fit))
-            .text_size(ui_length(11. * self.zoom))
+            .text_size(ui_length(11. * self.marker_scale()))
             .line_height(relative(1.35))
     }
 
@@ -3628,6 +4627,10 @@ impl Editor {
                 .child(site.name.clone()),
         )
         .on_click(cx.listener(move |this, _, _, cx| {
+            // Releasing a drag over a settlement isn't a click on it.
+            if this.map_dragged {
+                return;
+            }
             this.config.start_region = key.clone();
             this.edited(cx);
         }))
@@ -3637,6 +4640,7 @@ impl Editor {
         let site = self.starting_site();
         let portrait_packs: std::collections::BTreeSet<_> = self
             .config
+            .founder
             .portrait_pack
             .iter()
             .chain(
@@ -3649,7 +4653,7 @@ impl Editor {
             .collect();
         let class = CLASSES
             .iter()
-            .find(|class| class.0 == self.config.subtype)
+            .find(|class| class.0 == self.config.founder.subtype)
             .unwrap_or(&CLASSES[0]);
         let packs = trom::packs(&self.workshop);
         let compatibility = if packs.is_ok() {
@@ -3664,7 +4668,7 @@ impl Editor {
                     .child(panel().gap_3()
                         .child(self.heading("Campaign", 28.))
                         .child(summary_line("Faction", self.config.sect_name.clone()))
-                        .child(summary_line("Founder", format!("{} {} · {} · Age {}", self.config.surname, self.config.forename, class.1, self.config.founder_age)))
+                        .child(summary_line("Founder", if self.config.founder_pending { "Choose a founder in the Roster".into() } else { format!("{} · {} · Age {}", self.config.founder.name(), class.1, self.config.founder_age()) }))
                         .child(summary_line("Settlement", site.map_or_else(|| "Choose a starting settlement".into(), |site| format!("{} · {}", site.name, site.owner_label()))))
                         .when_some(self.config.warlord(), |panel, entry| panel.child(summary_line("Playstyle", format!("{} · {}", entry.name, entry.focus))))
                         .child(summary_line("Victory", self.config.variant.objective().to_owned()))
@@ -3734,6 +4738,7 @@ impl Editor {
             .config
             .clone()
             .validated()
+            .and_then(|config| config.require_founder())
             .err()
             .map(|error| format!("{error:#}"))
             .or_else(|| {
@@ -3782,7 +4787,7 @@ impl Editor {
         let (message, tone) = self
             .officer_notice
             .as_ref()
-            .filter(|_| matches!(self.page, Page::Officers | Page::Founder))
+            .filter(|_| matches!(self.page, Page::Officers | Page::Library))
             .map_or(
                 (message, if self.exported.is_some() { JADE } else { MUTED }),
                 |(message, tone)| (message.clone(), *tone),
@@ -3835,33 +4840,48 @@ impl Editor {
                     MUTED
                 }))
                 .child(match self.page {
-                    Page::Identity => "Edit founder →",
+                    Page::Identity => "Roster →",
+                    Page::Officers if self.character_read_only() => "Back to roster",
                     Page::Officers if self.officer_editor.is_some() => "Done editing officer",
-                    Page::Officers if self.court_view != CourtView::Roster => {
-                        "Back to starting officers"
+                    Page::Officers | Page::Library
+                        if self.officer_editor.is_none()
+                            && self.court_view == CourtView::HistoricalTemplate =>
+                    {
+                        "Back to library"
                     }
+                    Page::Officers if self.court_view != CourtView::Roster => "Back to roster",
                     Page::Officers => "Set relationships →",
-                    Page::Founder | Page::Relationships => "Choose settlement →",
+                    Page::Relationships => "Choose settlement →",
                     Page::Settlement => "Review pack →",
                     Page::Review if self.exporting => "Building pack…",
                     Page::Review => "Export mod pack ↗",
+                    Page::Library if self.officer_editor.is_some() => "Done editing officer",
+                    Page::Library => "Roster →",
                 })
                 .on_click(cx.listener(
                     move |this, _, window, cx| match this.page {
-                        Page::Identity => this.change_page(Page::Founder, window, cx),
-                        Page::Officers
-                            if this.officer_editor.is_some()
-                                || this.court_view != CourtView::Roster =>
+                        Page::Identity => this.change_page(Page::Officers, window, cx),
+                        Page::Officers if this.officer_editor.is_some() => {
+                            this.leave_character(Leave::Back, window, cx)
+                        }
+                        Page::Officers | Page::Library
+                            if this.officer_editor.is_none()
+                                && this.court_view == CourtView::HistoricalTemplate =>
                         {
+                            this.open_officer_library(window, cx)
+                        }
+                        Page::Officers if this.court_view != CourtView::Roster => {
                             this.return_to_officers(window, cx)
                         }
                         Page::Officers => this.change_page(Page::Relationships, window, cx),
-                        Page::Founder | Page::Relationships => {
-                            this.change_page(Page::Settlement, window, cx)
-                        }
+                        Page::Relationships => this.change_page(Page::Settlement, window, cx),
                         Page::Settlement => this.change_page(Page::Review, window, cx),
                         Page::Review if can_export => this.export(cx),
                         Page::Review => {}
+                        Page::Library if this.officer_editor.is_some() => {
+                            this.leave_character(Leave::Back, window, cx)
+                        }
+                        Page::Library => this.change_page(Page::Officers, window, cx),
                     },
                 )),
             )
@@ -3975,15 +4995,24 @@ impl Render for Editor {
         }
         let content = match self.page {
             Page::Identity => self.identity(window, cx),
-            Page::Founder => self.character_editor(window, cx),
             Page::Officers if self.officer_editor.is_some() => self.character_editor(window, cx),
             Page::Officers => self.officers(cx),
             Page::Relationships => self.relationships(cx),
             Page::Settlement => self.settlement(window, cx),
             Page::Review => self.review(cx),
+            Page::Library if self.officer_editor.is_some() => self.character_editor(window, cx),
+            // The historical picker behind the library's "Copy historical".
+            Page::Library if self.court_view == CourtView::HistoricalTemplate => self.officers(cx),
+            Page::Library => self.officer_library(cx),
         };
+        let popup = self
+            .popup
+            .filter(|_| self.in_character_editor())
+            .map(|(kind, _)| self.popup_view(kind, window, cx));
+        let busy = self.busy_overlay(cx);
         row_ui()
             .tab_group()
+            .relative()
             .size_full()
             .bg(rgb(INK))
             .text_color(rgb(PAPER))
@@ -4057,20 +5086,141 @@ impl Render for Editor {
                             ))
                             .into_any_element()
                     })
-                    .when(self.in_character_editor(), |workspace| {
-                        workspace.child(
-                            div()
-                                .id("attribute-preview-scroll")
-                                .flex_shrink_0()
-                                .max_h(relative(0.30))
-                                .overflow_y_scroll()
-                                .child(self.attribute_preview(cx)),
-                        )
-                    })
                     .child(self.footer(cx)),
             )
+            .children(popup)
+            .children(busy)
+            // Confirmation dialogs, such as the one shown before changing class.
+            .children(Root::render_dialog_layer(window, cx))
     }
 }
+
+/// The main window's last size and place, saved in the Sect Forge data folder.
+#[derive(serde::Serialize, serde::Deserialize)]
+struct SavedWindow {
+    x: f32,
+    y: f32,
+    width: f32,
+    height: f32,
+    #[serde(default)]
+    maximized: bool,
+    /// The display the window was on. On macOS the position is measured from that
+    /// display's top-left corner, so the window reopens on the same display.
+    #[serde(default)]
+    display: Option<String>,
+}
+
+const WINDOW_FILE: &str = "window.json";
+const DEFAULT_WINDOW: (f32, f32) = (1260., 840.);
+const MIN_WINDOW: (f32, f32) = (1000., 690.);
+
+fn save_window_bounds(window: &Window, cx: &App) {
+    let (bounds, maximized) = match window.window_bounds() {
+        WindowBounds::Windowed(bounds) => (bounds, false),
+        // Keep the size to restore to, and reopen maximized.
+        WindowBounds::Maximized(bounds) => (bounds, true),
+        // Full screen is left for the user to choose again.
+        WindowBounds::Fullscreen(bounds) => (bounds, false),
+    };
+    // Windows reopen by their content size, so leave out the title bar and borders.
+    let frame = window.bounds().size;
+    let content = window.viewport_size();
+    let chrome_width = f32::from(frame.width - content.width).max(0.);
+    let chrome_height = f32::from(frame.height - content.height).max(0.);
+    let saved = SavedWindow {
+        x: f32::from(bounds.origin.x),
+        y: f32::from(bounds.origin.y),
+        width: f32::from(bounds.size.width) - chrome_width,
+        height: f32::from(bounds.size.height) - chrome_height,
+        maximized,
+        display: window
+            .display(cx)
+            .and_then(|display| display.uuid().ok())
+            .map(|uuid| uuid.to_string()),
+    };
+    let folder = crate::config::app_dir();
+    if std::fs::create_dir_all(&folder).is_ok() {
+        let _ = folders::write_json(&folder.join(WINDOW_FILE), &saved);
+    }
+}
+
+/// The saved window size and place, kept on a connected display; otherwise the saved
+/// size (or the default) centred. Also names the display to open on, since macOS
+/// measures the position from that display's corner.
+fn restored_window_bounds(cx: &App) -> (WindowBounds, Option<gpui::DisplayId>) {
+    let saved = std::fs::read(crate::config::app_dir().join(WINDOW_FILE))
+        .ok()
+        .and_then(|bytes| serde_json::from_slice::<SavedWindow>(&bytes).ok())
+        .filter(|saved| {
+            [saved.x, saved.y, saved.width, saved.height]
+                .iter()
+                .all(|value| value.is_finite())
+        });
+    let Some(saved) = saved else {
+        return (
+            WindowBounds::Windowed(Bounds::centered(
+                None,
+                size(px(DEFAULT_WINDOW.0), px(DEFAULT_WINDOW.1)),
+                cx,
+            )),
+            None,
+        );
+    };
+    let wanted = size(
+        px(saved.width.max(MIN_WINDOW.0)),
+        px(saved.height.max(MIN_WINDOW.1)),
+    );
+    let bounds = Bounds::new(point(px(saved.x), px(saved.y)), wanted);
+    // The strip along the top of the window, which must be reachable to drag it.
+    let title_strip = Bounds::new(bounds.origin, size(wanted.width, px(32.)));
+    let reachable = |display: &Bounds<Pixels>| {
+        let overlap = display.intersect(&title_strip);
+        overlap.size.width >= px(100.) && overlap.size.height >= px(8.)
+    };
+    let displays = cx.displays();
+    let saved_display = saved.display.as_deref().and_then(|wanted_id| {
+        displays.iter().find(|display| {
+            display
+                .uuid()
+                .is_ok_and(|uuid| uuid.to_string() == wanted_id)
+        })
+    });
+    let (bounds, display_id) = if cfg!(target_os = "macos") {
+        // macOS places the window relative to the display it opens on, which is the
+        // primary display unless another is named.
+        match saved_display {
+            Some(display) if reachable(&display.bounds()) => (bounds, Some(display.id())),
+            Some(display) => (
+                Bounds::centered(Some(display.id()), wanted, cx),
+                Some(display.id()),
+            ),
+            None if saved.display.is_none()
+                && cx
+                    .primary_display()
+                    .is_some_and(|display| reachable(&display.bounds())) =>
+            {
+                (bounds, None)
+            }
+            None => (Bounds::centered(None, wanted, cx), None),
+        }
+    } else if displays.iter().any(|display| reachable(&display.bounds())) {
+        (bounds, None)
+    } else {
+        (Bounds::centered(None, wanted, cx), None)
+    };
+    let bounds = if saved.maximized {
+        WindowBounds::Maximized(bounds)
+    } else {
+        WindowBounds::Windowed(bounds)
+    };
+    (bounds, display_id)
+}
+
+/// How far, in pixels, a left press moves before it pans the map instead of clicking.
+const MAP_DRAG_THRESHOLD: f32 = 4.;
+
+/// The settlement map's closest zoom.
+const MAX_MAP_ZOOM: f32 = 5.;
 
 fn render_app_icon(side: u32) -> Option<Arc<RenderImage>> {
     use image::{Frame, ImageFormat, RgbaImage, imageops};
@@ -4171,31 +5321,6 @@ fn caption(text: impl Into<SharedString>) -> Div {
         .text_color(rgb(MUTED))
         .child(text.into())
 }
-fn stats_tooltip(
-    cx: &Context<Editor>,
-    details: impl Fn(&Editor) -> Option<(&str, Div)> + Clone + 'static,
-) -> impl Fn(&mut Window, &mut App) -> gpui::AnyView + 'static {
-    let editor = cx.weak_entity();
-    move |window, cx| {
-        let editor = editor.clone();
-        let details = details.clone();
-        Tooltip::element(move |_, cx| {
-            let card = col().w(ui_length(320.)).gap_2();
-            if let Some(editor) = editor.upgrade()
-                && let Some((title, lines)) = details(editor.read(cx))
-            {
-                card.child(body(title.to_owned()).text_color(rgb(GOLD)))
-                    .child(lines)
-            } else {
-                card.child(caption("Stats unavailable"))
-            }
-        })
-        .bg(rgb(CARD))
-        .border_color(rgb(LINE))
-        .p_3()
-        .build(window, cx)
-    }
-}
 fn notice(text: impl Into<SharedString>, tone: u32) -> Div {
     panel()
         .p_3()
@@ -4286,50 +5411,55 @@ pub fn run(game_path: Option<PathBuf>) -> Result<()> {
     let game_path = game_path.or_else(game::discover_game);
     let heading_font = game_path.as_deref().and_then(GameHeadingFont::load);
     let artwork = Artwork::default();
-    Application::new()
-        .with_assets(artwork.clone())
-        .run(move |cx: &mut App| {
-            gpui_component::init(cx);
-            if let Err(error) = cx
-                .text_system()
-                .add_fonts(vec![Cow::Borrowed(include_bytes!("data/fonts/DMSans.ttf"))])
-            {
-                eprintln!("Load Sect Forge fonts: {error:#}");
-            }
-            Theme::change(ThemeMode::Dark, None, cx);
-            let theme = Theme::global_mut(cx);
-            let text_size = TextSize::load(&crate::config::app_dir());
-            text_size.apply(theme);
-            theme.font_family = "DM Sans".into();
-            theme.background = Hsla::from(rgb(INK));
-            theme.foreground = Hsla::from(rgb(PAPER));
-            theme.border = Hsla::from(rgb(LINE));
-            theme.input = Hsla::from(rgb(LINE));
-            theme.ring = Hsla::from(rgb(GOLD));
-            let options = WindowOptions {
-                window_bounds: Some(WindowBounds::Windowed(Bounds::centered(
-                    None,
-                    size(px(1260.), px(840.)),
-                    cx,
-                ))),
-                window_min_size: Some(size(px(1000.), px(690.))),
-                titlebar: Some(TitlebarOptions {
-                    title: Some("Sect Forge".into()),
-                    ..Default::default()
-                }),
+    let app = Application::new().with_assets(artwork.clone());
+    // Clicking the Dock icon or launching the app again while it is hidden shows it.
+    app.on_reopen(|cx| cx.activate(true));
+    app.run(move |cx: &mut App| {
+        gpui_component::init(cx);
+        if let Err(error) = cx
+            .text_system()
+            .add_fonts(vec![Cow::Borrowed(include_bytes!("data/fonts/DMSans.ttf"))])
+        {
+            eprintln!("Load Sect Forge fonts: {error:#}");
+        }
+        Theme::change(ThemeMode::Dark, None, cx);
+        let theme = Theme::global_mut(cx);
+        let text_size = TextSize::load(&crate::config::app_dir());
+        text_size.apply(theme);
+        theme.font_family = "DM Sans".into();
+        theme.background = Hsla::from(rgb(INK));
+        theme.foreground = Hsla::from(rgb(PAPER));
+        theme.border = Hsla::from(rgb(LINE));
+        theme.input = Hsla::from(rgb(LINE));
+        theme.ring = Hsla::from(rgb(GOLD));
+        let (window_bounds, display_id) = restored_window_bounds(cx);
+        let options = WindowOptions {
+            window_bounds: Some(window_bounds),
+            display_id,
+            window_min_size: Some(size(px(MIN_WINDOW.0), px(MIN_WINDOW.1))),
+            titlebar: Some(TitlebarOptions {
+                title: Some("Sect Forge".into()),
                 ..Default::default()
-            };
-            match cx.open_window(options, move |window, cx| {
-                let editor = cx
-                    .new(|cx| Editor::new(window, cx, artwork, game_path, heading_font, text_size));
-                cx.new(|cx| Root::new(editor, window, cx))
-            }) {
-                Ok(_) => cx.activate(true),
-                Err(error) => {
-                    eprintln!("Open Sect Forge window: {error:#}");
-                    cx.quit();
-                }
+            }),
+            ..Default::default()
+        };
+        match cx.open_window(options, move |window, cx| {
+            // Closing the window hides the app instead, keeping everything loaded and
+            // any unsaved edits; clicking its icon or launching it again shows it.
+            window.on_window_should_close(cx, |_, cx| {
+                cx.hide();
+                false
+            });
+            let editor =
+                cx.new(|cx| Editor::new(window, cx, artwork, game_path, heading_font, text_size));
+            cx.new(|cx| Root::new(editor, window, cx))
+        }) {
+            Ok(_) => cx.activate(true),
+            Err(error) => {
+                eprintln!("Open Sect Forge window: {error:#}");
+                cx.quit();
             }
-        });
+        }
+    });
     Ok(())
 }

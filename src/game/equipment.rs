@@ -120,6 +120,8 @@ impl Equipment {
 
 pub struct EquipmentStats {
     pub effects: Vec<String>,
+    /// Effects as the game's tooltip lists them: icon, text and scope, in its order.
+    pub lines: Vec<super::EffectLine>,
     pub battle: Vec<String>,
     pub records: Option<Vec<String>>,
 }
@@ -136,6 +138,15 @@ impl CampaignCeos<'_> {
         let sources = Sources::new(packs[0], packs[1..].iter().copied());
         let mut armour_models = ArmourModels::new(&sources, packs)?;
         let effects = ceo_effects(doc, loc, |_| true);
+        let details = super::ceo::effect_details(packs)?;
+        let lines = super::ceo::map_ceo_effects(
+            doc,
+            loc,
+            |_| true,
+            |effect, value, scope, template, _| {
+                super::ceo::effect_line(template, value, scope, loc, details.get(effect))
+            },
+        );
         let mut variants = BTreeMap::<String, BTreeMap<String, Row>>::new();
         for row in sources.effective("ceos_to_equipment_variants", &["ceos_key", "game_mode"])? {
             let key = field(&row, "ceos_key");
@@ -371,6 +382,18 @@ impl CampaignCeos<'_> {
                             .or_else(|| effects.get(key))
                             .cloned()
                             .unwrap_or_default(),
+                        lines: {
+                            let mut lines: Vec<_> = lines
+                                .get(node)
+                                .or_else(|| lines.get(key))
+                                .into_iter()
+                                .flatten()
+                                .flatten()
+                                .cloned()
+                                .collect();
+                            lines.sort_by_key(|line| line.priority);
+                            lines
+                        },
                         records: (records != battle).then_some(records),
                         battle,
                     },

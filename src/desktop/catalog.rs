@@ -2,25 +2,29 @@ use std::ops::Range;
 
 use super::{Editor, caption, col};
 use crate::game::TraitCategory;
-use gpui::{Context, Div, prelude::*};
+use gpui::{Context, Div, SharedString, prelude::*};
 use gpui_component::{
     Sizable,
     button::Button,
     menu::{DropdownMenu, PopupMenuItem},
 };
 
-pub(super) fn filter_menu<T: Copy + Eq + 'static>(
+pub(super) fn filter_menu<T: Copy + Eq + 'static, L: Into<SharedString>>(
     title: &'static str,
-    choices: Vec<(T, &'static str)>,
+    choices: Vec<(T, L)>,
     selected: T,
     select: fn(&mut Editor, T),
     cx: &Context<Editor>,
 ) -> Div {
+    let choices: Vec<(T, SharedString)> = choices
+        .into_iter()
+        .map(|(value, label)| (value, label.into()))
+        .collect();
     let current = choices
         .iter()
         .find(|(value, _)| *value == selected)
-        .unwrap()
-        .1;
+        .map(|(_, label)| label.clone())
+        .unwrap_or_default();
     let editor = cx.weak_entity();
     col().gap_1().child(caption(title)).child(
         Button::new(title)
@@ -29,7 +33,8 @@ pub(super) fn filter_menu<T: Copy + Eq + 'static>(
             .label(current)
             .dropdown_caret(true)
             .dropdown_menu(move |mut menu, _, _| {
-                for &(value, label) in &choices {
+                for (value, label) in &choices {
+                    let (value, label) = (*value, label.clone());
                     let editor = editor.clone();
                     menu = menu.item(
                         PopupMenuItem::new(label)
@@ -99,11 +104,13 @@ impl Catalog {
         }
     }
 
-    pub fn page_size(self, view: CatalogView) -> usize {
+    /// Results per page. Portraits, traits, careers and equipment scroll as one list.
+    pub fn page_size(self, _view: CatalogView) -> usize {
         match self {
-            Self::Portraits => 60,
-            Self::Careers | Self::Traits if view == CatalogView::Grid => 60,
-            _ => 40,
+            Self::Portraits | Self::Traits | Self::Careers | Self::Skills | Self::Equipment => {
+                usize::MAX
+            }
+            Self::Workshop | Self::Characters => 40,
         }
     }
 }
@@ -136,6 +143,9 @@ impl CatalogPage {
         let range = self.range();
         if range.is_empty() {
             return format!("0 {label}");
+        }
+        if self.pages <= 1 {
+            return format!("{} {label}", self.length);
         }
         format!(
             "{}–{} of {} {label}",
@@ -177,18 +187,22 @@ mod tests {
     #[test]
     fn page_sizes_follow_the_results_layout() {
         for view in [CatalogView::List, CatalogView::Grid] {
-            let expected = if view == CatalogView::List { 40 } else { 60 };
-            for catalog in [Catalog::Traits, Catalog::Careers] {
-                let size = catalog.page_size(view);
-                assert_eq!(size, expected);
+            for catalog in [
+                Catalog::Portraits,
+                Catalog::Traits,
+                Catalog::Careers,
+                Catalog::Equipment,
+            ] {
+                let page = CatalogPage::new(3, catalog.page_size(view), 1375);
+                assert_eq!(page.range(), 0..1375);
                 assert_eq!(
-                    CatalogPage::new(1, size, 122).range(),
-                    expected..2 * expected
+                    page.summary(catalog.label()),
+                    format!("1375 {}", catalog.label())
                 );
             }
-            assert_eq!(Catalog::Portraits.page_size(view), 60);
-            for catalog in [Catalog::Equipment, Catalog::Workshop, Catalog::Characters] {
+            for catalog in [Catalog::Workshop, Catalog::Characters] {
                 assert_eq!(catalog.page_size(view), 40);
+                assert_eq!(CatalogPage::new(1, 40, 122).range(), 40..80);
             }
         }
     }

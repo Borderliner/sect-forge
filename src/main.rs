@@ -44,8 +44,9 @@ fn run() -> Result<()> {
     match args.command {
         Command::Build { config, output } => {
             let bytes = fs::read(&config).with_context(|| format!("Read {}", config.display()))?;
-            let config =
+            let mut config: config::Config =
                 serde_json::from_slice(&bytes).context("Read the faction configuration")?;
+            config.resolve_pack_paths();
             let path = export::build(
                 &game,
                 config,

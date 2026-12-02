@@ -420,7 +420,7 @@ impl Roster {
         let mut parentage_changed = false;
         let details = |p: &Person| -> Result<(bool, Option<u32>)> {
             Ok(match p {
-                Person::Founder => (male, Some(config.founder_age.into())),
+                Person::Founder => (male, Some(config.founder_age().into())),
                 Person::Officer(i) => {
                     let o = config
                         .officers
@@ -475,7 +475,7 @@ impl Roster {
                 }
                 Tie::Parent => {
                     let (parent_age, child_age) = aa.zip(ba).context(
-                        "Both ages must be known. Set each custom officer’s age under Starting officers.",
+                        "Both ages must be known. Set each custom officer’s age under Roster.",
                     )?;
                     ensure!(
                         parent_age > child_age,
@@ -614,10 +614,8 @@ mod tests {
 
     #[test]
     fn a_marriage_cannot_conflict_with_existing_or_new_family_ties() {
-        let config = Config {
-            founder_age: 50,
-            ..Config::default()
-        };
+        let mut config = Config::default();
+        config.founder.age = Some(50);
         let daughter = Person::Historical("daughter".into());
         let mut roster = Roster {
             recruits: RecruitCatalog::new(),

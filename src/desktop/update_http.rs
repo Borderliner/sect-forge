@@ -6,11 +6,11 @@ use std::{
     time::{Duration, Instant},
 };
 
-use anyhow::{Context, Result, ensure};
+use anyhow::{Context, Result};
 use windows_sys::Win32::Networking::WinHttp::*;
 use windows_sys::w;
 
-pub(super) const USER_AGENT: &str = concat!("SectForge/", env!("CARGO_PKG_VERSION"));
+use super::{USER_AGENT, check_status, copy_limited};
 
 struct Handle(NonNull<c_void>);
 
@@ -46,15 +46,6 @@ fn network_error() -> anyhow::Error {
             )
         }
         _ => anyhow::anyhow!("GitHub request failed (Windows network error {code})."),
-    }
-}
-
-pub(super) fn check_status(status: u32) -> Result<()> {
-    match status {
-        200 => Ok(()),
-        407 => anyhow::bail!("The proxy requires authentication (HTTP 407)."),
-        429 => anyhow::bail!("GitHub is rate limiting requests (HTTP 429). Try again later."),
-        other => anyhow::bail!("GitHub returned HTTP {other}."),
     }
 }
 
@@ -168,17 +159,4 @@ impl Read for Response {
         }
         Ok(read as usize)
     }
-}
-
-pub(super) fn copy_limited(
-    mut input: impl Read,
-    mut output: impl Write,
-    max_bytes: u64,
-) -> Result<()> {
-    io::copy(&mut input.by_ref().take(max_bytes), &mut output).context("Read GitHub response")?;
-    ensure!(
-        input.read(&mut [0])? == 0,
-        "GitHub response exceeds the update size limit."
-    );
-    Ok(())
 }

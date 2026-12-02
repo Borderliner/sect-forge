@@ -2,14 +2,14 @@ use std::{collections::BTreeMap, fs, io::ErrorKind, path::Path, time::UNIX_EPOCH
 
 use anyhow::{Context as _, Result, ensure};
 use gpui::{AnyElement, Context, Div, SharedString, Window, prelude::*};
-use gpui_component::{Disableable, button::Button};
+use gpui_component::{Disableable, WindowExt as _, button::Button};
 use uuid::Uuid;
 
 use super::{
-    CINNABAR, CLASSES, Catalog, CharacterTab, Editor, Gender, JADE, Page, body, caption, col,
-    control, dot, folders, matches_text, panel, row_ui, ui_length,
+    CINNABAR, CLASSES, Catalog, Editor, JADE, Page, body, caption, col, control, folders,
+    matches_text, row_ui,
 };
-use crate::config::{BASE_ART, DEFAULT_OFFICER_AGE, MAX_OFFICERS, Officer, app_dir};
+use crate::config::{Attribute, DEFAULT_OFFICER_AGE, MAX_OFFICERS, Officer, Seat, app_dir};
 
 #[derive(Clone, Copy, PartialEq, Eq)]
 pub(super) enum CourtView {
@@ -25,47 +25,64 @@ mod tests {
     use crate::config::{Attribute, Config};
 
     #[test]
-    fn replaces_a_linked_build_after_project_reopens() -> Result<()> {
+    fn saved_projects_refresh_only_the_selected_character_on_request() -> Result<()> {
         let temp = tempfile::tempdir()?;
         let directory = temp.path().join("officers");
-        let mut officer = Config::default().founder_as_officer(false);
-        officer.title = "Jade Seal".into();
-        officer.age = Some(68);
-        officer.legendary = true;
-        officer.attributes.insert(Attribute::Authority, 103);
-        officer.portrait_pack = Some("Workshop art.pack".into());
-        officer.starting_career = Some("career".into());
-        officer.starting_traits = vec!["loyal".into()];
-        officer
+        let mut library = SavedOfficers::default();
+        let mut snapshot = Config::default().founder;
+        snapshot.library_id = Some(Uuid::new_v4());
+        snapshot.title = "Jade Seal".into();
+        snapshot.age = Some(68);
+        snapshot.legendary = true;
+        snapshot.attributes.insert(Attribute::Authority, 103);
+        snapshot.portrait_pack = Some("Workshop art.pack".into());
+        snapshot.starting_traits = vec!["loyal".into()];
+        snapshot
             .starting_ancillaries
             .insert("weapon".into(), "sword".into());
-        assert!(SavedOfficers::read(&directory)?.entries.is_empty());
-        let (id, changed) = SavedOfficers::save(&directory, officer.clone())?;
-        assert!(changed);
-        officer.library_id = Some(id);
-        assert_eq!(
-            SavedOfficers::save(&directory, officer.clone())?,
-            (id, false)
-        );
+        assert!(library.put(&directory, snapshot.clone())?);
+        assert!(!library.put(&directory, snapshot.clone())?);
 
-        let mut project = Config::default();
-        project.officers.push(officer);
-        let project_path = temp.path().join("project.json");
-        folders::write_project(&project_path, project)?;
-        let mut reopened_project = folders::read_project(&project_path)?;
-        let officer = &mut reopened_project.officers[0];
-        officer.forename = "Yanyu".into();
-        officer.age = Some(69);
-        officer
+        let mut first = Config::default();
+        first.officers.push(snapshot.clone());
+        let mut second = first.clone();
+        second.officers[0].title = "Keep This Title".into();
+        let first_path = temp.path().join("first.json");
+        let second_path = temp.path().join("second.json");
+        folders::write_project(&first_path, first)?;
+        folders::write_project(&second_path, second)?;
+
+        let mut newer = snapshot.clone();
+        newer.forename = "Yanyu".into();
+        newer.age = None;
+        newer.art_set.clear();
+        newer.starting_rank = Some(4);
+        newer
             .starting_ancillaries
             .insert("weapon".into(), "spear".into());
+        assert!(library.put(&directory, newer.clone())?);
+        let reopened_library = SavedOfficers::read(&directory)?;
+        let mut reopened = folders::read_project(&first_path)?;
+        assert_eq!(reopened.officers[0], snapshot);
+        *reopened.member_mut(Seat::Court(0)) = reopened_library
+            .snapshot_for(&reopened.officers[0], Seat::Court(0))
+            .context("Library copy missing")?;
+        assert_eq!(reopened.officers[0], newer);
+        folders::write_project(&first_path, reopened)?;
+
+        let other = folders::read_project(&second_path)?;
+        assert_eq!(other.officers[0].title, "Keep This Title");
+        assert_eq!(other.officers[0].starting_ancillaries["weapon"], "sword");
+        let founder = reopened_library
+            .snapshot_for(&other.officers[0], Seat::Founder)
+            .context("Founder refresh missing")?;
+        assert_eq!(founder.age, Some(DEFAULT_OFFICER_AGE));
+        assert_eq!(founder.art_set, founder.default_portrait());
+        assert_eq!(founder.starting_rank, None);
         assert_eq!(
-            SavedOfficers::save(&directory, officer.clone())?,
-            (id, true)
+            reopened_library.get(newer.library_id.unwrap()),
+            Some(&newer)
         );
-        let reopened = SavedOfficers::read(&directory)?;
-        assert_eq!(reopened.entries.len(), 1);
-        assert_eq!(reopened.get(id), Some(&*officer));
         Ok(())
     }
 
@@ -75,7 +92,7 @@ mod tests {
 
         let temp = tempfile::tempdir()?;
         let directory = temp.path();
-        let mut original = Config::default().founder_as_officer(false);
+        let mut original = Config::default().founder;
         original.age = Some(25);
         let mut latest = original.clone();
         latest.age = Some(32);
@@ -119,7 +136,7 @@ mod tests {
     #[test]
     fn independent_new_officers_can_share_a_name() -> Result<()> {
         let temp = tempfile::tempdir()?;
-        let mut officer = Config::default().founder_as_officer(false);
+        let mut officer = Config::default().founder;
         let (first, _) = SavedOfficers::save(temp.path(), officer.clone())?;
         officer.age = Some(40);
         let (second, _) = SavedOfficers::save(temp.path(), officer.clone())?;
@@ -138,6 +155,11 @@ pub(super) struct SavedOfficers {
 }
 
 impl SavedOfficers {
+    /// Every saved officer with its library id.
+    pub(super) fn entries(&self) -> impl Iterator<Item = &(Uuid, Officer)> {
+        self.entries.iter()
+    }
+
     fn read(directory: &Path) -> Result<Self> {
         let paths = match fs::read_dir(directory) {
             Ok(paths) => paths,
@@ -163,6 +185,8 @@ impl SavedOfficers {
             }
             let mut officer: Officer = serde_json::from_slice(&fs::read(&path)?)
                 .with_context(|| format!("Read {}", path.display()))?;
+            // Saves from the Windows build store C:\ paths; point them at this machine.
+            officer.character.resolve_pack_paths();
             officer
                 .validate()
                 .with_context(|| format!("Read {}", path.display()))?;
@@ -206,6 +230,7 @@ impl SavedOfficers {
         Ok(Self { entries })
     }
 
+    #[cfg(test)]
     fn save(directory: &Path, mut officer: Officer) -> Result<(Uuid, bool)> {
         officer.validate()?;
         let saved = Self::read(directory)?;
@@ -224,7 +249,39 @@ impl SavedOfficers {
         Ok((id, true))
     }
 
-    fn get(&self, id: Uuid) -> Option<&Officer> {
+    /// Stores `officer` under its library id, in memory and on disk. Returns whether it
+    /// changed. A character that isn't valid yet, such as one with an empty name while it
+    /// is typed, is left as last stored.
+    fn put(&mut self, directory: &Path, mut officer: Officer) -> Result<bool> {
+        let id = officer
+            .library_id
+            .context("The character has no library id.")?;
+        officer.validate()?;
+        if self.get(id) == Some(&officer) {
+            return Ok(false);
+        }
+        fs::create_dir_all(directory)?;
+        folders::write_json(&directory.join(format!("{id}.json")), &officer)?;
+        match self.entries.iter_mut().find(|(key, _)| *key == id) {
+            Some((_, entry)) => *entry = officer,
+            None => self.entries.push((id, officer)),
+        }
+        Ok(true)
+    }
+
+    fn snapshot_for(&self, current: &Officer, seat: Seat) -> Option<Officer> {
+        let id = current.library_id.unwrap_or_else(|| legacy_id(current));
+        let copy = self.get(id)?.clone();
+        if seat == Seat::Founder {
+            let mut founder = copy.with_founder_defaults();
+            founder.starting_rank = None;
+            Some(founder)
+        } else {
+            Some(copy)
+        }
+    }
+
+    pub(super) fn get(&self, id: Uuid) -> Option<&Officer> {
         self.entries
             .iter()
             .find_map(|(key, officer)| (*key == id).then_some(officer))
@@ -245,53 +302,69 @@ fn matches_saved_officer(officer: &Officer, id: Uuid) -> bool {
     officer.library_id.unwrap_or_else(|| legacy_id(officer)) == id
 }
 
+/// Where the officer library keeps its characters, one file each.
+fn library_dir() -> std::path::PathBuf {
+    app_dir().join("officers")
+}
+
 impl Editor {
-    fn founder_snapshot(&self) -> Result<Officer> {
-        let female = match self.config.art_set.as_str() {
-            "" | BASE_ART if self.config.portrait_pack.is_none() => false,
-            _ => self.founder_gender().context(
-                "Load the current founder’s portrait in the selected campaign before saving or changing the founder.",
-            )? == Gender::Female,
-        };
-        Ok(self.config.founder_as_officer(female))
+    /// Loads the officer library, the one store of characters every project uses.
+    pub(super) fn load_library(&mut self) {
+        match SavedOfficers::read(&library_dir()) {
+            Ok(saved) => self.saved_officers = saved,
+            Err(error) => eprintln!("Could not read the officer library: {error:#}"),
+        }
     }
 
-    pub(super) fn save_to_officer_library(&mut self, index: Option<usize>, cx: &mut Context<Self>) {
-        let result = (|| -> Result<String> {
-            let officer = match index {
-                Some(i) => self
-                    .config
-                    .officers
-                    .get(i)
-                    .context("The selected officer is missing.")?
-                    .clone(),
-                None => self.founder_snapshot()?,
-            };
-            let name = officer.name();
-            let (id, changed) = SavedOfficers::save(&app_dir().join("officers"), officer)?;
-            let character = match index {
-                Some(i) => &mut self.config.officers[i].character,
-                None => &mut self.config.character,
-            };
-            character.library_id = Some(id);
-            if changed {
-                Ok(format!("{name} was saved to the officer library."))
-            } else {
-                Ok(format!(
-                    "{name} is already up to date in the officer library."
-                ))
-            }
-        })();
-        self.report_officer_action(result, cx);
+    pub(super) fn can_update_from_library(&self, seat: Seat) -> bool {
+        self.saved_officers
+            .snapshot_for(self.config.member(seat), seat)
+            .is_some()
+    }
+
+    pub(super) fn update_from_library(
+        &mut self,
+        seat: Seat,
+        window: &mut Window,
+        cx: &mut Context<Self>,
+    ) {
+        let Some(snapshot) = self
+            .saved_officers
+            .snapshot_for(self.config.member(seat), seat)
+        else {
+            return;
+        };
+        let name = snapshot.name();
+        *self.config.member_mut(seat) = snapshot;
+        // Recreate the text inputs, while keeping Reset and Don't save available.
+        let baseline = self.character_baseline.take();
+        let original = self.character_snapshot.take();
+        self.edit_officer(seat, window, cx);
+        self.character_baseline = baseline;
+        self.character_snapshot = original;
+        self.edited(cx);
+        window.push_notification(format!("Updated {name} from the officer library."), cx);
+    }
+
+    pub(super) fn save_character_to_library(&mut self, seat: Seat) -> Result<String> {
+        let mut officer = self.config.member(seat).clone();
+        let id = officer.library_id.unwrap_or_else(Uuid::new_v4);
+        officer.library_id = Some(id);
+        let name = officer.name();
+        self.saved_officers.put(&library_dir(), officer)?;
+        self.config.member_mut(seat).library_id = Some(id);
+        if let Some(snapshot) = self.character_snapshot.as_mut() {
+            snapshot.member_mut(seat).library_id = Some(id);
+        }
+        Ok(format!("Saved {name} to the officer library."))
     }
 
     pub(super) fn open_officer_library(&mut self, window: &mut Window, cx: &mut Context<Self>) {
         self.court_view = CourtView::Library;
         self.officer_notice = None;
-        match SavedOfficers::read(&app_dir().join("officers")) {
+        match SavedOfficers::read(&library_dir()) {
             Ok(saved) => self.saved_officers = saved,
             Err(error) => {
-                self.saved_officers = SavedOfficers::default();
                 self.report_officer_action(
                     Err(error.context("Could not open the officer library")),
                     cx,
@@ -299,6 +372,8 @@ impl Editor {
             }
         }
         self.clear_search(window, cx);
+        // Load the saved officers' portraits.
+        self.refresh_galleries(cx);
         cx.notify();
     }
 
@@ -306,25 +381,27 @@ impl Editor {
         &mut self,
         officer: Officer,
         index: Option<usize>,
-        window: &mut Window,
         cx: &mut Context<Self>,
     ) {
         let result = (|| -> Result<String> {
-            let founder = self.founder_snapshot()?;
+            let founder = (!self.config.founder_pending).then(|| self.config.founder.clone());
             let name = officer.name();
             let random_age = officer.age.is_none();
             let default_portrait = officer.art_set.is_empty();
-            self.config.make_founder(officer, index, founder.female)?;
-            self.sync_founder_fields(&self.config, window, cx);
+            self.config.make_founder(officer, index)?;
             self.relationship_editor.clear_selection();
-            self.founder_tab = CharacterTab::Identity;
-            self.change_page(Page::Founder, window, cx);
+            // Stay on this page: the Faction leader card shows the new founder at once.
             self.restore_portrait_source(cx);
             self.edited(cx);
-            let mut message = format!(
-                "{name} is now founder. {} joined the court.",
-                founder.name()
-            );
+            let mut message = match founder {
+                Some(founder) => {
+                    format!(
+                        "{name} is now founder. {} joined the court.",
+                        founder.name()
+                    )
+                }
+                None => format!("{name} is now founder."),
+            };
             if random_age {
                 message.push_str(&format!(" Starting age set to {DEFAULT_OFFICER_AGE}."));
             }
@@ -352,11 +429,11 @@ impl Editor {
     }
 
     fn founder_library_id(&self) -> Option<Uuid> {
-        self.config.library_id.or_else(|| {
-            self.founder_snapshot()
-                .ok()
-                .map(|founder| legacy_id(&founder))
-        })
+        if self.config.founder_pending {
+            return None;
+        }
+        let founder = &self.config.founder;
+        Some(founder.library_id.unwrap_or_else(|| legacy_id(founder)))
     }
 
     fn add_saved_officer(&mut self, id: Uuid, cx: &mut Context<Self>) {
@@ -367,7 +444,7 @@ impl Editor {
                 .context("The saved officer is missing.")?;
             ensure!(
                 self.config.officer_count() < MAX_OFFICERS,
-                "Choose up to {MAX_OFFICERS} starting officers."
+                "Choose up to {MAX_OFFICERS} roster officers."
             );
             ensure!(
                 self.saved_officer_position(id).is_none() && self.founder_library_id() != Some(id),
@@ -381,6 +458,40 @@ impl Editor {
         self.report_officer_action(result, cx);
     }
 
+    /// Asks before deleting a saved officer from the library.
+    fn confirm_delete_saved_officer(
+        &mut self,
+        id: Uuid,
+        window: &mut Window,
+        cx: &mut Context<Self>,
+    ) {
+        use gpui_component::WindowExt as _;
+        let name = self
+            .saved_officers
+            .get(id)
+            .map_or_else(|| "this officer".to_owned(), Officer::name);
+        let editor = cx.weak_entity();
+        window.open_dialog(cx, move |dialog, _, _| {
+            let editor = editor.clone();
+            dialog
+                .title("Delete saved officer?")
+                .child(body(format!(
+                    "Delete {name} from the officer library? Saved projects keep their copies."
+                )))
+                .confirm()
+                .button_props(
+                    gpui_component::dialog::DialogButtonProps::default()
+                        .ok_text("Delete")
+                        .ok_variant(gpui_component::button::ButtonVariant::Danger)
+                        .cancel_text("Cancel"),
+                )
+                .on_ok(move |_, _, cx| {
+                    let _ = editor.update(cx, |this, cx| this.delete_saved_officer(id, cx));
+                    true
+                })
+        });
+    }
+
     fn delete_saved_officer(&mut self, id: Uuid, cx: &mut Context<Self>) {
         let result = (|| {
             let index = self
@@ -389,16 +500,115 @@ impl Editor {
                 .iter()
                 .position(|(key, _)| *key == id)
                 .context("The saved officer is missing.")?;
-            let path = app_dir().join("officers").join(format!("{id}.json"));
+            let path = library_dir().join(format!("{id}.json"));
             if let Err(error) = fs::remove_file(path)
                 && error.kind() != ErrorKind::NotFound
             {
                 return Err(error).context("Could not delete the saved copy");
             }
             let (_, officer) = self.saved_officers.entries.remove(index);
-            Ok(format!("Deleted the saved copy of {}.", officer.name()))
+            Ok(format!(
+                "Deleted {} from the officer library.",
+                officer.name()
+            ))
         })();
         self.report_officer_action(result, cx);
+    }
+
+    /// Sort buttons for an officer list, shared by the Officer Library and Starting
+    /// officers. A first click sorts ascending; clicking the active button again flips the
+    /// direction. `current` is the list's sort and `set` stores a new one.
+    pub(super) fn officer_sort_buttons(
+        &self,
+        scope: &str,
+        current: Option<(Option<Attribute>, bool)>,
+        set: fn(&mut Editor, Option<(Option<Attribute>, bool)>),
+        cx: &mut Context<Self>,
+    ) -> Div {
+        let keys = [
+            ("Total", None),
+            ("Expertise", Some(Attribute::Expertise)),
+            ("Resolve", Some(Attribute::Resolve)),
+            ("Cunning", Some(Attribute::Cunning)),
+            ("Instinct", Some(Attribute::Instinct)),
+            ("Authority", Some(Attribute::Authority)),
+        ];
+        row_ui()
+            .gap_2()
+            .items_center()
+            .flex_wrap()
+            .child(caption("Sort:"))
+            .children(keys.into_iter().map(|(label, stat)| {
+                let active = current.filter(|(key, _)| *key == stat);
+                let text = match active {
+                    Some((_, true)) => format!("{label} ▲"),
+                    Some((_, false)) => format!("{label} ▼"),
+                    None => label.to_owned(),
+                };
+                // Each button takes its attribute's colour, as on the attribute bars; the
+                // total is white.
+                let accent = stat
+                    .and_then(|attribute| Attribute::ALL.iter().position(|a| *a == attribute))
+                    .map_or(0xf2efe6, |index| {
+                        super::attribute_preview::BAR_COLOURS[index]
+                    });
+                control(format!("{scope}-sort-{label}"), active.is_some())
+                    .border_color(gpui::rgb(accent))
+                    .when(active.is_some(), |button| {
+                        button
+                            .bg(gpui::rgb(accent))
+                            .text_color(gpui::rgb(if stat.is_none() { 0x1a1a1a } else { 0xffffff }))
+                    })
+                    .child(text)
+                    .on_click(cx.listener(move |s, _, _, cx| {
+                        let next = match current {
+                            Some((key, ascending)) if key == stat => Some((stat, !ascending)),
+                            _ => Some((stat, true)),
+                        };
+                        set(s, next);
+                        s.set_results_page(0);
+                        cx.notify();
+                    }))
+            }))
+    }
+
+    /// Orders an officer list by `sort` (an attribute or the total, and direction), as the
+    /// sort buttons choose. Equal values keep their order; officers without stats go last.
+    pub(super) fn sort_officers<T>(
+        &self,
+        entries: Vec<T>,
+        officer: impl Fn(&T) -> &Officer,
+        sort: Option<(Option<Attribute>, bool)>,
+    ) -> Vec<T> {
+        let Some((stat, ascending)) = sort else {
+            return entries;
+        };
+        let value = |officer: &Officer| {
+            self.officer_attributes(officer, false)
+                .ok()
+                .map(|preview| match stat {
+                    Some(attribute) => {
+                        let index = Attribute::ALL
+                            .iter()
+                            .position(|a| *a == attribute)
+                            .unwrap_or(0);
+                        preview.total[index]
+                    }
+                    None => preview.total.iter().sum(),
+                })
+        };
+        let mut keyed: Vec<_> = entries
+            .into_iter()
+            .map(|entry| (value(officer(&entry)), entry))
+            .collect();
+        keyed.sort_by(|(a, _), (b, _)| match (a, b) {
+            (Some(a), Some(b)) if ascending => a.total_cmp(b),
+            (Some(a), Some(b)) => b.total_cmp(a),
+            (Some(_), None) => std::cmp::Ordering::Less,
+            (None, Some(_)) => std::cmp::Ordering::Greater,
+            (None, None) => std::cmp::Ordering::Equal,
+        });
+        keyed.into_iter().map(|(_, entry)| entry).collect()
     }
 
     pub(super) fn officer_library(&self, cx: &mut Context<Self>) -> AnyElement {
@@ -418,6 +628,7 @@ impl Editor {
                     .then_some((id, officer, class))
             })
             .collect::<Vec<_>>();
+        let entries = self.sort_officers(entries, |entry| entry.1, self.library_sort);
         let page = self.catalog_page(Catalog::Characters, entries.len());
         self.catalog_column()
             .gap_2()
@@ -426,16 +637,38 @@ impl Editor {
                     .gap_3()
                     .items_center()
                     .flex_wrap()
+                    .child(self.heading("Officer Library", 28.).flex_1())
+                    // The library is unlimited; only a project's court has a size limit.
+                    .child(caption(match self.saved_officers.entries().count() {
+                        1 => "1 saved officer".to_owned(),
+                        count => format!("{count} saved officers"),
+                    }))
                     .child(
-                        control("back-from-officer-library", false)
-                            .child("← Starting officers")
-                            .on_click(cx.listener(|s, _, window, cx| s.return_to_officers(window, cx))),
+                        Button::new("create-saved-officer")
+                            .label("Create new officer")
+                            .on_click(cx.listener(|s, _, window, cx| {
+                                s.create_saved_officer(window, cx)
+                            })),
                     )
-                    .child(self.heading("Officer library", 28.).flex_1())
-                    .child(caption(format!("{} / {MAX_OFFICERS} court slots", self.config.officer_count()))),
+                    .child(
+                        Button::new("copy-historical-officer")
+                            .label("Copy historical")
+                            .on_click(cx.listener(|s, _, window, cx| {
+                                s.court_view = CourtView::HistoricalTemplate;
+                                s.officer_notice = None;
+                                s.clear_search(window, cx);
+                                cx.notify();
+                            })),
+                    ),
             )
-            .child(body("Saved characters are available across projects. Add a copy to your court or make one your founder."))
+            .child(body("Every character from every project. The Roster uses these same characters, so an edit shows wherever a character is used."))
             .child(self.search_box())
+            .child(self.officer_sort_buttons(
+                "library",
+                self.library_sort,
+                |s, sort| s.library_sort = sort,
+                cx,
+            ))
             .child(self.pagination(Catalog::Characters, page, cx))
             .child(self.catalog_results(
                 Catalog::Characters,
@@ -443,31 +676,127 @@ impl Editor {
                     .gap_2()
                     .when(entries.is_empty(), |c| {
                         c.child(body(if self.saved_officers.entries.is_empty() {
-                            "Save a custom officer from Starting officers or save your founder under Personal details."
+                            "Create a new officer to start the library."
                         } else {
                             "No saved officers match your search."
                         }))
                     })
-                    .children(entries[page.range()].iter().map(|&(id, officer, class)| {
+                    .children(entries[page.range()].iter().map(|&(id, officer, _)| {
                         let is_founder = founder_id == Some(*id);
-                        self.saved_officer_row(*id, officer, class.1, class.3, is_founder, cx)
+                        self.saved_officer_row(*id, officer, is_founder, cx)
                     })),
             ))
             .into_any_element()
+    }
+
+    /// The Roster's left column: the Officer Library's characters not yet in this court,
+    /// with their attributes, to add to the court or make founder.
+    pub(super) fn roster_library(&self, cx: &mut Context<Self>) -> Div {
+        let query = self.query(cx);
+        let founder_id = self.founder_library_id();
+        let entries = self
+            .saved_officers
+            .entries
+            .iter()
+            .filter(|(id, _)| founder_id != Some(*id) && self.saved_officer_position(*id).is_none())
+            .filter(|(_, officer)| {
+                let class = CLASSES
+                    .iter()
+                    .find(|c| c.0 == officer.subtype)
+                    .map_or("", |c| c.1);
+                matches_text(&query, &[&officer.name(), class, &officer.title])
+            })
+            .collect::<Vec<_>>();
+        let entries = self.sort_officers(entries, |entry| &entry.1, self.library_sort);
+        let page = self.catalog_page(Catalog::Characters, entries.len());
+        let full = self.config.officer_count() >= MAX_OFFICERS;
+        // Making a founder sends the current one to the court, which needs a free place.
+        let no_room_for_founder = full && !self.config.founder_pending;
+        let list = col()
+            .gap_2()
+            .when(entries.is_empty(), |c| {
+                c.child(body(if self.saved_officers.entries.is_empty() {
+                    "The Officer Library is empty. Create officers there first."
+                } else if query.is_empty() {
+                    "Every library officer is in this court."
+                } else {
+                    "No library officers match your search."
+                }))
+            })
+            .children(entries[page.range()].iter().map(|(id, officer)| {
+                let id = *id;
+                let buttons = vec![
+                    Button::new(SharedString::from(format!("roster-add-{id}")))
+                        .label("Add to court")
+                        .disabled(full)
+                        .when(full, |button| {
+                            button.tooltip(format!(
+                                "This project's starting court is full ({MAX_OFFICERS} officers)."
+                            ))
+                        })
+                        .on_click(cx.listener(move |s, _, _, cx| {
+                            cx.stop_propagation();
+                            s.add_saved_officer(id, cx)
+                        }))
+                        .into_any_element(),
+                    Button::new(SharedString::from(format!("roster-promote-{id}")))
+                        .label("Make founder")
+                        .tooltip(if self.config.founder_pending {
+                            "This officer leads the faction."
+                        } else if no_room_for_founder {
+                            "Free a court slot for the current founder first."
+                        } else {
+                            "The current founder moves to the starting court."
+                        })
+                        .disabled(no_room_for_founder)
+                        .on_click(cx.listener(move |s, _, _, cx| {
+                            cx.stop_propagation();
+                            if let Some(saved) = s.saved_officers.get(id) {
+                                let mut officer = saved.clone();
+                                officer.library_id = Some(id);
+                                s.promote_officer(officer, None, cx);
+                            }
+                        }))
+                        .into_any_element(),
+                ];
+                self.roster_card(
+                    &format!("roster-library-{id}"),
+                    officer,
+                    Some(super::founder_options::CardOpens::Library(id)),
+                    buttons,
+                    cx,
+                )
+            }));
+        col()
+            .flex_1()
+            .min_w_0()
+            .min_h_0()
+            .gap_3()
+            .child(self.heading("Officer Library", 28.))
+            .child(body(
+                "Characters not yet in this court. Edit them in the Officer Library.",
+            ))
+            .child(self.search_box())
+            .child(self.officer_sort_buttons(
+                "library",
+                self.library_sort,
+                |s, sort| s.library_sort = sort,
+                cx,
+            ))
+            .child(self.pagination(Catalog::Characters, page, cx))
+            .child(self.catalog_results(Catalog::Characters, list))
     }
 
     fn saved_officer_row(
         &self,
         id: Uuid,
         officer: &Officer,
-        class: &str,
-        tone: u32,
         is_founder: bool,
         cx: &mut Context<Self>,
-    ) -> Div {
+    ) -> gpui::Stateful<Div> {
         let in_court = self.saved_officer_position(id).is_some();
         let full = self.config.officer_count() >= MAX_OFFICERS;
-        let full_for_promotion = full && !in_court;
+        let full_for_promotion = full && !in_court && !self.config.founder_pending;
         let add_label = if is_founder {
             "Current founder"
         } else if in_court {
@@ -475,59 +804,229 @@ impl Editor {
         } else {
             "Add to court"
         };
-        let age = officer
-            .age
-            .map_or_else(|| "Random age".into(), |age| format!("Age {age}"));
-        panel().child(
-            row_ui()
-                .gap_2()
-                .items_center()
-                .flex_wrap()
-                .child(dot(tone, 9.))
-                .child(
-                    col()
-                        .flex_1()
-                        .min_w(ui_length(170.))
-                        .child(caption(officer.name()))
-                        .child(body(format!(
-                            "{class} · {age} · {} traits · {} equipped",
-                            officer.starting_traits.len(),
-                            officer.starting_ancillaries.len()
-                        )))
-                        .when(!officer.title.is_empty(), |c| {
-                            c.child(body(officer.title.clone()))
-                        }),
-                )
-                .child(
-                    Button::new(SharedString::from(format!("add-saved-{id}")))
-                        .label(add_label)
-                        .disabled(full || is_founder || in_court)
-                        .on_click(cx.listener(move |s, _, _, cx| s.add_saved_officer(id, cx))),
-                )
-                .child(
-                    Button::new(SharedString::from(format!("promote-saved-{id}")))
-                        .label("Make founder")
-                        .tooltip(if full_for_promotion {
-                            "Free a court slot for the current founder first."
-                        } else {
-                            "The current founder moves to the starting court."
-                        })
-                        .disabled(is_founder || full_for_promotion)
-                        .on_click(cx.listener(move |s, _, window, cx| {
-                            if let Some(saved) = s.saved_officers.get(id) {
-                                let index = s.saved_officer_position(id);
-                                let mut officer =
-                                    index.map_or(saved, |i| &s.config.officers[i]).clone();
-                                officer.library_id = Some(id);
-                                s.promote_officer(officer, index, window, cx);
-                            }
-                        })),
-                )
-                .child(
-                    Button::new(SharedString::from(format!("delete-saved-{id}")))
-                        .label("Delete saved copy")
-                        .on_click(cx.listener(move |s, _, _, cx| s.delete_saved_officer(id, cx))),
-                ),
+        let buttons = vec![
+            Button::new(SharedString::from(format!("add-saved-{id}")))
+                .label(add_label)
+                .disabled(full || is_founder || in_court)
+                .when(full && !is_founder && !in_court, |button| {
+                    button.tooltip(format!(
+                        "This project's starting court is full ({MAX_OFFICERS} officers)."
+                    ))
+                })
+                .on_click(cx.listener(move |s, _, _, cx| {
+                    cx.stop_propagation();
+                    s.add_saved_officer(id, cx)
+                }))
+                .into_any_element(),
+            Button::new(SharedString::from(format!("promote-saved-{id}")))
+                .label("Make founder")
+                .tooltip(if full_for_promotion {
+                    "Free a court slot for the current founder first."
+                } else {
+                    "The current founder moves to the starting court."
+                })
+                .disabled(is_founder || full_for_promotion)
+                .on_click(cx.listener(move |s, _, _, cx| {
+                    cx.stop_propagation();
+                    if let Some(saved) = s.saved_officers.get(id) {
+                        let index = s.saved_officer_position(id);
+                        let mut officer = index.map_or(saved, |i| &s.config.officers[i]).clone();
+                        officer.library_id = Some(id);
+                        s.promote_officer(officer, index, cx);
+                    }
+                }))
+                .into_any_element(),
+            Button::new(SharedString::from(format!("delete-saved-{id}")))
+                .label("Delete")
+                .on_click(cx.listener(move |s, _, window, cx| {
+                    cx.stop_propagation();
+                    s.confirm_delete_saved_officer(id, window, cx)
+                }))
+                .into_any_element(),
+        ];
+        // The same card as Starting officers, with the library's own buttons.
+        self.officer_card(
+            &format!("saved-{id}"),
+            officer,
+            Some(super::founder_options::CardOpens::Library(id)),
+            buttons,
+            cx,
         )
     }
+}
+
+/// Leaving the character screen with changes asks whether to keep them.
+impl Editor {
+    /// The edited character as the officer library stores it, for spotting changes.
+    fn character_state(&self) -> Option<(Seat, String)> {
+        let seat = self.officer_editor.as_ref()?.seat;
+        if let Seat::Court(index) = seat
+            && index >= self.config.officers.len()
+        {
+            return None;
+        }
+        let mut officer = self.config.member(seat).clone();
+        officer.character.library_id = None;
+        Some((seat, serde_json::to_string(&officer).ok()?))
+    }
+
+    /// Remembers the edited character as it is now, so leaving only asks after changes.
+    pub(super) fn mark_character_unchanged(&mut self) {
+        self.character_baseline = self.character_state();
+        self.character_snapshot = Some(self.config.clone());
+    }
+
+    fn character_changed(&self) -> bool {
+        match (&self.character_baseline, self.character_state()) {
+            (Some(baseline), Some(now)) => *baseline != now,
+            _ => false,
+        }
+    }
+
+    /// Restores the character as it was when the sheet opened.
+    fn discard_character_changes(&mut self, window: &mut Window, cx: &mut Context<Self>) {
+        let Some(saved) = self.character_snapshot.clone() else {
+            return;
+        };
+        let Some(seat) = self.officer_editor.as_ref().map(|editor| editor.seat) else {
+            return;
+        };
+        match seat {
+            Seat::Court(index) => {
+                if let (Some(officer), Some(previous)) = (
+                    self.config.officers.get_mut(index),
+                    saved.officers.get(index),
+                ) {
+                    *officer = previous.clone();
+                }
+            }
+            Seat::Founder => {
+                // The founder's portrait can also rename the faction, so that comes back too.
+                self.config.founder = saved.founder.clone();
+                self.config.sect_name = saved.sect_name.clone();
+                self.show_faction_name(saved.sect_name.clone(), window, cx);
+                self.config.faction_key = saved.faction_key.clone();
+            }
+        }
+        self.restore_portrait_source(cx);
+        self.mark_character_unchanged();
+        self.edited(cx);
+    }
+
+    /// Reset: undoes every edit since the screen opened and stays on it.
+    pub(super) fn reset_character(&mut self, window: &mut Window, cx: &mut Context<Self>) {
+        if !self.character_changed() {
+            return;
+        }
+        self.discard_character_changes(window, cx);
+        // The officer's text boxes hold their own text; rebuild them from the restored one.
+        if let Some(seat) = self.officer_editor.as_ref().map(|editor| editor.seat) {
+            self.edit_officer(seat, window, cx);
+        }
+    }
+
+    /// Leaves the character screen. With changes since it opened, first asks whether to
+    /// save them (Save), discard them (Don't save) or stay (Cancel).
+    pub(super) fn leave_character(
+        &mut self,
+        leave: Leave,
+        window: &mut Window,
+        cx: &mut Context<Self>,
+    ) {
+        // The current page in the rail: from an officer, founder or not, that means its
+        // list.
+        let leave = match leave {
+            Leave::To(page) if page == self.page && self.officer_editor.is_some() => Leave::Back,
+            Leave::To(page) if page == self.page => return,
+            leave => leave,
+        };
+        let unsaved_library_entry = self.library_edit.as_ref().is_some_and(|(id, _)| {
+            !self.character_read_only() && self.saved_officers.get(*id).is_none()
+        });
+        if !self.in_character_editor() || (!unsaved_library_entry && !self.character_changed()) {
+            self.go(leave, window, cx);
+            return;
+        }
+        let name = match self.officer_editor.as_ref().map(|editor| editor.seat) {
+            Some(Seat::Court(index)) if index >= self.config.officers.len() => {
+                "This character".into()
+            }
+            Some(seat) => self.config.member(seat).name(),
+            None => "This character".into(),
+        };
+        let question =
+            format!("Save the changes to {name} before leaving? Don't save discards them.");
+        let editor = cx.weak_entity();
+        window.open_dialog(cx, move |dialog, _, _| {
+            let save = editor.clone();
+            let skip = editor.clone();
+            dialog
+                .title("Save changes?")
+                .child(body(question.clone()))
+                .overlay_closable(false)
+                .button_props(
+                    gpui_component::dialog::DialogButtonProps::default()
+                        .ok_text("Save")
+                        .cancel_text("Cancel"),
+                )
+                .footer(move |ok, cancel, window, cx| {
+                    let skip = skip.clone();
+                    vec![
+                        cancel(window, cx),
+                        Button::new("dont-save")
+                            .label("Don't save")
+                            .on_click(move |_, window, cx| {
+                                window.close_dialog(cx);
+                                let _ = skip.update(cx, |this, cx| {
+                                    this.discard_character_changes(window, cx);
+                                    this.go(leave, window, cx);
+                                });
+                            })
+                            .into_any_element(),
+                        ok(window, cx),
+                    ]
+                })
+                .on_ok(move |_, window, cx| {
+                    save.update(cx, |this, cx| {
+                        if this.library_edit.is_some() {
+                            match this.save_character_to_library(Seat::Court(0)) {
+                                Ok(_) => {}
+                                Err(error) => {
+                                    window.push_notification(format!("{error:#}"), cx);
+                                    return false;
+                                }
+                            }
+                        }
+                        this.mark_character_unchanged();
+                        this.go(leave, window, cx);
+                        true
+                    })
+                    .unwrap_or(true)
+                })
+        });
+    }
+
+    fn go(&mut self, leave: Leave, window: &mut Window, cx: &mut Context<Self>) {
+        match leave {
+            Leave::Back if self.officer_editor.is_some() => self.return_to_officers(window, cx),
+            Leave::Back => self.change_page(Page::Officers, window, cx),
+            Leave::To(page) => {
+                // Another page starts at its top.
+                self.list_place = None;
+                self.change_page(page, window, cx);
+                if page == Page::Library {
+                    self.open_officer_library(window, cx);
+                }
+            }
+        }
+        cx.notify();
+    }
+}
+
+/// Where leaving the character screen goes: back to its parent (the Roster or the Officer
+/// Library), or to a page picked in the rail.
+#[derive(Clone, Copy)]
+pub(super) enum Leave {
+    Back,
+    To(Page),
 }

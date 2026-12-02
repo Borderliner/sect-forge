@@ -22,8 +22,8 @@ pub(super) fn prepare(
     capacity: &mut BTreeMap<String, u32>,
 ) -> Result<Vec<u8>> {
     let mut requested = BTreeMap::new();
-    for character in
-        std::iter::once(&config.character).chain(config.officers.iter().map(|o| &o.character))
+    for character in std::iter::once(&config.founder.character)
+        .chain(config.officers.iter().map(|o| &o.character))
     {
         for key in character.starting_ancillaries.values() {
             let item = &items[key];

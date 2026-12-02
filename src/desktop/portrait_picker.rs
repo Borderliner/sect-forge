@@ -12,6 +12,49 @@ use raster::quality;
 #[cfg(test)]
 mod audit;
 
+/// "All" leaves a filter off; "Unknown" matches portraits without that information.
+#[derive(Clone, Copy, PartialEq, Eq)]
+pub(super) struct PortraitFilters {
+    pub gender: &'static str,
+    pub class: &'static str,
+    pub kind: &'static str,
+    pub culture: &'static str,
+}
+
+impl Default for PortraitFilters {
+    fn default() -> Self {
+        Self {
+            gender: "All",
+            class: "All",
+            kind: "All",
+            culture: "All",
+        }
+    }
+}
+
+impl PortraitFilters {
+    pub fn is_default(&self) -> bool {
+        *self == Self::default()
+    }
+
+    pub fn matches(&self, item: &Portrait) -> bool {
+        let fits = |filter: &str, value: Option<&str>| {
+            filter == "All" || filter == value.unwrap_or("Unknown")
+        };
+        fits(self.gender, Some(item.gender))
+            && fits(self.class, item.class())
+            && fits(
+                self.kind,
+                Some(if item.historical() {
+                    "Historical"
+                } else {
+                    "Generic"
+                }),
+            )
+            && fits(self.culture, item.culture())
+    }
+}
+
 pub(super) struct Gallery {
     pub rows: Vec<Portrait>,
     pub groups: Vec<Vec<usize>>,
@@ -193,7 +236,7 @@ impl ComposedAssets {
             };
             imageops::overlay(&mut image, &outfit, 0, 0);
         }
-        let Some(image) = raster::crop(&image) else {
+        let Some(image) = raster::trim(&image) else {
             return Ok(None);
         };
         let mut output = Cursor::new(Vec::new());
@@ -467,7 +510,12 @@ impl Gallery {
             .is_some_and(|p| p.kind == PreviewKind::Portrait)
     }
 
-    pub fn tiles(&self, gender: &str, query: &str, selected: Option<&str>) -> Vec<&Portrait> {
+    pub fn tiles(
+        &self,
+        filters: &PortraitFilters,
+        query: &str,
+        selected: Option<&str>,
+    ) -> Vec<&Portrait> {
         let mut matches = Vec::new();
         for members in &self.groups {
             let mut preferred: Option<&Portrait> = None;
@@ -475,10 +523,17 @@ impl Gallery {
                 let item = &self.rows[index];
                 if !self.complete(item)
                     || !(item.can_export || item.needs_model())
-                    || (gender != "All" && gender != item.gender)
+                    || !filters.matches(item)
                     || !super::matches_text(
                         query,
-                        &[&item.label, &item.search, &item.key, item.gender],
+                        &[
+                            &item.label,
+                            &item.search,
+                            &item.key,
+                            item.gender,
+                            item.class().unwrap_or_default(),
+                            item.culture().unwrap_or_default(),
+                        ],
                     )
                 {
                     continue;
@@ -507,6 +562,62 @@ impl Gallery {
             _ if !item.can_export => "No campaign model",
             _ => item.gender,
         }
+    }
+}
+
+impl super::Editor {
+    pub(super) fn portrait_filter_bar(&self, cx: &mut gpui::Context<Self>) -> gpui::Div {
+        use gpui::prelude::*;
+        let filters = self.portrait_filters;
+        let mut classes = vec![("All", "All classes")];
+        classes.extend(crate::portraits::PORTRAIT_CLASSES.map(|(_, label)| (label, label)));
+        classes.push(("Unknown", "Unknown"));
+        super::row_ui()
+            .gap_3()
+            .items_end()
+            .flex_wrap()
+            .child(super::catalog::filter_menu(
+                "Class",
+                classes,
+                filters.class,
+                |this, v| this.portrait_filters.class = v,
+                cx,
+            ))
+            .child(super::catalog::filter_menu(
+                "Type",
+                vec![
+                    ("All", "Historical and generic"),
+                    ("Historical", "Historical characters"),
+                    ("Generic", "Generic faces"),
+                ],
+                filters.kind,
+                |this, v| this.portrait_filters.kind = v,
+                cx,
+            ))
+            .child(super::catalog::filter_menu(
+                "Culture",
+                vec![
+                    ("All", "All cultures"),
+                    ("Han Chinese", "Han Chinese"),
+                    ("Nanman", "Nanman"),
+                    ("Unknown", "Unknown"),
+                ],
+                filters.culture,
+                |this, v| this.portrait_filters.culture = v,
+                cx,
+            ))
+            .when(!filters.is_default(), |row| {
+                row.child(
+                    super::control("portrait-filters-reset", false)
+                        .h(super::ui_length(28.))
+                        .child("Clear filters")
+                        .on_click(cx.listener(|this, _, _, cx| {
+                            this.portrait_filters = PortraitFilters::default();
+                            this.set_results_page(0);
+                            cx.notify();
+                        })),
+                )
+            })
     }
 }
 
@@ -606,9 +717,12 @@ mod tests {
         assert_eq!(image("layered", Some("bad_coat"))?, assembled);
         assert_eq!(
             image("complete", Some("green_coat"))?,
-            raster::crop(&raster::decode(&dress).unwrap()).unwrap()
+            raster::trim(&raster::decode(&dress).unwrap()).unwrap()
         );
-        assert_eq!(gallery.tiles("All", "", None).len(), 2);
+        assert_eq!(
+            gallery.tiles(&PortraitFilters::default(), "", None).len(),
+            2
+        );
         assert!(
             gallery
                 .image(gallery.find("missing").unwrap(), None)
@@ -711,7 +825,7 @@ mod tests {
             Some(2),
             &Artwork::default(),
         );
-        let tiles = gallery.tiles("All", "second", Some("second"));
+        let tiles = gallery.tiles(&PortraitFilters::default(), "second", Some("second"));
         assert_eq!(tiles.len(), 1);
         assert_eq!(tiles[0].key, "second");
         assert!(
@@ -720,15 +834,32 @@ mod tests {
                 .path
                 .contains("/halfbody_large/large/")
         );
-        assert_eq!(gallery.tiles("All", "first", None)[0].key, "first");
-        assert_eq!(gallery.tiles("All", "", None).len(), 1);
+        assert_eq!(
+            gallery.tiles(&PortraitFilters::default(), "first", None)[0].key,
+            "first"
+        );
+        assert_eq!(
+            gallery.tiles(&PortraitFilters::default(), "", None).len(),
+            1
+        );
         let unmatched = gallery
             .rows
             .iter()
             .find(|p| p.label == "Unmatched")
             .unwrap();
         assert_eq!(gallery.detail(unmatched), "Unit card only");
-        assert!(gallery.tiles("Female", "", None).is_empty());
+        assert!(
+            gallery
+                .tiles(
+                    &PortraitFilters {
+                        gender: "Female",
+                        ..Default::default()
+                    },
+                    "",
+                    None
+                )
+                .is_empty()
+        );
         Ok(())
     }
 
@@ -859,8 +990,8 @@ mod tests {
                     assert!(row.matches_key(&old.key));
                 }
                 if i == 0 {
-                    config.art_set = row.key.clone();
-                    config.portrait_pack = Some(file.clone());
+                    config.founder.art_set = row.key.clone();
+                    config.founder.portrait_pack = Some(file.clone());
                 } else {
                     // Also exercise projects which saved the Workshop asset key before enabling compatibility.
                     let mut o: Officer = serde_json::from_value(

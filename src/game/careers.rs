@@ -19,6 +19,8 @@ pub struct Career {
     pub title: String,
     pub description: String,
     pub effects: Vec<CareerEffect>,
+    /// Effects as the game's tooltip lists them: icon, text and scope, in its order.
+    pub lines: Vec<super::EffectLine>,
 }
 
 impl Game {
@@ -127,6 +129,26 @@ impl Game {
         }
         let lists: HashSet<_> = backgrounds.iter().map(|b| b.3).collect();
         let effects = map_ceo_effects(&doc, &effects_loc, |k| lists.contains(k), CareerEffect::new);
+        let mut line_labels = effects_loc.clone();
+        for path in [super::ceo::SCOPE_LOC, super::ceo::REPLACEMENT_LOC] {
+            line_labels.extend(
+                localization(&self.pack, path)
+                    .or_else(|_| localization(&open_pack(&self.local_en)?, path))
+                    .unwrap_or_default(),
+            );
+        }
+        let packs: Vec<&Pack> = std::iter::once(self.pack.as_ref())
+            .chain(overlays.iter().copied())
+            .collect();
+        let details = super::ceo::effect_details(&packs)?;
+        let lines = map_ceo_effects(
+            &doc,
+            &line_labels,
+            |k| lists.contains(k),
+            |effect, value, scope, template, _| {
+                super::ceo::effect_line(template, value, scope, &line_labels, details.get(effect))
+            },
+        );
         let mut careers: Vec<_> = backgrounds
             .into_iter()
             .map(|(key, title, description, effect_key)| Career {
@@ -134,6 +156,17 @@ impl Game {
                 title: title.clone(),
                 description,
                 effects: effects.get(effect_key).cloned().unwrap_or_default(),
+                lines: {
+                    let mut lines: Vec<_> = lines
+                        .get(effect_key)
+                        .into_iter()
+                        .flatten()
+                        .flatten()
+                        .cloned()
+                        .collect();
+                    lines.sort_by_key(|line| line.priority);
+                    lines
+                },
             })
             .collect();
         careers.sort_by_cached_key(|career| (career.title.to_lowercase(), career.key.clone()));
