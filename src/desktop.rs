@@ -744,6 +744,11 @@ impl Editor {
         cx.notify();
     }
 
+    /// Pages that list the Officer Library's characters with their portraits.
+    fn shows_library_portraits(&self) -> bool {
+        matches!(self.page, Page::Library | Page::Officers)
+    }
+
     fn refresh_galleries(&mut self, cx: &mut Context<Self>) {
         let Some(lib) = &self.library else { return };
         let overlays = if self.config.expanded_compat {
@@ -783,8 +788,9 @@ impl Editor {
                 needed.push(officer.portrait_pack.clone());
             }
         }
-        // The Officer Library shows every saved officer's portrait.
-        if self.page == Page::Library {
+        // The Officer Library, and the Roster's library list, show every saved officer's
+        // portrait. Keeping them loaded means going back to the list doesn't load them again.
+        if self.shows_library_portraits() {
             for (_, officer) in self.saved_officers.entries() {
                 if !needed.contains(&officer.portrait_pack) {
                     needed.push(officer.portrait_pack.clone());
@@ -841,7 +847,7 @@ impl Editor {
                                     .officers
                                     .iter()
                                     .any(|officer| officer.portrait_pack == path)
-                                || (editor.page == Page::Library
+                                || (editor.shows_library_portraits()
                                     && editor
                                         .saved_officers
                                         .entries()
@@ -2152,9 +2158,12 @@ impl Editor {
     fn return_to_officers(&mut self, window: &mut Window, cx: &mut Context<Self>) {
         if self.library_edit.is_some() {
             self.end_library_edit(cx);
-            self.open_officer_library(window, cx);
-            self.restore_list_place(window, cx);
-            return;
+            if self.page == Page::Library {
+                self.open_officer_library(window, cx);
+                self.restore_list_place(window, cx);
+                return;
+            }
+            // A library officer viewed from the Roster's library list goes back to the Roster.
         }
         if self.officer_editor.take().is_some() {
             self.restore_portrait_source(cx);
@@ -2173,10 +2182,10 @@ impl Editor {
         (matches!(self.page, Page::Officers | Page::Library) && self.officer_editor.is_some())
     }
 
-    /// An officer opened from the Roster is shown read-only; edits happen in the Officer
-    /// Library.
+    /// An officer opened from the Roster, from either list, is shown read-only; edits
+    /// happen in the Officer Library.
     fn character_read_only(&self) -> bool {
-        self.page == Page::Officers && self.officer_editor.is_some() && self.library_edit.is_none()
+        self.page == Page::Officers && self.officer_editor.is_some()
     }
 
     /// The open project, even while a library officer is on the character screen.
@@ -2269,7 +2278,7 @@ impl Editor {
                     .when(officer.is_some(), |row| {
                         row.child(
                             control("back-to-officers", false)
-                                .child(if self.library_edit.is_some() {
+                                .child(if self.page == Page::Library {
                                     "← Officer Library"
                                 } else {
                                     "← Roster"

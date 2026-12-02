@@ -725,7 +725,10 @@ impl Editor {
                                 "This project's starting court is full ({MAX_OFFICERS} officers)."
                             ))
                         })
-                        .on_click(cx.listener(move |s, _, _, cx| s.add_saved_officer(id, cx)))
+                        .on_click(cx.listener(move |s, _, _, cx| {
+                            cx.stop_propagation();
+                            s.add_saved_officer(id, cx)
+                        }))
                         .into_any_element(),
                     Button::new(SharedString::from(format!("roster-promote-{id}")))
                         .label("Make founder")
@@ -738,6 +741,7 @@ impl Editor {
                         })
                         .disabled(no_room_for_founder)
                         .on_click(cx.listener(move |s, _, _, cx| {
+                            cx.stop_propagation();
                             if let Some(saved) = s.saved_officers.get(id) {
                                 let mut officer = saved.clone();
                                 officer.library_id = Some(id);
@@ -746,7 +750,13 @@ impl Editor {
                         }))
                         .into_any_element(),
                 ];
-                self.roster_card(&format!("roster-library-{id}"), officer, None, buttons, cx)
+                self.roster_card(
+                    &format!("roster-library-{id}"),
+                    officer,
+                    Some(super::founder_options::CardOpens::Library(id)),
+                    buttons,
+                    cx,
+                )
             }));
         col()
             .flex_1()
