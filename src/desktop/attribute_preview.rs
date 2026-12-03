@@ -485,17 +485,18 @@ impl Editor {
             .unwrap_or_else(|| o.starting_ancillaries.clone());
         let catalog = self.equipment_catalog().ok();
         let editor = cx.weak_entity();
-        if worn.is_empty() {
-            return row_ui()
-                .gap_2()
-                .child(caption("Equipment"))
-                .child(caption("Campaign defaults"));
-        }
-        row_ui()
-            .items_center()
-            .flex_wrap()
-            .gap_2()
-            .child(caption("Equipment"))
+        col()
+            .w(ui_length(196.))
+            .max_w_full()
+            .pt_1()
+            .gap_1()
+            .child(
+                row_ui().h(ui_length(TITLE_HEIGHT)).items_center().child(
+                    caption("EQUIPMENT:")
+                        .text_size(ui_length(12.))
+                        .text_color(rgb(PAPER)),
+                ),
+            )
             .children(ORDER.map(|slot| {
                 let key = worn.get(slot).cloned();
                 let item = key
@@ -515,13 +516,14 @@ impl Editor {
                     .items_center()
                     .child(item_badge(
                         icon,
-                        18. * self.text_size.factor(),
+                        22. * self.text_size.factor(),
                         ring,
                         INK,
                         None,
                     ))
                     .child(
-                        body(name)
+                        body(name.to_uppercase())
+                            .min_w_0()
                             .text_size(ui_length(12.))
                             .font_weight(FontWeight::SEMIBOLD)
                             .text_color(rgb(if item.is_some() { PAPER } else { MUTED }))
@@ -531,48 +533,6 @@ impl Editor {
                         let card =
                             super::equipment_picker::EquipmentTooltip::new(editor.clone(), key);
                         row.tooltip(move |_, cx| cx.new(|_| card.clone()).into())
-                    })
-            }))
-    }
-
-    /// A compact trait summary for a library card.
-    pub(super) fn library_card_traits(
-        &self,
-        officer: &crate::config::Officer,
-        scope: &str,
-        cx: &mut Context<Self>,
-    ) -> Div {
-        let traits = self
-            .character_catalog()
-            .ok()
-            .and_then(|c| c.traits.as_ref().ok());
-        row_ui()
-            .items_center()
-            .flex_wrap()
-            .gap_2()
-            .child(caption("Traits"))
-            .when(officer.starting_traits.is_empty(), |row| {
-                row.child(caption("Campaign defaults"))
-            })
-            .children(officer.starting_traits.iter().map(|key| {
-                let item = traits.and_then(|traits| traits.iter().find(|item| &item.key == key));
-                div()
-                    .id(SharedString::from(format!("{scope}-trait-{key}")))
-                    .child(
-                        caption(
-                            item.map_or(key.as_str(), |item| item.title.as_str())
-                                .to_owned(),
-                        )
-                        .text_color(rgb(PAPER)),
-                    )
-                    .when(item.is_some(), |label| {
-                        label.tooltip(
-                            super::hover_card::HoverCard::new(
-                                cx.weak_entity(),
-                                super::hover_card::Subject::Trait(key.clone()),
-                            )
-                            .builder(),
-                        )
                     })
             }))
     }
