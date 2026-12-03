@@ -162,6 +162,35 @@ mod tests {
     }
 }
 
+/// What an officer list sorts by.
+#[derive(Clone, Copy, PartialEq, Eq)]
+pub(super) enum SortKey {
+    /// Family name, then given name.
+    Name,
+    /// The sum of the attributes.
+    Total,
+    Stat(Attribute),
+}
+
+/// The sort buttons in order, with their labels.
+const SORT_KEYS: [(&str, SortKey); 7] = [
+    ("Name", SortKey::Name),
+    ("Total", SortKey::Total),
+    ("Expertise", SortKey::Stat(Attribute::Expertise)),
+    ("Resolve", SortKey::Stat(Attribute::Resolve)),
+    ("Cunning", SortKey::Stat(Attribute::Cunning)),
+    ("Instinct", SortKey::Stat(Attribute::Instinct)),
+    ("Authority", SortKey::Stat(Attribute::Authority)),
+];
+
+/// On the Officer Library page the sort and class buttons share one width, and their
+/// row captions another, so each class sits under its primary attribute.
+const FILTER_BUTTON_WIDTH: f32 = 120.;
+const FILTER_CAPTION_WIDTH: f32 = 44.;
+
+/// An officer list's sort, the key and whether ascending, or the list's own order.
+pub(super) type OfficerSort = Option<(SortKey, bool)>;
+
 #[derive(Default)]
 pub(super) struct SavedOfficers {
     entries: Vec<(Uuid, Officer)>,
@@ -349,6 +378,10 @@ impl Editor {
     pub(super) fn sync_library(&mut self) {
         // A founder draft reaches the library only once it is chosen.
         if self.founder_draft.is_some() {
+            return;
+        }
+        // A Roster officer opened with Edit reaches the library only when saved.
+        if self.roster_edit {
             return;
         }
         let directory = library_dir();
@@ -630,61 +663,126 @@ impl Editor {
         self.report_officer_action(result, cx);
     }
 
-    /// Sort buttons for an officer list, shared by the Officer Library and Starting
-    /// officers. A first click sorts ascending; clicking the active button again flips the
-    /// direction. `current` is the list's sort and `set` stores a new one.
-    pub(super) fn officer_sort_buttons(
-        &self,
-        scope: &str,
-        current: Option<(Option<Attribute>, bool)>,
-        set: fn(&mut Editor, Option<(Option<Attribute>, bool)>),
-        cx: &mut Context<Self>,
-    ) -> Div {
-        let keys = [
-            ("Total", None),
-            ("Expertise", Some(Attribute::Expertise)),
-            ("Resolve", Some(Attribute::Resolve)),
-            ("Cunning", Some(Attribute::Cunning)),
-            ("Instinct", Some(Attribute::Instinct)),
-            ("Authority", Some(Attribute::Authority)),
-        ];
+    /// The Officer Library page's class filter: All under the Total sort, then each class
+    /// with its colour dot under its primary attribute's sort button. Clicking the active
+    /// class shows every class again.
+    fn class_filter(&self, cx: &mut Context<Self>) -> Div {
+        let current = self.library_class;
+        let width = super::ui_length(FILTER_BUTTON_WIDTH);
+        let classes = SORT_KEYS.iter().filter_map(|(_, key)| match key {
+            SortKey::Stat(attribute) => CLASSES.iter().find(|class| {
+                Attribute::primary(class.0.strip_prefix("3k_general_").unwrap_or(class.0))
+                    == *attribute
+            }),
+            SortKey::Name | SortKey::Total => None,
+        });
         row_ui()
             .gap_2()
             .items_center()
             .flex_wrap()
-            .child(caption("Sort:"))
-            .children(keys.into_iter().map(|(label, stat)| {
-                let active = current.filter(|(key, _)| *key == stat);
-                let text = match active {
-                    Some((_, true)) => format!("{label} ▲"),
-                    Some((_, false)) => format!("{label} ▼"),
-                    None => label.to_owned(),
-                };
-                // Each button takes its attribute's colour, as on the attribute bars; the
-                // total is white.
-                let accent = stat
-                    .and_then(|attribute| Attribute::ALL.iter().position(|a| *a == attribute))
-                    .map_or(0xf2efe6, |index| {
-                        super::attribute_preview::BAR_COLOURS[index]
-                    });
-                control(format!("{scope}-sort-{label}"), active.is_some())
-                    .border_color(gpui::rgb(accent))
-                    .when(active.is_some(), |button| {
-                        button
-                            .bg(gpui::rgb(accent))
-                            .text_color(gpui::rgb(if stat.is_none() { 0x1a1a1a } else { 0xffffff }))
-                    })
-                    .child(text)
-                    .on_click(cx.listener(move |s, _, _, cx| {
-                        let next = match current {
-                            Some((key, ascending)) if key == stat => Some((stat, !ascending)),
-                            _ => Some((stat, true)),
-                        };
-                        set(s, next);
-                        s.set_results_page(0);
-                        cx.notify();
-                    }))
+            .child(caption("Class:").w(super::ui_length(FILTER_CAPTION_WIDTH)))
+            // Under Name.
+            .child(gpui::div().w(width).flex_shrink_0())
+            .child(
+                control("library-class-all", current.is_none())
+                    .w(width)
+                    .child("All")
+                    .on_click(cx.listener(|s, _, _, cx| s.pick_library_class(None, cx))),
+            )
+            .children(classes.map(|class| {
+                control(
+                    format!("library-class-{}", class.0),
+                    current == Some(class.0),
+                )
+                .w(width)
+                .gap_2()
+                .child(super::dot(class.3, 9.))
+                .child(class.1)
+                .on_click(cx.listener(move |s, _, _, cx| s.pick_library_class(Some(class.0), cx)))
             }))
+    }
+
+    fn pick_library_class(&mut self, class: Option<&'static str>, cx: &mut Context<Self>) {
+        self.library_class = if class.is_some() && self.library_class == class {
+            None
+        } else {
+            class
+        };
+        self.set_results_page(0);
+        cx.notify();
+    }
+
+    /// Sort buttons for an officer list, shared by the Officer Library and Starting
+    /// officers. A first click sorts ascending; clicking the active button again flips the
+    /// direction. `current` is the list's sort and `set` stores a new one. `with_name`
+    /// adds a Name button first.
+    pub(super) fn officer_sort_buttons(
+        &self,
+        scope: &str,
+        current: OfficerSort,
+        set: fn(&mut Editor, OfficerSort),
+        with_name: bool,
+        cx: &mut Context<Self>,
+    ) -> Div {
+        // With Name (the Officer Library page), the buttons line up with the class filter.
+        let aligned = with_name;
+        row_ui()
+            .gap_2()
+            .items_center()
+            .flex_wrap()
+            .child(caption("Sort:").when(aligned, |c| c.w(super::ui_length(FILTER_CAPTION_WIDTH))))
+            .children(
+                SORT_KEYS
+                    .into_iter()
+                    .filter(|(_, key)| with_name || *key != SortKey::Name)
+                    .map(|(label, stat)| {
+                        let active = current.filter(|(key, _)| *key == stat);
+                        let text = match active {
+                            Some((_, true)) => format!("{label} ▲"),
+                            Some((_, false)) => format!("{label} ▼"),
+                            None => label.to_owned(),
+                        };
+                        // Each button takes its attribute's colour, as on the attribute bars; Name
+                        // and the total are white.
+                        let attribute = match stat {
+                            SortKey::Stat(attribute) => Some(attribute),
+                            SortKey::Name | SortKey::Total => None,
+                        };
+                        let accent = attribute
+                            .and_then(|attribute| {
+                                Attribute::ALL.iter().position(|a| *a == attribute)
+                            })
+                            .map_or(0xf2efe6, |index| {
+                                super::attribute_preview::BAR_COLOURS[index]
+                            });
+                        control(format!("{scope}-sort-{label}"), active.is_some())
+                            .when(aligned, |button| {
+                                button.w(super::ui_length(FILTER_BUTTON_WIDTH))
+                            })
+                            .border_color(gpui::rgb(accent))
+                            .when(active.is_some(), |button| {
+                                button.bg(gpui::rgb(accent)).text_color(gpui::rgb(
+                                    if attribute.is_none() {
+                                        0x1a1a1a
+                                    } else {
+                                        0xffffff
+                                    },
+                                ))
+                            })
+                            .child(text)
+                            .on_click(cx.listener(move |s, _, _, cx| {
+                                let next = match current {
+                                    Some((key, ascending)) if key == stat => {
+                                        Some((stat, !ascending))
+                                    }
+                                    _ => Some((stat, true)),
+                                };
+                                set(s, next);
+                                s.set_results_page(0);
+                                cx.notify();
+                            }))
+                    }),
+            )
     }
 
     /// Orders an officer list by `sort` (an attribute or the total, and direction), as the
@@ -693,10 +791,23 @@ impl Editor {
         &self,
         entries: Vec<T>,
         officer: impl Fn(&T) -> &Officer,
-        sort: Option<(Option<Attribute>, bool)>,
+        sort: OfficerSort,
     ) -> Vec<T> {
         let Some((stat, ascending)) = sort else {
             return entries;
+        };
+        let stat = match stat {
+            SortKey::Name => {
+                let mut entries = entries;
+                let key = |o: &Officer| (o.surname.to_lowercase(), o.forename.to_lowercase());
+                entries.sort_by(|a, b| {
+                    let order = key(officer(a)).cmp(&key(officer(b)));
+                    if ascending { order } else { order.reverse() }
+                });
+                return entries;
+            }
+            SortKey::Total => None,
+            SortKey::Stat(attribute) => Some(attribute),
         };
         let value = |officer: &Officer| {
             self.officer_attributes(officer, false)
@@ -733,6 +844,10 @@ impl Editor {
             .saved_officers
             .entries
             .iter()
+            .filter(|(_, officer)| {
+                self.library_class
+                    .is_none_or(|class| officer.subtype == class)
+            })
             .filter_map(|(id, officer)| {
                 let class = CLASSES
                     .iter()
@@ -791,8 +906,10 @@ impl Editor {
                 "library",
                 self.library_sort,
                 |s, sort| s.library_sort = sort,
+                true,
                 cx,
             ))
+            .child(self.class_filter(cx))
             .child(self.pagination(Catalog::Characters, page, cx))
             .child(self.catalog_results(
                 Catalog::Characters,
@@ -961,6 +1078,7 @@ impl Editor {
                 "library",
                 self.library_sort,
                 |s, sort| s.library_sort = sort,
+                false,
                 cx,
             ))
             .child(
@@ -1076,6 +1194,164 @@ impl Editor {
         }
     }
 
+    /// Edit on a read-only Roster officer: opens the officer's library copy the way the
+    /// Officer Library does, held back from the library until saved.
+    pub(super) fn edit_roster_officer(&mut self, window: &mut Window, cx: &mut Context<Self>) {
+        let Some(seat) = self.officer_editor.as_ref().map(|editor| editor.seat) else {
+            return;
+        };
+        let (id, officer) = match &self.library_edit {
+            Some((id, _)) => (*id, self.config.member(seat).clone()),
+            None => {
+                let officer = self.config.member(seat).clone();
+                let id = officer.library_id.unwrap_or_else(Uuid::new_v4);
+                let officer = self.saved_officers.get(id).cloned().unwrap_or(officer);
+                (id, officer)
+            }
+        };
+        let tab = self.character_tab();
+        self.edit_library_officer(id, officer, window, cx);
+        self.roster_edit = true;
+        if let Some(editor) = self.officer_editor.as_mut() {
+            editor.tab = tab;
+        }
+        cx.notify();
+    }
+
+    /// Stores a Roster officer edited with Edit: over its library original, or as a new
+    /// library officer, leaving the original as it was.
+    fn save_roster_edit(&mut self, as_new: bool) -> Result<String> {
+        let Some((id, _)) = self.library_edit.as_ref() else {
+            anyhow::bail!("No officer is being edited.");
+        };
+        let mut officer = self
+            .config
+            .officers
+            .first()
+            .cloned()
+            .context("No officer is being edited.")?;
+        let id = if as_new {
+            // The new officer keeps the edited name as it is; only Clone numbers names.
+            Uuid::new_v4()
+        } else {
+            *id
+        };
+        officer.library_id = Some(id);
+        let name = officer.name();
+        self.saved_officers.put(&library_dir(), officer.clone())?;
+        // The new officer takes the original's seat in the project, founder or court,
+        // with its relationships; the original stays only in the library.
+        let mut replaced = None;
+        if as_new && let Some((original, project)) = self.library_edit.as_mut() {
+            if !project.founder_pending && project.founder.library_id == Some(*original) {
+                let mut founder = officer.with_founder_defaults();
+                founder.starting_rank = None;
+                let former = std::mem::replace(&mut project.founder, founder);
+                replaced = Some(former.name());
+            } else if let Some(seat) = project
+                .officers
+                .iter_mut()
+                .find(|seat| seat.library_id == Some(*original))
+            {
+                let former = std::mem::replace(seat, officer);
+                replaced = Some(former.name());
+            }
+        }
+        Ok(if let Some(former) = replaced {
+            format!("{name} was added to the Officer Library and replaced {former} in the roster.")
+        } else if as_new {
+            format!("{name} was added to the Officer Library.")
+        } else {
+            format!("Saved the changes to {name}.")
+        })
+    }
+
+    /// Asks whether a Roster officer edited with Edit overwrites its library original or
+    /// becomes a new library officer, then leaves.
+    fn confirm_roster_save(&mut self, leave: Leave, window: &mut Window, cx: &mut Context<Self>) {
+        let name = self
+            .config
+            .officers
+            .first()
+            .map_or_else(|| "this officer".into(), |officer| officer.name());
+        let editor = cx.weak_entity();
+        window.open_dialog(cx, move |dialog, _, _| {
+            let overwrite = editor.clone();
+            let as_new = editor.clone();
+            let skip = editor.clone();
+            dialog
+                .title("Save officer?")
+                .child(body(format!(
+                    "Overwrite {name} in the Officer Library, or save these changes as a new \
+                     officer who takes {name}'s place in the roster? {name} stays in the \
+                     library as it was."
+                )))
+                .overlay_closable(false)
+                .button_props(
+                    gpui_component::dialog::DialogButtonProps::default()
+                        .ok_text("Overwrite")
+                        .cancel_text("Cancel"),
+                )
+                .footer(move |ok, cancel, window, cx| {
+                    let skip = skip.clone();
+                    let as_new = as_new.clone();
+                    vec![
+                        cancel(window, cx),
+                        Button::new("roster-dont-save")
+                            .label("Don't save")
+                            .on_click(move |_, window, cx| {
+                                window.close_dialog(cx);
+                                let _ = skip.update(cx, |this, cx| {
+                                    this.discard_character_changes(window, cx);
+                                    this.go(leave, window, cx);
+                                });
+                            })
+                            .into_any_element(),
+                        Button::new("roster-save-new")
+                            .label("Save as new officer")
+                            .on_click(move |_, window, cx| {
+                                let _ = as_new.update(cx, |this, cx| {
+                                    if this.finish_roster_save(true, leave, window, cx) {
+                                        window.close_dialog(cx);
+                                    }
+                                });
+                            })
+                            .into_any_element(),
+                        ok(window, cx),
+                    ]
+                })
+                .on_ok(move |_, window, cx| {
+                    overwrite
+                        .update(cx, |this, cx| {
+                            this.finish_roster_save(false, leave, window, cx)
+                        })
+                        .unwrap_or(true)
+                })
+        });
+    }
+
+    /// Saves a Roster edit and leaves; on failure reports why and stays. True when saved.
+    fn finish_roster_save(
+        &mut self,
+        as_new: bool,
+        leave: Leave,
+        window: &mut Window,
+        cx: &mut Context<Self>,
+    ) -> bool {
+        match self.save_roster_edit(as_new) {
+            Ok(message) => {
+                self.mark_character_unchanged();
+                self.go(leave, window, cx);
+                self.report_officer_action(Ok(message), cx);
+                true
+            }
+            Err(error) => {
+                self.report_officer_action(Err(error), cx);
+                false
+            }
+        }
+    }
+
     /// Leaves the character screen. With changes since it opened, first asks whether to
     /// save them (Save), discard them (Don't save) or stay (Cancel).
     pub(super) fn leave_character(
@@ -1098,6 +1374,10 @@ impl Editor {
         };
         if !self.in_character_editor() || !self.character_changed() {
             self.go(leave, window, cx);
+            return;
+        }
+        if self.roster_edit {
+            self.confirm_roster_save(leave, window, cx);
             return;
         }
         let name = match self.officer_editor.as_ref().map(|editor| editor.seat) {

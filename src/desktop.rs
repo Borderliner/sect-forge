@@ -324,10 +324,15 @@ struct Editor {
     library_edit: Option<(uuid::Uuid, Config)>,
     /// Origin and saved project while the player edits a prospective first founder.
     founder_draft: Option<(Page, Config)>,
-    /// The Officer Library's sort: the stat (`None` for the total) and whether ascending.
-    library_sort: Option<(Option<crate::config::Attribute>, bool)>,
+    /// A Roster officer opened for editing with Edit. Its library edit stays out of the
+    /// library until saved, over the original or as a new officer.
+    roster_edit: bool,
+    /// The Officer Library's sort: the key and whether ascending.
+    library_sort: officer_library::OfficerSort,
+    /// The Officer Library page's class filter (a class subtype), or every class.
+    library_class: Option<&'static str>,
     /// How Starting officers sorts the court.
-    court_sort: Option<(Option<crate::config::Attribute>, bool)>,
+    court_sort: officer_library::OfficerSort,
     workshop_scroll: ScrollHandle,
     scale_factor: f32,
     app_icon: Option<Arc<RenderImage>>,
@@ -573,7 +578,9 @@ impl Editor {
             character_snapshot: None,
             library_edit: None,
             founder_draft: None,
+            roster_edit: false,
             library_sort: None,
+            library_class: None,
             court_sort: None,
             popup_drag: None,
             workshop_scroll: ScrollHandle::new(),
@@ -2076,6 +2083,7 @@ impl Editor {
     fn character_read_only(&self) -> bool {
         self.page == Page::Officers
             && self.officer_editor.is_some()
+            && !self.roster_edit
             && !(self.founder_draft.is_some()
                 && self
                     .config
@@ -2132,6 +2140,7 @@ impl Editor {
 
     /// Ends a library edit, putting the real project back.
     fn end_library_edit(&mut self, cx: &mut Context<Self>) {
+        self.roster_edit = false;
         let Some((_, project)) = self.library_edit.take() else {
             return;
         };
@@ -2176,21 +2185,42 @@ impl Editor {
                     .justify_between()
                     .when(officer.is_some(), |row| {
                         row.child(
-                            control("back-to-officers", false)
-                                .child(if self.founder_draft.is_some() {
-                                    "Cancel"
-                                } else if self.page == Page::Library {
-                                    "← Officer Library"
-                                } else {
-                                    "← Roster"
-                                })
-                                .on_click(cx.listener(|s, _, window, cx| {
-                                    if s.founder_draft.is_some() {
-                                        s.finish_founder_draft(false, Leave::Back, window, cx);
-                                    } else {
-                                        s.leave_character(Leave::Back, window, cx);
-                                    }
-                                })),
+                            row_ui()
+                                .gap_2()
+                                .items_center()
+                                .child(
+                                    control("back-to-officers", false)
+                                        .child(if self.founder_draft.is_some() {
+                                            "Cancel"
+                                        } else if self.page == Page::Library {
+                                            "← Officer Library"
+                                        } else {
+                                            "← Roster"
+                                        })
+                                        .on_click(cx.listener(|s, _, window, cx| {
+                                            if s.founder_draft.is_some() {
+                                                s.finish_founder_draft(
+                                                    false,
+                                                    Leave::Back,
+                                                    window,
+                                                    cx,
+                                                );
+                                            } else {
+                                                s.leave_character(Leave::Back, window, cx);
+                                            }
+                                        })),
+                                )
+                                // A Roster officer is read-only until Edit opens it like the
+                                // Officer Library does.
+                                .when(self.character_read_only(), |row| {
+                                    row.child(
+                                        control("edit-roster-officer", false)
+                                            .child("Edit")
+                                            .on_click(cx.listener(|s, _, window, cx| {
+                                                s.edit_roster_officer(window, cx)
+                                            })),
+                                    )
+                                }),
                         )
                     })
                     // Undoes every edit since the screen was opened.
@@ -4705,6 +4735,7 @@ impl Editor {
                     Page::Officers if self.founder_draft.is_some() => "Choose founder",
                     Page::Officers if self.court_view.founder_origin().is_some() => "Cancel",
                     Page::Officers if self.character_read_only() => "Back to roster",
+                    Page::Officers if self.roster_edit => "Save officer",
                     Page::Officers if self.officer_editor.is_some() => "Done editing officer",
                     Page::Officers | Page::Library
                         if self.officer_editor.is_none()
