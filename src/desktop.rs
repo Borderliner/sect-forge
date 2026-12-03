@@ -14,8 +14,8 @@ use gpui::{
     Animation, AnimationExt as _, AnyElement, App, Application, AssetSource, Bounds, Context, Div,
     Entity, FocusHandle, Hsla, ObjectFit, PathPromptOptions, Pixels, Point, Render, RenderImage,
     Rgba, ScrollHandle, ScrollWheelEvent, SharedString, Stateful, StyledImage as _, Subscription,
-    TitlebarOptions, Window, WindowBounds, WindowOptions, canvas, div, ease_in_out, img,
-    linear_color_stop, linear_gradient, point, prelude::*, px, relative, rgb, rgba, size,
+    TitlebarOptions, Window, WindowBounds, WindowOptions, div, ease_in_out, img, linear_color_stop,
+    linear_gradient, point, prelude::*, px, relative, rgb, rgba, size,
 };
 use gpui_component::{
     Disableable, Root, Selectable, Sizable, Theme, ThemeMode, WindowExt as _,
@@ -357,8 +357,6 @@ struct Editor {
     trait_cards: lazy_cards::LazyCards,
     skill_cards: lazy_cards::LazyCards,
     skill_filters: skill_editor::SkillFilters,
-    /// Size of the selected portrait panel, so hover cards can match it.
-    preview_size: Option<gpui::Size<Pixels>>,
     motion: usize,
     /// The faction name, then the primary and secondary colours.
     fields: [Entity<InputState>; 3],
@@ -603,7 +601,6 @@ impl Editor {
             trait_cards: Default::default(),
             skill_cards: Default::default(),
             skill_filters: Default::default(),
-            preview_size: None,
             motion: 0,
             fields,
             colour_pickers,
@@ -1823,11 +1820,11 @@ impl Editor {
                                         this.edited(cx);
                                     }))
                             })))))
-                .child(self.banner(cx).when(stacked, |banner| banner.w_full())))
+                .child(self.banner(window, cx).when(stacked, |banner| banner.w_full())))
             .into_any_element()
     }
 
-    fn banner(&self, cx: &mut Context<Self>) -> Div {
+    fn banner(&self, window: &Window, cx: &mut Context<Self>) -> Div {
         let primary = colour(&self.config.primary_colour, 0x783d30);
         let secondary = colour(&self.config.secondary_colour, GOLD);
         let place = self
@@ -1838,6 +1835,16 @@ impl Editor {
             "Your faction"
         } else {
             &self.config.sect_name
+        };
+        let founder_present = !self.config.founder_pending;
+        let art_height = (window.viewport_size().height * 0.55).clamp(px(340.), px(520.));
+        let title_block = || {
+            col()
+                .w_full()
+                .p_3()
+                .gap_1()
+                .child(caption("190 CE · CAMPAIGN PREVIEW").text_color(rgb(0xe9d3a4)))
+                .child(self.heading(title.to_owned(), 38.))
         };
         col()
             .w(relative(0.40))
@@ -1851,11 +1858,11 @@ impl Editor {
                 div()
                     .relative()
                     .w_full()
-                    .h(px(if self.config.founder_pending {
-                        90.
+                    .h(if founder_present {
+                        art_height
                     } else {
-                        235.
-                    }))
+                        px(90. * self.text_size.factor())
+                    })
                     .flex_shrink_0()
                     .overflow_hidden()
                     .bg(linear_gradient(
@@ -1873,7 +1880,7 @@ impl Editor {
                                 .opacity(0.12),
                         )
                     })
-                    .when(!self.config.founder_pending, |element| {
+                    .when(founder_present, |element| {
                         element
                             .child(
                                 div()
@@ -1887,7 +1894,7 @@ impl Editor {
                                             .border_1()
                                             .border_color(rgb(secondary))
                                             .rounded_full()
-                                            .size(px(214.))
+                                            .size(art_height * 0.62)
                                             .opacity(0.45),
                                     ),
                             )
@@ -1898,32 +1905,18 @@ impl Editor {
                                         .bottom(px(0.))
                                         .left(relative(0.06))
                                         .w(relative(0.88))
-                                        .h(relative(0.94))
+                                        .h(relative(0.98))
                                         .object_fit(ObjectFit::Contain),
                                 )
                             })
                     })
-                    .child(div().absolute().inset_0().bg(linear_gradient(
-                        180.,
-                        linear_color_stop(rgba(0x10121000), 0.42),
-                        linear_color_stop(rgba(0x101210f2), 1.),
-                    )))
-                    .child(
-                        col()
-                            .absolute()
-                            .bottom_0()
-                            .w_full()
-                            .p_3()
-                            .gap_1()
-                            .child(
-                                div()
-                                    .text_size(ui_length(11.))
-                                    .text_color(rgb(0xe9d3a4))
-                                    .font_weight(gpui::FontWeight::SEMIBOLD)
-                                    .child("190 CE · CAMPAIGN PREVIEW"),
-                            )
-                            .child(self.heading(title.to_owned(), 38.)),
-                    ),
+                    .when(!founder_present, |art| {
+                        art.child(title_block().absolute().bottom_0().bg(linear_gradient(
+                            180.,
+                            linear_color_stop(rgba(0x00000000), 0.),
+                            linear_color_stop(rgba(0x000000aa), 1.),
+                        )))
+                    }),
             )
             .child(
                 row_ui()
@@ -1931,6 +1924,9 @@ impl Editor {
                     .child(div().flex_1().bg(rgb(primary)))
                     .child(div().w(relative(0.25)).bg(rgb(secondary))),
             )
+            .when(founder_present, |card| {
+                card.child(title_block().bg(rgb(CARD)).pb_0())
+            })
             .child(
                 col()
                     .bg(rgb(CARD))
@@ -2340,7 +2336,7 @@ impl Editor {
             }))
     }
 
-    fn portraits(&self, cx: &mut Context<Self>) -> AnyElement {
+    fn portraits(&self, window: &Window, cx: &mut Context<Self>) -> AnyElement {
         let Some(_) = &self.library else {
             return self.game_notice(cx);
         };
@@ -2420,7 +2416,7 @@ impl Editor {
         let matches = gallery.tiles(&self.portrait_filters, &query, selected);
         let page = self.catalog_page(Catalog::Portraits, matches.len());
         let visible = &matches[page.range()];
-        // The side panel keeps the selected portrait for comparison; hovering enlarges tiles in place.
+        // Keep the selected portrait visible while browsing other candidates.
         let preview = self
             .inspecting
             .as_ref()
@@ -2430,93 +2426,134 @@ impl Editor {
                 self.assigned_portrait(self.character())
                     .map(|(item, gallery)| (item, gallery, true))
             });
-        let tile_size = self
-            .preview_size
-            .unwrap_or_else(|| size(px(270.), px(400.)));
-        let portraits =
-            visible
-                .iter()
-                .enumerate()
-                .map(|(index, &item)| {
-                    // Tiles away from the visible area are plain boxes of the same size, so
-                    // each frame lays out only a few dozen full tiles.
-                    if !self.portrait_window.contains(&index) {
-                        return div()
-                            .w(tile_size.width)
-                            .h(tile_size.height)
-                            .flex_shrink_0()
-                            .rounded(px(5.))
-                            .bg(rgb(CARD))
-                            .into_any_element();
-                    }
-                    let key = item.key.clone();
-                    let label = item.label.clone();
-                    let current = Some(item.key.as_str()) == selected;
-                    let from = self.source.clone();
-                    let playable = item.can_export && gallery.complete(item);
-                    let gender = Gender::from_label(item.gender);
-                    let status = if current {
-                        "Selected"
-                    } else if playable {
-                        "Click to select"
-                    } else {
-                        gallery.detail(item)
-                    };
-                    let details = [Some(item.gender), item.class(), Some(status)]
-                        .into_iter()
-                        .flatten()
-                        .collect::<Vec<_>>()
-                        .join(" · ");
-                    // Each tile mirrors the selected portrait panel, at the same size.
-                    control(format!("portrait-{key}"), current)
-                        .w(tile_size.width)
-                        .h(tile_size.height)
+        let factor = self.text_size.factor();
+        let popup_inner = f32::from(self.popup_size(window).width) - 24. * factor - 2.;
+        let preview_width = (popup_inner * 0.30).clamp(185., 360.);
+        // Account for the gap beside the preview and the results scrollbar gutter.
+        let grid_width = popup_inner - preview_width - 20. * factor;
+        let gap = 8. * factor;
+        let columns = ((grid_width + gap) / (122. * factor + gap))
+            .floor()
+            .clamp(1., 8.) as u16;
+        let tile_width = (grid_width + gap) / f32::from(columns) - gap;
+        let tile_height = px((tile_width * 1.05).clamp(116., 170.) + 49. * factor);
+        let portraits = visible
+            .iter()
+            .enumerate()
+            .map(|(index, &item)| {
+                // Tiles away from the visible area are plain boxes of the same size, so
+                // each frame lays out only a few dozen full tiles.
+                if !self.portrait_window.contains(&index) {
+                    return div()
+                        .w_full()
+                        .h(tile_height)
                         .flex_shrink_0()
-                        .p_0()
-                        .flex_col()
-                        .items_start()
-                        .justify_start()
-                        .gap_0()
-                        .overflow_hidden()
-                        .child(
-                            div()
-                                .relative()
-                                .min_h_0()
-                                .flex_1()
-                                .w_full()
-                                .overflow_hidden()
-                                .bg(rgb(INK))
-                                // The plain picture is composed once and shared with earlier
-                                // views; the selected panel shows the current armour.
-                                .child(div().absolute().inset_0().size_full().flex().child(
-                                    picture(gallery.image(item, None), "◇", ObjectFit::Contain),
-                                )),
-                        )
-                        .child(
-                            col()
-                                .w_full()
-                                .flex_shrink_0()
-                                .p_3()
-                                .gap_1()
-                                .child(self.heading(label, 23.))
-                                .child(caption(details).text_color(rgb(if current {
-                                    GOLD
-                                } else {
-                                    MUTED
-                                }))),
-                        )
-                        .on_click(cx.listener(move |this, _, window, cx| {
-                            if playable {
-                                this.inspecting = None;
-                                this.choose_portrait(&key, from.clone(), gender, window, cx);
+                        .rounded(px(5.))
+                        .bg(rgb(CARD))
+                        .into_any_element();
+                }
+                let key = item.key.clone();
+                let label = item.label.clone();
+                let current = Some(item.key.as_str()) == selected;
+                let from = self.source.clone();
+                let playable = item.can_export && gallery.complete(item);
+                let gender = Gender::from_label(item.gender);
+                let status = if current {
+                    Some("Selected")
+                } else if playable {
+                    None
+                } else {
+                    Some(gallery.detail(item))
+                };
+                let status = status.unwrap_or(item.gender);
+                let details = item.class().map_or_else(
+                    || status.to_owned(),
+                    |label| {
+                        let class = label.split(" (").next().unwrap_or(label);
+                        format!("{status} · {class}")
+                    },
+                );
+                let art = gallery.image(item, None);
+                let hover_art = art.clone();
+                let hover_label = label.clone();
+                control(format!("portrait-{key}"), current)
+                    .w_full()
+                    .min_w_0()
+                    .h(tile_height)
+                    .flex_shrink_0()
+                    .p_0()
+                    .flex_col()
+                    .items_start()
+                    .justify_start()
+                    .gap_0()
+                    .overflow_hidden()
+                    .child(
+                        div()
+                            .relative()
+                            .min_h_0()
+                            .flex_1()
+                            .w_full()
+                            .overflow_hidden()
+                            .bg(rgb(INK))
+                            // The plain picture is composed once and shared with earlier
+                            // views; the selected panel shows the current armour.
+                            .child(div().absolute().inset_0().size_full().flex().child(picture(
+                                art,
+                                "◇",
+                                ObjectFit::Contain,
+                            ))),
+                    )
+                    .child(
+                        col()
+                            .w_full()
+                            .flex_shrink_0()
+                            .px_2()
+                            .py_1()
+                            .child(
+                                body(label)
+                                    .truncate()
+                                    .text_color(rgb(PAPER))
+                                    .font_weight(gpui::FontWeight::SEMIBOLD),
+                            )
+                            .child(caption(details).truncate().text_color(rgb(if current {
+                                GOLD
                             } else {
-                                this.inspecting = Some(key.clone());
-                                cx.notify();
-                            }
-                        }))
-                        .into_any_element()
-                })
-                .collect::<Vec<_>>();
+                                MUTED
+                            }))),
+                    )
+                    .tooltip(move |window, cx| {
+                        let art = hover_art.clone();
+                        let name = hover_label.clone();
+                        gpui_component::tooltip::Tooltip::element(move |window, _| {
+                            let height =
+                                (window.viewport_size().height * 0.38).clamp(px(170.), px(320.));
+                            col()
+                                .gap_1()
+                                .w(height * 0.72)
+                                .child(
+                                    div()
+                                        .flex()
+                                        .w(height * 0.72)
+                                        .h(height)
+                                        .overflow_hidden()
+                                        .child(picture(art.clone(), "◇", ObjectFit::Contain)),
+                                )
+                                .child(body(name.clone()).text_color(rgb(PAPER)))
+                        })
+                        .build(window, cx)
+                    })
+                    .on_click(cx.listener(move |this, _, window, cx| {
+                        if playable {
+                            this.inspecting = None;
+                            this.choose_portrait(&key, from.clone(), gender, window, cx);
+                        } else {
+                            this.inspecting = Some(key.clone());
+                            cx.notify();
+                        }
+                    }))
+                    .into_any_element()
+            })
+            .collect::<Vec<_>>();
         let previous_window = self.portrait_window.clone();
         let editor = cx.weak_entity();
         // Opening the popup scrolls to the selected portrait.
@@ -2528,9 +2565,10 @@ impl Editor {
             self.results_scroll.clone(),
             cx,
         );
-        let grid = row_ui()
-            .gap_3()
-            .flex_wrap()
+        let grid = div()
+            .grid()
+            .grid_cols(columns)
+            .gap_2()
             .children(portraits)
             .on_children_prepainted(move |tiles, window, cx| {
                 reveal(&tiles, window, cx);
@@ -2610,7 +2648,7 @@ impl Editor {
                 row_ui()
                     .flex_1()
                     .min_h_0()
-                    .gap_4()
+                    .gap_2()
                     .child(
                         self.catalog_results(
                             Catalog::Portraits,
@@ -2628,32 +2666,9 @@ impl Editor {
                                 }),
                         ),
                     )
-                    .child(self.portrait_preview(preview, cx)),
+                    .child(self.portrait_preview(preview, cx).w(px(preview_width))),
             )
             .into_any_element()
-    }
-
-    /// Records the selected portrait panel's size after layout.
-    fn preview_size_probe(&self, cx: &mut Context<Self>) -> impl IntoElement {
-        let editor = cx.weak_entity();
-        let known = self.preview_size;
-        canvas(
-            move |bounds, _, cx| {
-                if known != Some(bounds.size) {
-                    let editor = editor.clone();
-                    cx.defer(move |cx| {
-                        let _ = editor.update(cx, |editor, cx| {
-                            editor.preview_size = Some(bounds.size);
-                            cx.notify();
-                        });
-                    });
-                }
-            },
-            |_, _, _, _| {},
-        )
-        .absolute()
-        .inset_0()
-        .size_full()
     }
 
     fn portrait_preview(
@@ -2662,16 +2677,11 @@ impl Editor {
         cx: &mut Context<Self>,
     ) -> Div {
         let frame = panel()
-            .w(relative(0.30))
-            .min_w(px(185.))
-            .max_w(px(360.))
             .h_full()
             .max_h(px(560.))
             .flex_shrink_0()
             .p_0()
-            .overflow_hidden()
-            .relative()
-            .child(self.preview_size_probe(cx));
+            .overflow_hidden();
         let Some((item, gallery, selected)) = preview else {
             return frame
                 .items_center()
@@ -3743,7 +3753,7 @@ impl Editor {
         let dragging = self.popup_drag.is_some();
         let (title, content) = match kind {
             Popup::Career => ("Career", self.career_picker(window, cx)),
-            Popup::Portrait => ("Portrait", self.portraits(cx)),
+            Popup::Portrait => ("Portrait", self.portraits(window, cx)),
             Popup::Traits => ("Traits", self.traits(window, cx)),
             Popup::Skills => ("Skill tree", self.skill_editor(window, cx)),
             Popup::Details => (

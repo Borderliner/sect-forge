@@ -75,7 +75,7 @@ impl Editor {
         col()
             .gap_1()
             .child(header)
-            .child(self.skill_board(Some(width), cx))
+            .child(self.skill_board(width, false, cx))
     }
 
     pub(super) fn picker_node<'a>(
@@ -92,10 +92,10 @@ impl Editor {
 
     pub(super) fn skill_board(
         &self,
-        sheet_width: Option<f32>,
+        available_width: f32,
+        picker: bool,
         cx: &mut Context<Self>,
     ) -> AnyElement {
-        let picker = sheet_width.is_none();
         let Some((catalog, preset, saved)) = self.current_skill_tree(picker) else {
             return col()
                 .pt_2()
@@ -112,27 +112,20 @@ impl Editor {
         rows.sort_by(f64::total_cmp);
         rows.dedup();
         let factor = self.text_size.factor();
-        // Columns spread so the tree spans the attributes and traits above it exactly.
-        let size = if picker && self.skill_template_preview.is_some() {
-            44.
-        } else if picker {
-            32.
+        let count = columns.len().max(1) as f32;
+        let (size, column_gap) = if picker {
+            let gap = 10. * factor;
+            // Keep rare wide trees scrollable instead of shrinking nodes below a usable target.
+            let node_size =
+                ((available_width - (count - 1.) * gap) / count).clamp(44., 72. * factor);
+            (node_size, gap)
         } else {
-            NODE
-        } * factor;
-        let row_gap = if picker { 10. } else { ROW_GAP } * factor;
-        let column_gap = if picker {
-            12. * factor
-        } else if columns.len() > 1 {
-            ((sheet_width
-                .unwrap_or_default()
-                .min(super::attribute_preview::SHEET_DETAILS_WIDTH * factor)
-                - columns.len() as f32 * size)
-                / (columns.len() - 1) as f32)
-                .max(8. * factor)
-        } else {
-            0.
+            let node_size = NODE * factor;
+            let width = available_width.min(super::attribute_preview::SHEET_DETAILS_WIDTH * factor);
+            let gap = ((width - count * node_size) / (count - 1.).max(1.)).max(8. * factor);
+            (node_size, gap)
         };
+        let row_gap = if picker { 14. } else { ROW_GAP } * factor;
         let cell = |node: &Node| {
             let (tier, indent) = node.position();
             let column = columns

@@ -148,7 +148,15 @@ impl Editor {
                 ))
                 .into_any_element();
         };
-        let board = self.skill_board(None, cx);
+        let factor = self.text_size.factor();
+        let content_width = f32::from(self.popup_size(window).width) - 24. * factor - 2.;
+        let inspector_width = (content_width * 0.37).min(440. * factor);
+        let board_panel_width = if self.skill_template_preview.is_some() {
+            (content_width - 12. * factor) / 2.
+        } else {
+            inspector_width
+        };
+        let board = self.skill_board(board_panel_width - 24. * factor - 2., true, cx);
         if self.skill_template_preview.is_some() {
             let existing = build.skill_trees.get(&mode);
             let mut resets = Vec::new();
@@ -391,7 +399,10 @@ impl Editor {
             true,
             true,
         ));
-        let inspector = selection_panel("selected-skill", "Choose a node", None, detail).build();
+        let inspector = selection_panel("selected-skill", "Choose a node", None, detail)
+            .build()
+            .w(px(inspector_width))
+            .min_w_0();
         let results = col()
             .min_w_0()
             .flex_1()
