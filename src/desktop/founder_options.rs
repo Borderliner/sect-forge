@@ -222,13 +222,7 @@ impl Editor {
             .position(|entry| Some(entry.career.key.as_str()) == selected);
         let grid = self.career_view == CatalogView::Grid;
         // The selected career panel takes about a third of the width.
-        let columns = if window.viewport_size().width < px(1150. * self.text_size.factor()) {
-            1
-        } else if window.viewport_size().width >= px(1600. * self.text_size.factor()) {
-            3
-        } else {
-            2
-        };
+        let columns = self.choice_columns(window);
         self.catalog_column()
             .gap_2()
             .child(
@@ -272,7 +266,7 @@ impl Editor {
             .child(self.catalog_search(Catalog::Careers, cx))
             .child(
                 row_ui()
-                    .gap_3()
+                    .gap_2()
                     .flex_wrap()
                     .items_end()
                     .child(
@@ -627,7 +621,7 @@ impl Editor {
             format!("Starting age · {MIN_FOUNDER_AGE}–{MAX_FOUNDER_AGE}, blank for random")
         };
         panel()
-            .gap_4()
+            .gap_2()
             .child(
                 row_ui().gap_3().children(
                     editor
@@ -1078,7 +1072,21 @@ impl Editor {
                         self.config.officer_count()
                     )))
                     .child(
+                        Button::new("browse-officer-library")
+                            .outline()
+                            .small()
+                            .label("Officer Library")
+                            .on_click(cx.listener(|s, _, window, cx| {
+                                s.leave_character(
+                                    super::Leave::To(super::Page::Library),
+                                    window,
+                                    cx,
+                                )
+                            })),
+                    )
+                    .child(
                         Button::new("add-historical-officer")
+                            .small()
                             .label("Recruit historical")
                             .on_click(cx.listener(|s, _, window, cx| {
                                 s.court_view = CourtView::Historical;
@@ -1088,7 +1096,6 @@ impl Editor {
                             })),
                     ),
             )
-            .child(body("These officers join your court on turn one."))
             .child(
                 gpui_component::input::Input::new(&self.court_search)
                     .prefix(gpui::div().text_color(rgb(super::GOLD)).child("⌕"))
@@ -1101,13 +1108,7 @@ impl Editor {
                 cx,
             ))
             .child(self.scroll_list("court-list", &self.court_scroll, list));
-        row_ui()
-            .flex_1()
-            .min_h_0()
-            .gap_6()
-            .child(self.roster_library(cx))
-            .child(court)
-            .into_any_element()
+        court.into_any_element()
     }
 
     /// The officer's career over a Roster card's attributes. Hovering it shows the
@@ -1132,8 +1133,8 @@ impl Editor {
             .id(SharedString::from(format!("{scope}-career")))
             .child(
                 body(title.to_uppercase())
-                    .text_size(ui_length(16.))
-                    .font_weight(gpui::FontWeight::EXTRA_BOLD)
+                    .text_size(ui_length(12.))
+                    .font_weight(gpui::FontWeight::SEMIBOLD)
                     .text_color(rgb(PAPER))
                     .truncate(),
             )
@@ -1142,8 +1143,7 @@ impl Editor {
             })
     }
 
-    /// A Roster card: the portrait with name, class and age, and beside it the attribute
-    /// table with the card's buttons under it. No traits, so two lists fit side by side.
+    /// One row for a project or library officer. The full build opens on the sheet.
     pub(super) fn roster_card(
         &self,
         scope: &str,
@@ -1156,91 +1156,98 @@ impl Editor {
             .iter()
             .find(|c| c.0 == o.subtype)
             .unwrap_or(&CLASSES[0]);
-        let factor = self.text_size.factor();
+        let founder = matches!(opens, Some(CardOpens::Project(Seat::Founder)));
+        let name = o.name();
+        let stats = self.officer_attributes(o, founder);
+        let role = if founder {
+            format!("Founder · {}", class.1)
+        } else {
+            class.1.to_owned()
+        };
         let age = o
             .age
             .map_or_else(|| "Random age".to_owned(), |age| format!("Age {age}"));
-        let founder = matches!(opens, Some(CardOpens::Project(Seat::Founder)));
+        let summary = match stats {
+            Ok(stats) => row_ui()
+                .gap_2()
+                .flex_wrap()
+                .items_center()
+                .child(
+                    caption(format!("Total {}", stats.total.iter().sum::<f64>()))
+                        .text_color(rgb(GOLD)),
+                )
+                .children(
+                    ["Authority", "Expertise", "Resolve", "Instinct", "Cunning"]
+                        .iter()
+                        .enumerate()
+                        .map(|(i, name)| caption(format!("{name} {}", stats.total[i]))),
+                )
+                .into_any_element(),
+            Err(why) => gpui::div()
+                .id(SharedString::from(format!("{scope}-stats")))
+                .child(caption("Final totals unavailable"))
+                .tooltip(super::hover_card::Note::new(why).builder())
+                .into_any_element(),
+        };
         panel()
             .id(SharedString::from(format!("{scope}-card")))
-            .relative()
-            .when_some(opens, |card, opens| {
+            .py_2()
+            .px_3()
+            .when(founder, |card| card.border_color(rgb(GOLD)))
+            .when_some(opens, |card, open| {
                 card.cursor_pointer()
-                    .when(!founder, |card| {
-                        card.hover(|card| card.border_color(rgb(0x806742)))
-                    })
-                    .on_click(cx.listener(move |s, _, window, cx| s.open_card(opens, window, cx)))
-            })
-            // The faction leader: a thick gold border and a crown badge in the corner.
-            .when(founder, |card| {
-                card.border_3()
-                    .border_color(rgb(super::GOLD))
-                    .bg(rgb(0x2a2418))
-                    .child(
-                        row_ui()
-                            .absolute()
-                            .top(px(10. * factor))
-                            .right(px(10. * factor))
-                            .gap_1()
-                            .items_center()
-                            .px_2()
-                            .py(px(2. * factor))
-                            .rounded(px(10. * factor))
-                            .bg(rgb(super::GOLD))
-                            .text_color(rgb(0x1a1a1a))
-                            .text_size(px(12. * factor))
-                            .font_weight(gpui::FontWeight::BOLD)
-                            .child("♛")
-                            .child("Founder"),
+                    .tab_index(0)
+                    .hover(|card| card.bg(rgb(super::LIFT)))
+                    .focus(|card| card.border_color(rgb(GOLD)))
+                    .on_click(cx.listener(move |s, _, window, cx| s.open_card(open, window, cx)))
+                    .on_key_down(
+                        cx.listener(move |s, event: &gpui::KeyDownEvent, window, cx| {
+                            if event.keystroke.key == "enter" {
+                                s.open_card(open, window, cx);
+                            }
+                        }),
                     )
             })
             .child(
                 row_ui()
+                    .items_center()
                     .gap_3()
-                    .items_start()
-                    .child(
-                        col()
-                            .gap_1()
-                            .w(px(124. * factor))
-                            .flex_shrink_0()
-                            .child(self.officer_portrait(scope, opens, o, cx))
-                            .child(
-                                body(format!("{} {}", o.surname, o.forename))
-                                    .text_color(rgb(PAPER))
-                                    .font_weight(gpui::FontWeight::SEMIBOLD),
-                            )
-                            .when(!o.title.is_empty(), |c| c.child(caption(o.title.clone())))
-                            .child(
-                                row_ui()
-                                    .gap_2()
-                                    .items_center()
-                                    .child(dot(class.3, 9.))
-                                    .child(caption(class.1)),
-                            )
-                            .child(caption(age)),
-                    )
+                    .child(self.officer_portrait(scope, opens, o, cx))
                     .child(
                         col()
                             .flex_1()
                             .min_w_0()
-                            .max_w(px(super::attribute_preview::STATS_WIDTH * factor))
-                            .gap_2()
+                            .gap_1()
                             .child(
-                                self.roster_career(scope, o, cx)
-                                    // Clear of the founder badge in the card's corner.
-                                    .when(founder, |career| career.mr(px(96. * factor))),
+                                row_ui()
+                                    .items_center()
+                                    .gap_2()
+                                    .flex_wrap()
+                                    .child(
+                                        body(name)
+                                            .text_color(rgb(if o.legendary { GOLD } else { PAPER }))
+                                            .font_weight(gpui::FontWeight::BOLD),
+                                    )
+                                    .child(dot(class.3, 7.))
+                                    .child(caption(format!("{role} · {age}")))
+                                    .when(!o.title.is_empty(), |r| {
+                                        r.child(caption(o.title.clone()))
+                                    }),
                             )
-                            .child(self.attribute_block(
-                                self.officer_attributes(
-                                    o,
-                                    matches!(opens, Some(CardOpens::Project(Seat::Founder))),
-                                ),
-                                false,
-                                scope,
-                                cx,
-                            ))
-                            .child(row_ui().gap_2().flex_wrap().children(buttons)),
-                    ),
+                            .child(self.roster_career(scope, o, cx))
+                            .child(summary),
+                    )
+                    .when(!buttons.is_empty(), |row| {
+                        row.child(
+                            row_ui()
+                                .max_w(ui_length(220.))
+                                .justify_end()
+                                .items_center()
+                                .gap_1()
+                                .flex_wrap()
+                                .children(buttons),
+                        )
+                    }),
             )
     }
 
@@ -1257,92 +1264,6 @@ impl Editor {
             CardOpens::Project(seat) => self.edit_officer(seat, window, cx),
             CardOpens::Library(id) => self.edit_saved_officer(id, window, cx),
         }
-    }
-
-    /// An officer's card, shared by Starting officers and the Officer Library: portrait,
-    /// name, class and counts, the character sheet's attributes and traits (read-only),
-    /// and the page's own `buttons` on the right. Clicking the card opens the officer on
-    /// the character screen (`opens`); clicking the portrait also opens the portrait picker.
-    pub(super) fn officer_card(
-        &self,
-        scope: &str,
-        o: &Officer,
-        opens: Option<CardOpens>,
-        buttons: Vec<gpui::AnyElement>,
-        cx: &mut Context<Self>,
-    ) -> Stateful<Div> {
-        let class = CLASSES
-            .iter()
-            .find(|c| c.0 == o.subtype)
-            .unwrap_or(&CLASSES[0]);
-        let factor = self.text_size.factor();
-        let age = o
-            .age
-            .map_or_else(|| "Random age".to_owned(), |age| format!("Age {age}"));
-        panel()
-            .id(SharedString::from(format!("{scope}-card")))
-            // Clicking anywhere on the card opens the officer; its buttons stop the click.
-            .when_some(opens, |card, opens| {
-                card.cursor_pointer()
-                    .hover(|card| card.border_color(rgb(0x806742)))
-                    .on_click(cx.listener(move |s, _, window, cx| s.open_card(opens, window, cx)))
-            })
-            .child(
-                row_ui()
-                    .gap_4()
-                    .items_start()
-                    .flex_wrap()
-                    .child(
-                        col()
-                            .gap_2()
-                            .w(ui_length(170.))
-                            .child(self.officer_portrait(scope, opens, o, cx))
-                            .child(
-                                body(format!("{} {}", o.surname, o.forename))
-                                    .text_color(rgb(PAPER))
-                                    .font_weight(gpui::FontWeight::SEMIBOLD),
-                            )
-                            .when(!o.title.is_empty(), |c| c.child(caption(o.title.clone())))
-                            .child(
-                                row_ui()
-                                    .gap_2()
-                                    .items_center()
-                                    .child(dot(class.3, 9.))
-                                    .child(caption(class.1)),
-                            )
-                            .child(caption(format!(
-                                "{age} · {} traits · {} equipped",
-                                o.starting_traits.len(),
-                                o.starting_ancillaries.len()
-                            ))),
-                    )
-                    // The same attributes and traits as the character sheet, read-only.
-                    .child(
-                        row_ui()
-                            .flex_1()
-                            .gap(px(super::attribute_preview::STATS_GAP * factor))
-                            .items_start()
-                            .child(
-                                gpui::div()
-                                    .w(px(super::attribute_preview::STATS_WIDTH * factor))
-                                    .flex_shrink_0()
-                                    .child(self.attribute_block(
-                                        self.officer_attributes(
-                                            o,
-                                            matches!(
-                                                opens,
-                                                Some(CardOpens::Project(Seat::Founder))
-                                            ),
-                                        ),
-                                        false,
-                                        scope,
-                                        cx,
-                                    )),
-                            )
-                            .child(self.trait_list(&o.starting_traits, false, scope, cx)),
-                    )
-                    .child(col().gap_2().items_start().children(buttons)),
-            )
     }
 
     /// An officer's portrait. Clicking it opens the officer with the portrait picker.
@@ -1364,8 +1285,9 @@ impl Editor {
         // No frame, like the character sheet's portrait.
         gpui::div()
             .id(SharedString::from(format!("{scope}-portrait")))
-            .w(px(120. * factor))
-            .h(px(150. * factor))
+            .w(px(51. * factor))
+            .h(px(66. * factor))
+            .flex_shrink_0()
             .flex()
             .flex_col()
             .child(match art {
@@ -1379,12 +1301,7 @@ impl Editor {
                     .items_center()
                     .justify_center()
                     .gap_1()
-                    .child(caption("◇"))
-                    .child(caption(if officer.art_set.is_empty() {
-                        "Campaign default"
-                    } else {
-                        "Loading portrait"
-                    })),
+                    .child(caption("◇")),
             })
             .when_some(opens, |portrait, opens| {
                 portrait

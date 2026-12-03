@@ -292,30 +292,63 @@ pub(super) fn selection_panel_for(
     editor: &Editor,
     slot: &str,
     worn: &std::collections::BTreeMap<String, String>,
+    cx: &mut Context<Editor>,
 ) -> super::skill_editor::SelectionPanel {
-    let chosen = editor.character().starting_ancillaries.contains_key(slot);
-    let detail = if chosen {
-        "Your choice"
-    } else {
-        "Campaign default"
+    let equipped = worn.get(slot).map(String::as_str);
+    let inspecting = editor
+        .inspecting
+        .as_deref()
+        .filter(|k| Some(*k) != equipped);
+    let key = inspecting.or(equipped);
+    let catalog = editor.equipment_catalog().ok();
+    let contents = match key.and_then(|k| Some((k, catalog?.get(k)?))) {
+        Some((key, item)) => col()
+            .gap_2()
+            .when_some(
+                item.armour_model_note(editor.equipment_filters.mode),
+                |c, n| c.child(body(n).text_color(rgb(JADE))),
+            )
+            .child(item_details(editor, key, true))
+            .children(
+                item.sets
+                    .iter()
+                    .map(|set| super::equipment_set_lines(set, worn)),
+            ),
+        None => div().child(body("Nothing equipped in this slot.")),
     };
-    let contents = match worn.get(slot) {
-        Some(key) => item_details(editor, key, true),
-        None => div().child(super::body("Nothing equipped in this slot.")),
-    };
-    super::skill_editor::selection_panel(
+    let detail = inspecting.map(|_| {
+        let name = equipped
+            .and_then(|k| catalog?.get(k))
+            .map_or("None", |i| i.title.as_str());
+        format!("Equipped · {name}")
+    });
+    let panel = super::skill_editor::selection_panel(
         "selected-item",
-        "EQUIPPED ITEM",
-        Some(detail.to_owned()),
+        if inspecting.is_some() {
+            "ITEM PREVIEW"
+        } else {
+            "EQUIPPED ITEM"
+        },
+        detail,
         contents,
-    )
+    );
+    panel.when(inspecting.is_some(), |panel| {
+        panel.footer(
+            gpui_component::button::Button::new("back-equipped")
+                .label("Show equipped item")
+                .on_click(cx.listener(|s, _, _, cx| {
+                    s.inspecting = None;
+                    cx.notify();
+                })),
+        )
+    })
 }
 
 /// An item as the game's item card shows it. `wide` fills the container instead of a
 /// hover card's width.
 pub(super) fn item_details(editor: &Editor, key: &str, wide: bool) -> Div {
     use super::hover_card::{FLAVOUR, divider, frame, game_effect_lines};
-    let card = frame().gap_3();
+    let card = frame().gap_2();
     let card = if wide {
         card.w_full()
     } else {
@@ -353,6 +386,13 @@ pub(super) fn item_details(editor: &Editor, key: &str, wide: bool) -> Div {
         };
         // As in the game: rarity, name in the rarity's colour, a large ringed image, base
         // stats with bars, each effect with its icon, sets, then the description.
+        let mode = if wide {
+            editor.equipment_filters.mode
+        } else {
+            None
+        };
+        let records = item.stats.records.as_ref();
+        let show_romance = mode != Some(EquipmentMode::Records) || records.is_none();
         card.child(
             col()
                 .gap_1()
@@ -391,23 +431,40 @@ pub(super) fn item_details(editor: &Editor, key: &str, wide: bool) -> Div {
                 .py_4()
                 .child(super::attribute_preview::item_badge(
                     art,
-                    130. * editor.text_size.factor(),
+                    (if wide { 68. } else { 110. }) * editor.text_size.factor(),
                     tone,
                     0x14301d,
                     None,
                 )),
         )
-        .children(item.stats.battle.iter().filter_map(|stat| {
-            let (label, value, shown) = split_stat(stat)?;
-            let most = catalog
-                .values()
-                .flat_map(|other| other.stats.battle.iter())
-                .filter_map(|other| split_stat(other))
-                .filter(|(other, ..)| *other == label)
-                .map(|(_, value, _)| value)
-                .fold(value, f64::max);
-            Some(stat_bar(&label, &shown, (value / most.max(1.)) as f32))
-        }))
+        .children(
+            item.stats
+                .battle
+                .iter()
+                .filter(|_| show_romance)
+                .filter_map(|stat| {
+                    let (label, value, shown) = split_stat(stat)?;
+                    let most = catalog
+                        .values()
+                        .flat_map(|other| other.stats.battle.iter())
+                        .filter_map(|other| split_stat(other))
+                        .filter(|(other, ..)| *other == label)
+                        .map(|(_, value, _)| value)
+                        .fold(value, f64::max);
+                    Some(stat_bar(&label, &shown, (value / most.max(1.)) as f32))
+                }),
+        )
+        .when_some(
+            records.filter(|_| mode.is_none() || mode == Some(EquipmentMode::Records)),
+            |card, stats| {
+                card.child(caption("Records"))
+                    .children(stats.iter().cloned().map(body))
+            },
+        )
+        .when(
+            item.stats.lines.iter().all(|line| is_slot_line(&line)),
+            |card| card.children(item.stats.effects.iter().cloned().map(body)),
+        )
         .child(game_effect_lines(
             editor,
             item.stats.lines.iter().filter(|line| !is_slot_line(line)),

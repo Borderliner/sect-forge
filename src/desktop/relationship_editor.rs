@@ -59,15 +59,6 @@ impl Editor {
                         .is_some_and(|l| Arc::ptr_eq(&l.game, &game))
                     {
                         s.relationship_editor.rosters.insert(base, Some(result));
-                    } else if s
-                        .relationship_editor
-                        .rosters
-                        .get(&base)
-                        .is_some_and(Option::is_none)
-                    {
-                        // Stale: the game was reloaded. Let the next request read it again,
-                        // and don't leave the loading overlay waiting.
-                        s.relationship_editor.rosters.remove(&base);
                     }
                     cx.notify();
                 })
@@ -187,7 +178,7 @@ impl Editor {
                 }),
             ),
         );
-        let mut pair = row_ui().gap_2().items_start();
+        let mut pair = row_ui().gap_2().items_start().flex_wrap();
         for i in 0..2 {
             let person = state.pair[i].as_ref();
             let title = if state.tie == Tie::Parent {
@@ -210,13 +201,14 @@ impl Editor {
             pair = pair.child(
                 col()
                     .flex_1()
+                    .flex_basis(ui_length(135.))
                     .min_w_0()
                     .gap_1()
                     .child(caption(title))
                     .child(
                         control(format!("relationship-side-{i}"), state.side == i)
                             .justify_start()
-                            .child(name)
+                            .child(div().min_w_0().truncate().child(name))
                             .on_click(cx.listener(move |s, _, window, cx| {
                                 s.relationship_editor.side = i;
                                 s.relationship_editor.error = None;
@@ -272,7 +264,10 @@ impl Editor {
             view = view.child(
                 panel()
                     .gap_2()
-                    .child(caption("Starting relationships"))
+                    .child(caption(format!(
+                        "Starting relationships · {}",
+                        self.config.relationships.len()
+                    )))
                     .children(self.config.relationships.iter().enumerate().map(|(i, r)| {
                         row_ui()
                             .gap_2()
@@ -302,7 +297,7 @@ impl Editor {
             .child(
                 div()
                     .id("relationship-settings")
-                    .w(relative(0.41))
+                    .w(relative(0.38))
                     .min_w_0()
                     .overflow_y_scroll()
                     .child(view),
@@ -325,7 +320,7 @@ impl Editor {
                         self.catalog_results(
                             Catalog::Characters,
                             col()
-                                .gap_2()
+                                .gap_1()
                                 .children(people[page.range()].iter().enumerate().map(
                                     |(i, (p, name, desc))| {
                                         let p = p.clone();

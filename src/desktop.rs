@@ -80,8 +80,8 @@ const MUTED: u32 = 0xb2b4a4;
 const GOLD: u32 = 0xe2bd79;
 const JADE: u32 = 0xa5bf91;
 const CINNABAR: u32 = 0xeb967e;
-const RAIL_WIDTH: f32 = 208.;
-const PAGE_PAD: f32 = 36.;
+const RAIL_WIDTH: f32 = 190.;
+const PAGE_PAD: f32 = 20.;
 const APP_ICON_SIZE: f32 = 32.;
 
 #[derive(Clone, Default)]
@@ -115,6 +115,9 @@ impl Artwork {
 
 impl AssetSource for Artwork {
     fn load(&self, key: &str) -> Result<Option<Cow<'static, [u8]>>> {
+        if key == "icons/loader.svg" {
+            return Ok(Some(Cow::Borrowed(br#"<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 24 24"><path d="M12 3a9 9 0 1 1-9 9" fill="none" stroke="black" stroke-width="3" stroke-linecap="round"/></svg>"#)));
+        }
         let Some((id, path)) = key
             .strip_prefix("forge-art/")
             .and_then(|rest| rest.split_once('/'))
@@ -284,6 +287,8 @@ struct Editor {
     attribute_edit_original: String,
     /// The skill tree node being inspected.
     skill_node: Option<String>,
+    skill_template_preview: Option<String>,
+    skill_candidate: Option<String>,
     trait_category: Option<TraitCategory>,
     trait_view: CatalogView,
     career_view: CatalogView,
@@ -331,6 +336,7 @@ struct Editor {
     app_icon: Option<Arc<RenderImage>>,
     zoom: f32,
     map_scroll: ScrollHandle,
+    map_view_size: gpui::Size<Pixels>,
     /// A drag panning the settlement map: where it started, the map's scroll offset then,
     /// and the button held.
     map_drag: Option<(Point<Pixels>, Point<Pixels>, gpui::MouseButton)>,
@@ -550,6 +556,8 @@ impl Editor {
             editing_attribute: None,
             attribute_edit_original: String::new(),
             skill_node: None,
+            skill_template_preview: None,
+            skill_candidate: None,
             trait_category: None,
             trait_view: CatalogView::Grid,
             career_view: CatalogView::Grid,
@@ -579,6 +587,7 @@ impl Editor {
             app_icon: None,
             zoom: 1.,
             map_scroll: ScrollHandle::new(),
+            map_view_size: size(px(0.), px(0.)),
             map_drag: None,
             map_dragged: false,
             warlords: true,
@@ -745,7 +754,12 @@ impl Editor {
 
     /// Pages that list the Officer Library's characters with their portraits.
     fn shows_library_portraits(&self) -> bool {
-        matches!(self.page, Page::Library | Page::Officers)
+        self.officer_editor.is_none()
+            && (self.page == Page::Library
+                || matches!(
+                    self.court_view,
+                    CourtView::Library | CourtView::PickFounder(_)
+                ))
     }
 
     fn refresh_galleries(&mut self, cx: &mut Context<Self>) {
@@ -787,8 +801,8 @@ impl Editor {
                 needed.push(officer.portrait_pack.clone());
             }
         }
-        // The Officer Library, and the Roster's library list, show every saved officer's
-        // portrait. Keeping them loaded means going back to the list doesn't load them again.
+        // Only request library packs while browsing saved officers. Retain completed reads
+        // until their last reference disappears or the campaign changes.
         if self.shows_library_portraits() {
             for (_, officer) in self.saved_officers.entries() {
                 if !needed.contains(&officer.portrait_pack) {
@@ -797,7 +811,12 @@ impl Editor {
             }
         }
         self.galleries.retain(|path, gallery| {
-            if needed.contains(path) {
+            if needed.contains(path)
+                || self
+                    .saved_officers
+                    .entries()
+                    .any(|(_, officer)| &officer.portrait_pack == path)
+            {
                 return true;
             }
             if let Ok(gallery) = gallery {
@@ -835,6 +854,7 @@ impl Editor {
                     .update(cx, |editor, cx| {
                         if editor.gallery_epoch == epoch {
                             editor.pending_galleries.remove(&path);
+                            cx.notify();
                             let wanted = [
                                 &editor.source,
                                 &editor.config.founder.portrait_pack,
@@ -846,14 +866,12 @@ impl Editor {
                                     .officers
                                     .iter()
                                     .any(|officer| officer.portrait_pack == path)
-                                || (editor.shows_library_portraits()
-                                    && editor
-                                        .saved_officers
-                                        .entries()
-                                        .any(|(_, officer)| officer.portrait_pack == path));
+                                || editor
+                                    .saved_officers
+                                    .entries()
+                                    .any(|(_, officer)| officer.portrait_pack == path);
                             if wanted {
                                 editor.galleries.insert(path, result);
-                                cx.notify();
                                 return;
                             }
                         }
@@ -1059,6 +1077,9 @@ impl Editor {
         // Opening a project ends any library edit; the stand-in is simply dropped.
         self.library_edit = None;
         self.founder_draft = None;
+        self.zoom = 1.;
+        self.map_scroll.set_offset(point(px(0.), px(0.)));
+        self.map_drag = None;
         self.campaign_preview = None;
         for (index, value) in [
             (0, &config.sect_name),
@@ -1548,9 +1569,9 @@ impl Editor {
             .border_color(rgb(LINE))
             .child(
                 col()
-                    .px_6()
-                    .pt_6()
-                    .pb_7()
+                    .px_3()
+                    .pt_4()
+                    .pb_4()
                     .gap_1()
                     .child(
                         row_ui()
@@ -1577,7 +1598,7 @@ impl Editor {
                     .children(Page::ALL.map(|(page, title, glyph)| {
                         let selected = page == self.page;
                         control(format!("nav-{title}"), selected)
-                            .h(ui_length(43.))
+                            .h(ui_length(36.))
                             .w_full()
                             .justify_start()
                             .gap_3()
@@ -1596,29 +1617,6 @@ impl Editor {
                     })),
             )
             .child(div().flex_1())
-            // The officer library is shared by every project, so it sits apart from the
-            // project's own pages, at the bottom of the upper half.
-            .child(
-                col().px_3().pb_3().child(
-                    control("nav-officer-library", self.page == Page::Library)
-                        .h(ui_length(43.))
-                        .w_full()
-                        .justify_start()
-                        .gap_3()
-                        .px_3()
-                        .child(
-                            div()
-                                .w(ui_length(16.))
-                                .flex_shrink_0()
-                                .text_color(rgb(MUTED))
-                                .child("☰"),
-                        )
-                        .child("Officer Library")
-                        .on_click(cx.listener(|this, _, window, cx| {
-                            this.leave_character(Leave::To(Page::Library), window, cx);
-                        })),
-                ),
-            )
             .child(
                 col()
                     .gap_2()
@@ -1781,26 +1779,19 @@ impl Editor {
         cx.notify();
     }
 
-    fn header(&self, title: &'static str, description: &'static str) -> Div {
-        col()
-            .gap_1()
-            .child(self.heading(title, 40.))
-            .child(body(description))
-    }
-
     fn identity(&self, window: &mut Window, cx: &mut Context<Self>) -> AnyElement {
         let stacked = window.viewport_size().width < px(920. * self.text_size.factor());
-        col().gap_6()
-            .child(self.header("Faction identity", "Choose your campaign, playstyle, and faction colours."))
+        col().gap_3()
+            .child(self.heading("Faction identity", 32.))
             .child(self.campaign_selector(window, cx))
-            .child(row_ui().gap_6().items_start().when(stacked, |row| row.flex_col())
-                .child(col().flex_1().min_w_0().gap_5().when(stacked, |col| col.w_full().flex_none())
-                    .child(panel().gap_4().child(self.heading("Campaign rules", 30.))
+            .child(row_ui().gap_3().items_start().when(stacked, |row| row.flex_col())
+                .child(col().flex_1().min_w_0().gap_3().when(stacked, |col| col.w_full().flex_none())
+                    .child(panel().gap_2().child(self.heading("Campaign rules", 24.))
                         .child(row_ui().gap_2().flex_wrap().children([Variant::Sect, Variant::Cult, Variant::Warlord].map(|variant| {
                             let selected = self.config.variant == variant;
-                            control(format!("variant-{}", variant.label()), selected).flex_1().min_w_0().h_auto().px_3().py_3()
+                            control(format!("variant-{}", variant.label()), selected).flex_1().min_w_0().h_auto().px_3().py_1()
                                 .flex_col().items_start().gap_1()
-                                .child(self.heading(variant.label(), 26.))
+                                .child(self.heading(variant.label(), 21.))
                                 .on_click(cx.listener(move |this, _, _, cx| { this.select_variant(variant, cx); }))
                                 .on_key_down(cx.listener(move |this, event: &gpui::KeyDownEvent, _, cx| {
                                     if matches!(event.keystroke.key.as_str(), "enter" | "space") {
@@ -1812,9 +1803,9 @@ impl Editor {
                         .when(self.config.variant == Variant::Warlord, |panel| panel.child(self.warlord_picker(cx)))
                         .child(self.toggle("sect-mode", "Sect Mode", if self.config.variant == Variant::Warlord { "Limit territorial control to one commandery." } else { "Hold one commandery and research paid alternatives to imported building materials." }, self.config.sect_mode,
                             |this, _| this.config.sect_mode = !this.config.sect_mode, cx)))
-                    .child(panel().gap_4().child(self.heading("Banner", 30.))
+                    .child(panel().gap_2().child(self.heading("Banner", 24.))
                         .child(self.faction_name_field(cx))
-                        .child(row_ui().gap_4().child(self.colour_field(0, "Primary colour")).child(self.colour_field(1, "Secondary colour")))
+                        .child(row_ui().gap_2().child(self.colour_field(0, "Primary colour")).child(self.colour_field(1, "Secondary colour")))
                         .child(row_ui().gap_2().items_center().flex_wrap()
                             .children([("A34434","D3AD6C"), ("326151","D2BA78"), ("34496D","D0D7DD"), ("644F73","CEADD4"), ("3E422C","B4AF75")].map(|(primary, secondary)| {
                                 control(format!("palette-{primary}"), self.config.primary_colour == primary && self.config.secondary_colour == secondary)
@@ -1855,9 +1846,9 @@ impl Editor {
                     .relative()
                     .w_full()
                     .h(px(if self.config.founder_pending {
-                        138.
+                        90.
                     } else {
-                        316.
+                        235.
                     }))
                     .flex_shrink_0()
                     .overflow_hidden()
@@ -1916,7 +1907,7 @@ impl Editor {
                             .absolute()
                             .bottom_0()
                             .w_full()
-                            .p_5()
+                            .p_3()
                             .gap_1()
                             .child(
                                 div()
@@ -1937,7 +1928,7 @@ impl Editor {
             .child(
                 col()
                     .bg(rgb(CARD))
-                    .p_5()
+                    .p_3()
                     .gap_1()
                     .when(self.config.founder_pending, |summary| {
                         summary.child(self.empty_founder_seat(cx).pb_3())
@@ -2132,20 +2123,18 @@ impl Editor {
 
     fn in_character_catalog(&self) -> bool {
         self.page == Page::Relationships
-            || self.page == Page::Library
-            || (self.page == Page::Officers && self.court_view != CourtView::Roster)
-            // The Roster's two lists each scroll on their own under fixed headers.
-            || (self.page == Page::Officers && self.officer_editor.is_none())
+            || (matches!(self.page, Page::Officers | Page::Library)
+                && self.officer_editor.is_none())
             || (self.in_character_editor() && self.character_tab() != CharacterTab::Identity)
     }
 
-    fn character_editor(&self, _window: &mut Window, cx: &mut Context<Self>) -> AnyElement {
+    fn character_editor(&self, window: &mut Window, cx: &mut Context<Self>) -> AnyElement {
         let officer = self.officer_editor.as_ref();
         let catalog = self.in_character_catalog();
         let mut view = if catalog {
             self.catalog_column().w_full().gap_2()
         } else {
-            col().gap_5()
+            col().gap_3()
         };
         view = view
             .child(
@@ -2232,7 +2221,7 @@ impl Editor {
                         },
                     ),
             )
-            .child(self.character_sheet(cx));
+            .child(self.character_sheet(window, cx));
         // Personal details, career, portrait, traits and equipment all open in popups from
         // the character sheet, so nothing shows below it.
         view.into_any_element()
@@ -3087,11 +3076,15 @@ impl Editor {
                 stage
             });
         }
-        if self.expanded_loading && self.config.expanded_compat {
-            return Some("Loading the 190 Expanded map and characters".into());
+        None
+    }
+
+    fn background_activity(&self) -> Option<&'static str> {
+        if self.expanded_loading {
+            return Some("Reading 190 Expanded");
         }
         if !self.pending_galleries.is_empty() {
-            return Some("Loading portraits".into());
+            return Some("Loading portraits");
         }
         if self.founder_draft.is_none()
             && !matches!(self.court_view, CourtView::PickFounder(_))
@@ -3105,13 +3098,12 @@ impl Editor {
                 .get(&Campaign::of(&self.config).flags())
                 .is_some_and(Option::is_none)
         {
-            return Some("Reading historical characters".into());
+            return Some("Reading historical characters");
         }
         None
     }
 
-    /// Covers the window while anything loads, naming the step, so clicks can't start
-    /// more loading meanwhile.
+    /// Startup and pack export need exclusive access. Catalog reads remain interactive.
     fn busy_overlay(&mut self, cx: &mut Context<Self>) -> Option<Stateful<Div>> {
         let message = self.busy_message()?;
         // Redraw while visible so the step stays current.
@@ -3171,14 +3163,16 @@ impl Editor {
                                         .bg(rgb(GOLD))
                                         .with_animation(
                                             "busy-bar",
-                                            Animation::new(Duration::from_millis(1200))
-                                                .repeat()
-                                                .with_easing(ease_in_out),
-                                            |bar, progress| bar.ml(relative(progress * 0.7)),
+                                            Animation::new(Duration::from_millis(1850)).repeat(),
+                                            |bar, phase| {
+                                                let position = (1.
+                                                    - (phase * std::f32::consts::TAU).cos())
+                                                    / 2.;
+                                                bar.ml(relative(position * 0.7))
+                                            },
                                         ),
                                 ),
-                        )
-                        .child(caption("Please wait — the app is busy.")),
+                        ),
                 ),
         )
     }
@@ -3196,6 +3190,11 @@ impl Editor {
                     .ok()
             })
             .unwrap_or_else(|| self.character().starting_ancillaries.clone())
+    }
+
+    fn choice_columns(&self, window: &Window) -> u16 {
+        let width = f32::from(self.popup_size(window).width) / self.text_size.factor();
+        ((width * 0.66 - 36.) / 245.).floor().clamp(1., 4.) as u16
     }
 
     fn equipment(&self, window: &Window, cx: &mut Context<Self>) -> AnyElement {
@@ -3249,13 +3248,7 @@ impl Editor {
             .iter()
             .position(|(key, _)| Some(key.as_str()) == equipped);
         // The selected item panel takes about a third of the width.
-        let columns = if window.viewport_size().width < px(1150. * self.text_size.factor()) {
-            1
-        } else if window.viewport_size().width >= px(1600. * self.text_size.factor()) {
-            3
-        } else {
-            2
-        };
+        let columns = self.choice_columns(window);
         self.catalog_column()
             .gap_2()
             // Whether this slot uses the campaign's item or a chosen one, with a way back.
@@ -3311,7 +3304,7 @@ impl Editor {
                                                         key, item, &worn, element, cx,
                                                     )
                                                 } else {
-                                                    self.equipment_placeholder(key, item)
+                                                    self.equipment_placeholder(key)
                                                 }
                                             },
                                         ))
@@ -3337,7 +3330,7 @@ impl Editor {
                                 }),
                         ),
                     )
-                    .child(equipment_picker::selection_panel_for(self, slot, &worn).build()),
+                    .child(equipment_picker::selection_panel_for(self, slot, &worn, cx).build()),
             )
             .into_any_element()
     }
@@ -3365,19 +3358,64 @@ impl Editor {
             .find(|(raw, _, _)| *raw == item.rarity)
             .map_or(("Unknown", MUTED), |(_, label, tone)| (*label, *tone));
         let select_key = key.to_owned();
+        let inspect_key = select_key.clone();
+        let keyboard_key = inspect_key.clone();
+        let mode = self.equipment_filters.mode;
+        let stats = if mode == Some(game::EquipmentMode::Records) {
+            item.stats.records.as_ref().unwrap_or(&item.stats.battle)
+        } else {
+            &item.stats.battle
+        };
+        let details = stats
+            .iter()
+            .chain(item.stats.effects.iter())
+            .take(2)
+            .cloned()
+            .collect::<Vec<_>>()
+            .join(" · ");
+        let tags = [
+            Some(rarity),
+            item.weapon_type.map(|t| t.label()),
+            item.modes.campaign_restriction(),
+            (!item.removable).then_some("Locked"),
+        ]
+        .into_iter()
+        .flatten()
+        .collect::<Vec<_>>()
+        .join(" · ");
+        let inspect = self.inspecting.as_deref() == Some(key);
         panel()
             .id(SharedString::from(format!("equipment-{key}")))
+            .tab_index(0)
+            .focus(|c| c.border_color(rgb(GOLD)))
+            .on_key_down(cx.listener(move |s, event: &gpui::KeyDownEvent, _, cx| {
+                if matches!(event.keystroke.key.as_str(), "enter" | "space") {
+                    s.inspecting = Some(keyboard_key.clone());
+                    cx.stop_propagation();
+                    cx.notify();
+                }
+            }))
+            .h(ui_length(86.))
+            .flex_shrink_0()
+            .overflow_hidden()
             .min_w_0()
-            .px_3()
-            .py_2()
-            .gap_2()
-            .when(current, |card| card.border_color(rgb(GOLD)))
+            .px_2()
+            .py_1()
+            .gap_1()
+            .cursor_pointer()
+            .hover(|c| c.bg(rgb(LIFT)))
+            .when(current || inspect, |c| {
+                c.border_color(rgb(if inspect { JADE } else { GOLD }))
+            })
+            .on_click(cx.listener(move |s, _, _, cx| {
+                s.inspecting = Some(inspect_key.clone());
+                cx.notify();
+            }))
             .child(
                 row_ui()
-                    .min_w_0()
-                    .gap_3()
-                    .items_start()
-                    .child(div().size(px(44.)).flex_shrink_0().child(picture(
+                    .items_center()
+                    .gap_2()
+                    .child(div().size(ui_length(32.)).flex_shrink_0().child(picture(
                         icon,
                         "◇",
                         ObjectFit::Contain,
@@ -3386,80 +3424,45 @@ impl Editor {
                         col()
                             .flex_1()
                             .min_w_0()
-                            .gap_1()
                             .child(
                                 body(item.title.clone())
+                                    .truncate()
                                     .text_color(rgb(PAPER))
                                     .font_weight(gpui::FontWeight::SEMIBOLD),
                             )
-                            .child(
-                                row_ui()
-                                    .gap_2()
-                                    .flex_wrap()
-                                    .child(caption(rarity).text_color(rgb(tone)))
-                                    .when_some(item.weapon_type, |line, kind| {
-                                        line.child(caption(kind.label()))
-                                    })
-                                    .when_some(item.modes.campaign_restriction(), |line, label| {
-                                        line.child(caption(label))
-                                    })
-                                    .when(!item.removable, |line| {
-                                        line.child(
-                                            caption("Locked when equipped").text_color(rgb(GOLD)),
-                                        )
-                                    }),
-                            ),
+                            .child(caption(tags).truncate().text_color(rgb(tone))),
                     )
                     .child(
-                        Button::new("select-equipment")
-                            .outline()
+                        Button::new("equip-item")
                             .small()
                             .compact()
+                            .outline()
                             .selected(current)
-                            .disabled(unavailable.is_some())
-                            .label(if current { "Selected" } else { "Select" })
-                            .on_click(cx.listener(move |this, _, _, cx| {
-                                this.character_mut()
+                            .disabled(unavailable.is_some() || current)
+                            .label(if current { "Equipped" } else { "Equip" })
+                            .on_click(cx.listener(move |s, _, _, cx| {
+                                cx.stop_propagation();
+                                s.character_mut()
                                     .starting_ancillaries
                                     .insert(slot.into(), select_key.clone());
-                                this.edited(cx);
+                                s.inspecting = None;
+                                s.edited(cx);
                             })),
                     ),
             )
-            .when_some(
-                item.armour_model_note(self.equipment_filters.mode),
-                |card, note| card.child(body(note).text_color(rgb(JADE))),
-            )
-            .child(equipment_stat_lines(item, self.equipment_filters.mode))
-            .children(item.sets.iter().map(|set| equipment_set_lines(set, worn)))
-            .when(!item.description.is_empty(), |card| {
-                card.child(body(item.description.clone()).w_full())
-            })
-            .when_some(unavailable, |card, reason| {
-                card.child(caption(reason).text_color(rgb(MUTED)))
+            .child(caption(unavailable.map(str::to_owned).unwrap_or(details)).truncate())
+            .when_some(item.sets.first(), |row, set| {
+                row.child(caption(set.title.clone()).truncate().text_color(rgb(JADE)))
             })
     }
 
-    /// An empty card with the measured (or estimated) height of an equipment card.
-    fn equipment_placeholder(&self, key: &str, item: &game::Equipment) -> Stateful<Div> {
-        let height = self.equipment_cards.height(key).unwrap_or_else(|| {
-            let factor = self.text_size.factor();
-            let width = self.equipment_cards.width().unwrap_or(300. * factor);
-            let lines = |text: &str| lazy_cards::lines(text, width, factor);
-            let stats = item.stats.battle.len() + item.stats.effects.len();
-            let description = if item.description.is_empty() {
-                0.
-            } else {
-                lines(&item.description) * 20.
-            };
-            (64. + (stats as f32 / 3.).ceil() * 24. + item.sets.len() as f32 * 60. + description)
-                * factor
-        });
+    fn equipment_placeholder(&self, key: &str) -> Stateful<Div> {
         panel()
             .id(SharedString::from(format!("equipment-{key}")))
             .min_w_0()
             .p_0()
-            .h(px(height))
+            .flex_shrink_0()
+            .h(ui_length(86.))
     }
 
     fn set_results_page(&mut self, index: usize) {
@@ -3493,6 +3496,8 @@ impl Editor {
         self.popup = Some((kind, back));
         self.popup_history = vec![(self.popup_state(), self.config.clone())];
         self.skill_node = None;
+        self.skill_template_preview = None;
+        self.skill_candidate = None;
         self.set_character_tab(CharacterTab::Identity);
         self.set_results_page(0);
         self.clear_search(window, cx);
@@ -3629,6 +3634,9 @@ impl Editor {
             return;
         };
         self.config = previous;
+        self.skill_candidate = None;
+        self.skill_template_preview = None;
+        self.inspecting = None;
         // Name boxes hold their own text; show the restored names. The founder's portrait
         // can also have retitled the faction.
         if let Some(editor) = &self.officer_editor {
@@ -3761,8 +3769,8 @@ impl Editor {
                     .relative()
                     .w(popup.width)
                     .h(popup.height)
-                    .p_5()
-                    .gap_3()
+                    .p_3()
+                    .gap_2()
                     .bg(rgb(INK))
                     .border_1()
                     .border_color(rgb(LINE))
@@ -4009,10 +4017,37 @@ impl Editor {
         }
         let bounds = self.map_scroll.bounds();
         let anchor = cursor.unwrap_or_else(|| bounds.center()) - bounds.origin;
-        let offset = self.map_scroll.offset() - anchor;
-        let scale = zoom / self.zoom;
-        self.map_scroll
-            .set_offset(anchor + point(offset.x * scale, offset.y * scale));
+        let old = map_layout(self.map_view_size, self.zoom);
+        let new = map_layout(self.map_view_size, zoom);
+        let offset = self.map_scroll.offset();
+        let k = zoom / self.zoom;
+        let anchored = |pos: Pixels,
+                        scroll: Pixels,
+                        old_margin: Pixels,
+                        new_margin: Pixels,
+                        extent: Pixels,
+                        view: Pixels| {
+            (pos - new_margin - (pos - scroll - old_margin) * k)
+                .clamp(-(extent - view).max(px(0.)), px(0.))
+        };
+        self.map_scroll.set_offset(point(
+            anchored(
+                anchor.x,
+                offset.x,
+                old.1.x,
+                new.1.x,
+                new.0.width,
+                bounds.size.width,
+            ),
+            anchored(
+                anchor.y,
+                offset.y,
+                old.1.y,
+                new.1.y,
+                new.0.height,
+                bounds.size.height,
+            ),
+        ));
         self.zoom = zoom;
         cx.notify();
     }
@@ -4055,7 +4090,7 @@ impl Editor {
         }
     }
 
-    fn settlement(&self, window: &Window, cx: &mut Context<Self>) -> AnyElement {
+    fn settlement(&self, cx: &mut Context<Self>) -> AnyElement {
         let query = self.query(cx);
         let sites: Vec<_> = self
             .starting_sites()
@@ -4080,18 +4115,11 @@ impl Editor {
             })
             .collect();
         let site = self.starting_site();
-        let viewport = window.viewport_size();
-        let fit_height = (f32::from(viewport.height) - 215.).max(290.);
-        let available_width = (f32::from(viewport.width)
-            - RAIL_WIDTH * self.text_size.factor()
-            - PAGE_PAD * 2.
-            - 256.)
-            .max(220.);
-        // At 100% the map covers its frame (the frame's width and the height available),
-        // with the rest reached by panning.
-        let fit = available_width.max(fit_height * 892. / 702.5);
-        let width = fit * self.zoom;
-        let height = width * 702.5 / 892.;
+        let (extent, margin) = map_layout(self.map_view_size, self.zoom);
+        let width = f32::from(extent.width);
+        let height = f32::from(extent.height);
+        let previous_size = self.map_view_size;
+        let editor = cx.weak_entity();
         let mut map = div()
             .relative()
             .w(px(width))
@@ -4216,9 +4244,9 @@ impl Editor {
         if let Some(site) = site {
             map = map.child(self.site_marker(site, width, height, true, cx));
         }
-        // Keep the map toolbar focused on the displayed settlements.
-        col()
-            .gap_3()
+        // The map and results share the space below the toolbar.
+        col().flex_1().min_h_0()
+            .gap_2()
             .child(
                 row_ui()
                     .gap_3()
@@ -4267,8 +4295,8 @@ impl Editor {
             )
             .child(
                 row_ui()
-                    .gap_3()
-                    .items_start()
+                    .gap_3().flex_1().min_h_0()
+
                     .child(
                         col()
                             .flex_1()
@@ -4276,10 +4304,20 @@ impl Editor {
                             .gap_2()
                             .child(
                                 div()
+                                    .on_children_prepainted(move |children, _, cx| {
+                                        let Some(viewport) = children.first() else { return };
+                                        let measured = viewport.size;
+                                        if measured != previous_size {
+                                            let editor = editor.clone();
+                                            cx.defer(move |cx| { let _ = editor.update(cx, |s,cx| {
+                                                if s.map_view_size != measured { s.map_view_size = measured; cx.notify(); }
+                                            }); });
+                                        }
+                                    })
                                     .id("settlement-map")
-                                    .relative()
+                                    .relative().flex_1().min_h_0().overflow_hidden()
                                     .w_full()
-                                    .h(px(fit_height + 2.))
+
                                     .occlude()
                                     .rounded(px(6.))
                                     .border_1()
@@ -4329,8 +4367,7 @@ impl Editor {
                                             .child(
                                                 // Make the hitbox cover the map and any empty viewport space.
                                                 div()
-                                                    .w(px(width))
-                                                    .h(px(height))
+                                                    .w(px(width)).h(px(height)).relative()
                                                     .min_w(relative(1.))
                                                     .min_h(relative(1.))
                                                     .on_scroll_wheel(cx.listener(Self::wheel_map))
@@ -4360,17 +4397,17 @@ impl Editor {
                                                             this.map_dragged = false;
                                                         }),
                                                     )
-                                                    .child(map),
+                                                    .child(map.absolute().left(margin.x).top(margin.y)),
                                             ),
                                     )
-                                    .child(
+                                    .when(self.zoom > 1., |frame| frame.child(
                                         div().absolute().inset_0().child(
                                             Scrollbar::new(&self.map_scroll)
                                                 .id("map-scrollbars")
                                                 .axis(ScrollbarAxis::Both)
-                                                .scrollbar_show(ScrollbarShow::Always),
+                                                .scrollbar_show(ScrollbarShow::Scrolling),
                                         ),
-                                    ),
+                                    )),
                             )
                             .child(
                                 row_ui()
@@ -4402,7 +4439,7 @@ impl Editor {
                     )
                     .child(
                         col()
-                            .w(px(242.))
+                            .w(relative(0.24)).min_w(ui_length(150.)).max_w(ui_length(242.)).min_h_0()
                             .flex_shrink_0()
                             .gap_2()
                             .child(self.search_box())
@@ -4427,7 +4464,7 @@ impl Editor {
                             .child(
                                 col()
                                     .id("settlement-results")
-                                    .h(px((fit_height - 135.).max(190.)))
+                                    .flex_1().min_h_0()
                                     .overflow_y_scroll()
                                     .occlude()
                                     .gap_1()
@@ -4546,7 +4583,7 @@ impl Editor {
         }))
     }
 
-    fn review(&self, cx: &mut Context<Self>) -> AnyElement {
+    fn review(&self, window: &Window, cx: &mut Context<Self>) -> AnyElement {
         let site = self.starting_site();
         let portrait_packs: std::collections::BTreeSet<_> = self
             .config
@@ -4565,12 +4602,12 @@ impl Editor {
             .iter()
             .find(|class| class.0 == self.config.founder.subtype)
             .unwrap_or(&CLASSES[0]);
-        col().gap_5()
-            .child(self.header("Review & export", "Build a mod pack for a new 190 CE Romance or Records campaign."))
-            .child(row_ui().gap_5().items_start()
-                .child(col().flex_1().min_w_0().gap_4()
-                    .child(panel().gap_3()
-                        .child(self.heading("Campaign", 28.))
+        let stacked = window.viewport_size().width < px(850. * self.text_size.factor());
+        col().gap_3()
+            .child(self.heading("Review & export", 32.))
+            .child(row_ui().gap_3().items_start().when(stacked, |row| row.flex_col())
+                    .child(panel().flex_1().min_w_0().when(stacked, |p| p.flex_none().w_full()).gap_1()
+                        .child(self.heading("Campaign", 23.))
                         .child(summary_line("Campaign base", Campaign::of(&self.config).label().into()))
                         .child(summary_line("Faction", self.config.sect_name.clone()))
                         .child(summary_line("Founder", if self.config.founder_pending { "Empty seat".into() } else { format!("{} · {} · Age {}", self.config.founder.name(), class.1, self.config.founder_age()) }))
@@ -4578,8 +4615,8 @@ impl Editor {
                         .when_some(self.config.warlord(), |panel, entry| panel.child(summary_line("Playstyle", format!("{} · {}", entry.name, entry.focus))))
                         .child(summary_line("Victory", self.config.variant.objective().to_owned()))
                         .child(summary_line("Territory", if self.config.sect_mode { "One commandery" } else { "Unlimited" }.into())))
-                    .child(panel().gap_3()
-                        .child(self.heading("Pack settings", 28.))
+                    .child(panel().flex_1().min_w_0().when(stacked, |p| p.flex_none().w_full()).gap_1()
+                        .child(self.heading("Pack settings", 23.))
                         .child(col().gap_2().child(caption("Output folder"))
                             .child(row_ui().gap_2().items_center()
                                 .child(div().flex_1().min_w_0().text_size(ui_length(12.)).text_color(rgb(MUTED)).child(self.output.display().to_string()))
@@ -4594,7 +4631,6 @@ impl Editor {
                             element.child(control("reveal-export", true).justify_start().child("Show exported pack ↗")
                                 .on_click(move |_, _, cx| cx.reveal_path(&path)))
                         })))
-                .child(self.banner(cx)))
             .into_any_element()
     }
 
@@ -4690,7 +4726,7 @@ impl Editor {
             && !self.exporting;
         row_ui()
             .flex_shrink_0()
-            .min_h(px(64.))
+            .min_h(px(48.))
             .px(px(PAGE_PAD))
             .py_2()
             .bg(rgb(RAIL))
@@ -4825,59 +4861,6 @@ fn equipment_set_lines(
         }))
 }
 
-fn equipment_stat_lines(item: &game::Equipment, mode: Option<game::EquipmentMode>) -> Div {
-    fn line(label: Option<&str>, stats: &[String], tone: u32) -> Div {
-        row_ui()
-            .gap_1()
-            .items_center()
-            .flex_wrap()
-            .when_some(label, |row, label| {
-                row.child(caption(label.to_owned()).mr_1())
-            })
-            .children(stats.iter().map(|stat| {
-                div()
-                    .px_2()
-                    .py(px(2.))
-                    .rounded(px(4.))
-                    .bg(rgb(INK))
-                    .text_size(ui_length(12.))
-                    .text_color(rgb(tone))
-                    .child(stat.clone())
-            }))
-    }
-
-    let stats = &item.stats;
-    let records_only = mode == Some(game::EquipmentMode::Records) && stats.records.is_some();
-    col()
-        .gap_1()
-        .when(!records_only && !stats.battle.is_empty(), |content| {
-            content.child(line(
-                stats.records.as_ref().map(|_| {
-                    if mode == Some(game::EquipmentMode::Dynasty)
-                        || (!item.modes.includes(game::EquipmentMode::Romance)
-                            && item.modes.includes(game::EquipmentMode::Dynasty))
-                    {
-                        "Dynasty"
-                    } else {
-                        "Romance"
-                    }
-                }),
-                &stats.battle,
-                PAPER,
-            ))
-        })
-        .when_some(
-            stats
-                .records
-                .as_ref()
-                .filter(|stats| !stats.is_empty() && (mode.is_none() || records_only)),
-            |content, records| content.child(line(Some("Records"), records, PAPER)),
-        )
-        .when(!stats.effects.is_empty(), |content| {
-            content.child(line(None, &stats.effects, JADE))
-        })
-}
-
 impl Render for Editor {
     fn render(&mut self, window: &mut Window, cx: &mut Context<Self>) -> impl IntoElement {
         let _subscriptions = &self.subscriptions;
@@ -4897,8 +4880,8 @@ impl Render for Editor {
             Page::Officers if self.officer_editor.is_some() => self.character_editor(window, cx),
             Page::Officers => self.officers(cx),
             Page::Relationships => self.relationships(cx),
-            Page::Settlement => self.settlement(window, cx),
-            Page::Review => self.review(cx),
+            Page::Settlement => self.settlement(cx),
+            Page::Review => self.review(window, cx),
             Page::Library if self.officer_editor.is_some() => self.character_editor(window, cx),
             // The historical picker behind the library's "Copy historical".
             Page::Library if self.court_view == CourtView::HistoricalTemplate => self.officers(cx),
@@ -4925,17 +4908,30 @@ impl Render for Editor {
                     .h_full()
                     .child(
                         row_ui()
-                            .h(ui_length(54.))
+                            .h(ui_length(44.))
                             .flex_shrink_0()
                             .px(px(PAGE_PAD))
                             .items_center()
                             .justify_between()
                             .border_b_1()
                             .border_color(rgb(LINE))
-                            .child(caption(format!(
-                                "190 CE · {}",
-                                Campaign::of(self.project_config()).label()
-                            )))
+                            .child(
+                                row_ui()
+                                    .items_center()
+                                    .gap_3()
+                                    .child(caption(format!(
+                                        "190 CE · {}",
+                                        Campaign::of(self.project_config()).label()
+                                    )))
+                                    .when_some(self.background_activity(), |row, activity| {
+                                        row.child(
+                                            gpui_component::spinner::Spinner::new()
+                                                .small()
+                                                .color(rgb(GOLD).into()),
+                                        )
+                                        .child(caption(activity))
+                                    }),
+                            )
                             .child(
                                 row_ui()
                                     .gap_2()
@@ -4955,7 +4951,15 @@ impl Render for Editor {
                                     ),
                             ),
                     )
-                    .child(if self.in_character_catalog() {
+                    .child(if self.page == Page::Settlement {
+                        col()
+                            .flex_1()
+                            .min_h_0()
+                            .px(px(PAGE_PAD))
+                            .py_2()
+                            .child(content)
+                            .into_any_element()
+                    } else if self.in_character_catalog() {
                         // The outer scroll is only needed when the enlarged filters and results
                         // cannot fit together. Results keep their own scroll position.
                         col()
@@ -4979,8 +4983,7 @@ impl Render for Editor {
                             .overflow_y_scroll()
                             .track_scroll(&self.workspace_scroll)
                             .px(px(PAGE_PAD))
-                            .pt_6()
-                            .pb_7()
+                            .py_3()
                             .child(div().w_full().child(content).with_animation(
                                 ("page-fade", self.motion),
                                 Animation::new(Duration::from_millis(170)).with_easing(ease_in_out),
@@ -5201,9 +5204,37 @@ fn row_ui() -> Div {
 fn col() -> Div {
     row_ui().flex_col()
 }
+/// Contain the whole native map at 100%, centring any unused space on each axis.
+fn map_layout(view: gpui::Size<Pixels>, zoom: f32) -> (gpui::Size<Pixels>, Point<Pixels>) {
+    let aspect = 892. / 702.5;
+    let width = view.width.min(view.height * aspect) * zoom;
+    let extent = size(width, width / aspect);
+    let margin = point(
+        ((view.width - extent.width) / 2.).max(px(0.)),
+        ((view.height - extent.height) / 2.).max(px(0.)),
+    );
+    (extent, margin)
+}
+#[cfg(test)]
+mod map_layout_tests {
+    use super::*;
+    #[test]
+    fn fit_keeps_all_edges_inside_wide_and_tall_viewports() {
+        for viewport in [size(px(960.), px(380.)), size(px(420.), px(680.))] {
+            let (extent, margin) = map_layout(viewport, 1.);
+            assert!(margin.x >= px(0.) && margin.y >= px(0.));
+            assert!((extent.width + margin.x * 2. - viewport.width).abs() < px(0.01));
+            assert!((extent.height + margin.y * 2. - viewport.height).abs() < px(0.01));
+            assert!(margin.x == px(0.) || margin.y == px(0.));
+            let (zoomed, _) = map_layout(viewport, 1.5);
+            assert!((zoomed.width - extent.width * 1.5).abs() < px(0.01));
+            assert!((zoomed.height - extent.height * 1.5).abs() < px(0.01));
+        }
+    }
+}
 fn panel() -> Div {
     col()
-        .p_5()
+        .p_3()
         .bg(rgb(CARD))
         .border_1()
         .border_color(rgb(LINE))
@@ -5246,7 +5277,7 @@ fn legend(tone: u32, label: &'static str) -> Div {
 }
 fn summary_line(label: &'static str, value: String) -> Div {
     row_ui()
-        .py_2()
+        .py_1()
         .border_b_1()
         .border_color(rgb(LINE))
         .items_start()
@@ -5276,7 +5307,7 @@ fn control_style(id: impl Into<SharedString>, selected: bool, primary: bool) -> 
         .flex()
         .items_center()
         .justify_center()
-        .h(ui_length(35.))
+        .h(ui_length(31.))
         .px_3()
         .rounded(px(5.))
         .border_1()

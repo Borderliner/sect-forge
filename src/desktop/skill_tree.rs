@@ -1,7 +1,9 @@
 //! The skill tree drawn on the character sheet, laid out like the game's: three rows of
 //! five round skills joined by arrows, with a game-style card on hover.
 
-use gpui::{Context, Div, ObjectFit, Stateful, WeakEntity, Window, div, prelude::*, px, rgb};
+use gpui::{
+    AnyElement, Context, Div, ObjectFit, Stateful, WeakEntity, Window, div, prelude::*, px, rgb,
+};
 
 use super::{
     CLASSES, Editor, GOLD, INK, LINE, PAPER, Popup, caption, col, control, picture, row_ui,
@@ -26,11 +28,20 @@ impl Editor {
     /// skills swapped into it.
     pub(super) fn current_skill_tree(
         &self,
+        picker: bool,
     ) -> Option<(&SkillCatalog, &Preset, Option<&SkillTree>)> {
         let catalog = self.skill_catalog().ok()?;
         let build = self.character();
         let mode = self.attribute_mode;
         let saved = build.skill_trees.get(&mode);
+        if let Some(key) = self.skill_template_preview.as_ref().filter(|_| picker) {
+            let preset = if key.is_empty() {
+                catalog.default_preset(&build.subtype, mode)
+            } else {
+                catalog.preset(key, mode)
+            }?;
+            return Some((catalog, preset, None));
+        }
         let preset = match saved {
             Some(project) => catalog.preset(&project.preset, mode),
             None => catalog.default_preset(&build.subtype, mode),
@@ -61,12 +72,31 @@ impl Editor {
                         })),
                 )
             });
-        let Some((catalog, preset, saved)) = self.current_skill_tree() else {
+        col()
+            .gap_1()
+            .child(header)
+            .child(self.skill_board(false, cx))
+    }
+
+    pub(super) fn picker_node<'a>(
+        &self,
+        preset: &'a Preset,
+        saved: Option<&SkillTree>,
+    ) -> Option<&'a Node> {
+        let nodes = || preset.nodes(self.attribute_mode).filter(|n| n.visible());
+        nodes()
+            .find(|n| Some(n.key()) == self.skill_node.as_deref())
+            .or_else(|| nodes().find(|n| n.starting_points(saved) > 0))
+            .or_else(|| nodes().next())
+    }
+
+    pub(super) fn skill_board(&self, picker: bool, cx: &mut Context<Self>) -> AnyElement {
+        let Some((catalog, preset, saved)) = self.current_skill_tree(picker) else {
             return col()
                 .pt_2()
                 .gap_2()
-                .child(header)
-                .child(caption("No skill tree in the selected campaign mode."));
+                .child(caption("No skill tree in the selected campaign mode."))
+                .into_any_element();
         };
         let mode = self.attribute_mode;
         let nodes: Vec<&Node> = preset.nodes(mode).filter(|node| node.visible()).collect();
@@ -78,9 +108,17 @@ impl Editor {
         rows.dedup();
         let factor = self.text_size.factor();
         // Columns spread so the tree spans the attributes and traits above it exactly.
-        let size = NODE * factor;
-        let row_gap = ROW_GAP * factor;
-        let column_gap = if columns.len() > 1 {
+        let size = if picker && self.skill_template_preview.is_some() {
+            44.
+        } else if picker {
+            32.
+        } else {
+            NODE
+        } * factor;
+        let row_gap = if picker { 10. } else { ROW_GAP } * factor;
+        let column_gap = if picker {
+            12. * factor
+        } else if columns.len() > 1 {
             ((super::attribute_preview::SHEET_DETAILS_WIDTH * factor - columns.len() as f32 * size)
                 / (columns.len() - 1) as f32)
                 .max(8. * factor)
@@ -127,16 +165,40 @@ impl Editor {
             board = board.child(connector(from, to, size, colour));
         }
         let editor = cx.weak_entity();
+        let selected = picker
+            .then(|| self.picker_node(preset, saved))
+            .flatten()
+            .map(Node::key);
         for node in &nodes {
             let (x, y) = cell(node);
             board = board.child(
-                self.skill_node(catalog, node, saved, tone, size, editor.clone(), cx)
-                    .absolute()
-                    .left(px(x))
-                    .top(px(y)),
+                self.skill_node(
+                    catalog,
+                    node,
+                    saved,
+                    tone,
+                    size,
+                    picker,
+                    selected == Some(node.key()),
+                    editor.clone(),
+                    cx,
+                )
+                .absolute()
+                .left(px(x))
+                .top(px(y)),
             );
         }
-        col().pt_2().gap_2().child(header).child(board)
+        div()
+            .id(if picker {
+                "picker-tree-board"
+            } else {
+                "sheet-tree-board"
+            })
+            .w_full()
+            .min_w_0()
+            .overflow_x_scroll()
+            .child(board)
+            .into_any_element()
     }
 
     #[allow(clippy::too_many_arguments)]
@@ -147,6 +209,8 @@ impl Editor {
         project: Option<&SkillTree>,
         tone: u32,
         size: f32,
+        picker: bool,
+        selected: bool,
         editor: WeakEntity<Editor>,
         cx: &mut Context<Self>,
     ) -> Stateful<Div> {
@@ -160,7 +224,10 @@ impl Editor {
         let swapped = node.skill() != current;
         let key = node.key().to_owned();
         div()
-            .id(gpui::SharedString::from(format!("skill-{key}")))
+            .id(gpui::SharedString::from(format!(
+                "{}-skill-{key}",
+                if picker { "picker" } else { "sheet" }
+            )))
             .size(px(size))
             .rounded_full()
             .border_2()
@@ -171,6 +238,7 @@ impl Editor {
             } else {
                 LINE
             }))
+            .when(selected, |n| n.border(px(3.)).border_color(rgb(PAPER)))
             .bg(rgb(INK))
             .overflow_hidden()
             .when(!self.character_read_only(), |circle| {
@@ -197,15 +265,37 @@ impl Editor {
                 SkillCard {
                     editor,
                     node: key.clone(),
+                    picker,
                 }
                 .builder(),
             )
-            .on_click(cx.listener(move |this, _, window, cx| {
-                cx.stop_propagation();
-                this.open_popup(Popup::Skills, window, cx);
-                this.skill_node = Some(key.clone());
-                cx.notify();
-            }))
+            .when(!self.character_read_only(), |button| {
+                let activate =
+                    move |this: &mut Editor, window: &mut Window, cx: &mut Context<Editor>| {
+                        if !picker {
+                            this.open_popup(Popup::Skills, window, cx);
+                        }
+                        this.skill_node = Some(key.clone());
+                        this.skill_candidate = None;
+                        this.set_results_page(0);
+                        this.reveal_passes = super::lazy_cards::REVEAL_PASSES;
+                        cx.notify();
+                    };
+                let click = activate.clone();
+                button
+                    .tab_index(0)
+                    .focus(|s| s.border_color(rgb(PAPER)))
+                    .on_click(cx.listener(move |s, _, w, cx| {
+                        cx.stop_propagation();
+                        click(s, w, cx);
+                    }))
+                    .on_key_down(cx.listener(move |s, event: &gpui::KeyDownEvent, w, cx| {
+                        if matches!(event.keystroke.key.as_str(), "enter" | "space") {
+                            cx.stop_propagation();
+                            activate(s, w, cx);
+                        }
+                    }))
+            })
     }
 }
 
@@ -264,6 +354,7 @@ fn connector(from: (f32, f32), to: (f32, f32), size: f32, colour: u32) -> Div {
 struct SkillCard {
     editor: WeakEntity<Editor>,
     node: String,
+    picker: bool,
 }
 
 impl SkillCard {
@@ -277,13 +368,19 @@ impl Render for SkillCard {
         let Some(editor) = self.editor.upgrade() else {
             return col();
         };
-        skill_details(editor.read(cx), &self.node, false)
+        skill_details(editor.read(cx), &self.node, None, self.picker, false)
     }
 }
 
 /// The skill in a tree slot as the game shows it: the skill's card, then a card for each
 /// battle ability it grants. `wide` fills the container instead of a hover card's width.
-pub(super) fn skill_details(editor: &Editor, node_key: &str, wide: bool) -> Div {
+pub(super) fn skill_details(
+    editor: &Editor,
+    node_key: &str,
+    candidate: Option<&str>,
+    picker: bool,
+    wide: bool,
+) -> Div {
     let cards = col().gap_2();
     let card = super::hover_card::frame().gap_3();
     let card = if wide {
@@ -292,7 +389,7 @@ pub(super) fn skill_details(editor: &Editor, node_key: &str, wide: bool) -> Div 
         card.w(ui_length(380.))
     };
     {
-        let Some((catalog, preset, saved)) = editor.current_skill_tree() else {
+        let Some((catalog, preset, saved)) = editor.current_skill_tree(picker) else {
             return cards;
         };
         let Some(node) = preset
@@ -301,7 +398,7 @@ pub(super) fn skill_details(editor: &Editor, node_key: &str, wide: bool) -> Div 
         else {
             return cards;
         };
-        let current = node.chosen(saved);
+        let current = candidate.unwrap_or_else(|| node.chosen(saved));
         let Some(skill) = catalog.skills.get(current) else {
             return cards;
         };
@@ -351,11 +448,15 @@ pub(super) fn skill_details(editor: &Editor, node_key: &str, wide: bool) -> Div 
         if skill.rank > 0 {
             requirements.push(format!("Requires rank {}", skill.rank + 1));
         }
-        let status = match (starting_points > 0, node.skill() != current) {
-            (true, false) => Some("Starting skill"),
-            (true, true) => Some("Starting skill · swapped in"),
-            (false, true) => Some("Swapped in"),
-            (false, false) => None,
+        let status = if candidate.is_some() {
+            Some("Replacement preview")
+        } else {
+            match (starting_points > 0, node.skill() != current) {
+                (true, false) => Some("Starting skill"),
+                (true, true) => Some("Starting skill · swapped in"),
+                (false, true) => Some("Swapped in"),
+                (false, false) => None,
+            }
         };
         let card = card
             .child(

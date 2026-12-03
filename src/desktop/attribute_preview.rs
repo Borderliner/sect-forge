@@ -9,11 +9,11 @@ use gpui::FontWeight;
 /// `PORTRAIT_WIDTH` wide, as tall as the sheet. As in the game, the details start over
 /// the portrait's right side, `PORTRAIT_REACH` of its width across. Sizes are at the
 /// default text size.
-const PORTRAIT_LEFT: f32 = 40.;
-const PORTRAIT_WIDTH: f32 = 460.;
+const PORTRAIT_LEFT: f32 = 18.;
+const PORTRAIT_WIDTH: f32 = 360.;
 const PORTRAIT_REACH: f32 = 0.8;
-const SLOT_COLUMN_WIDTH: f32 = 130.;
-const SLOT_SIZE: f32 = 76.;
+const SLOT_COLUMN_WIDTH: f32 = 108.;
+const SLOT_SIZE: f32 = 56.;
 /// The thick gold-rimmed ring around equipped items.
 const SLOT_RING: f32 = 5.;
 /// Item art is drawn this much larger than its ring, overlapping it as in the game.
@@ -73,7 +73,7 @@ const OVER_100_RING: u32 = 0xd8b24a;
 /// exactly both, so the traits end at the tree's right edge. At the default text size.
 pub(super) const STATS_WIDTH: f32 = 330.;
 pub(super) const TRAITS_WIDTH: f32 = 220.;
-pub(super) const STATS_GAP: f32 = 20.;
+pub(super) const STATS_GAP: f32 = 12.;
 pub(super) const SHEET_DETAILS_WIDTH: f32 = STATS_WIDTH + STATS_GAP + TRAITS_WIDTH;
 
 fn next_base(current: Option<i64>, step: i64) -> Option<u16> {
@@ -101,6 +101,7 @@ impl Editor {
             (!founder).then_some(officer.female),
             officer.legendary,
             &officer.attributes,
+            officer.starting_rank.unwrap_or(1),
         )
     }
 
@@ -110,6 +111,7 @@ impl Editor {
         gender: Option<bool>,
         legendary: bool,
         overrides: &std::collections::BTreeMap<Attribute, u16>,
+        rank: u8,
     ) -> Result<StartingAttributes, String> {
         let catalog = self.character_catalog()?;
         let stats = catalog.attributes.as_ref().map_err(String::as_str)?;
@@ -122,18 +124,14 @@ impl Editor {
                 overrides,
                 self.attribute_mode,
                 items,
-                catalog
-                    .skills
-                    .as_ref()
-                    .ok()
-                    .map(|skills| (skills, self.character_starting_rank())),
+                catalog.skills.as_ref().ok().map(|skills| (skills, rank)),
             )
             .map_err(|e| format!("{e:#}"))
     }
 
     /// The header above the character tabs, laid out like the in-game character panel:
     /// portrait, class, name, career, attributes with bars, and traits.
-    pub(super) fn character_sheet(&self, cx: &mut Context<Self>) -> Div {
+    pub(super) fn character_sheet(&self, window: &Window, cx: &mut Context<Self>) -> Div {
         let officer = self.member();
         let (name, legendary) = (officer.name(), officer.legendary);
         let character = self.character();
@@ -166,6 +164,9 @@ impl Editor {
         // As in the game: a large portrait underneath, the equipment column overlapping its
         // left edge, and the character's details to its right. Traits sit beside the stats.
         let factor = self.text_size.factor();
+        let available: f32 = window.viewport_size().width.into();
+        let spare = available - (RAIL_WIDTH + SHEET_DETAILS_WIDTH + 32.) * factor - 2. * PAGE_PAD;
+        let art_width = (spare / PORTRAIT_REACH).clamp(115. * factor, PORTRAIT_WIDTH * factor);
         row_ui()
             .relative()
             .flex_shrink_0()
@@ -176,7 +177,7 @@ impl Editor {
                     .top_0()
                     .bottom_0()
                     .left(px(PORTRAIT_LEFT * factor))
-                    .w(px(PORTRAIT_WIDTH * factor))
+                    .w(px(art_width))
                     .child(self.sheet_portrait(cx)),
             )
             .child(self.equipment_column(cx))
@@ -184,7 +185,7 @@ impl Editor {
             .child(
                 div()
                     .flex_shrink_0()
-                    .w(px((PORTRAIT_LEFT + PORTRAIT_WIDTH * PORTRAIT_REACH
+                    .w(px((PORTRAIT_LEFT + art_width / factor * PORTRAIT_REACH
                         - SLOT_COLUMN_WIDTH)
                         * factor)),
             )
@@ -213,7 +214,7 @@ impl Editor {
                                     .child(self.class_picker(cx))
                             })
                             // Breathing room between the class buttons and the name.
-                            .pb_3(),
+                            .pb_1(),
                     )
                     .child(
                         row_ui()
@@ -280,6 +281,7 @@ impl Editor {
                     )
                     .child(
                         row_ui()
+                            .flex_wrap()
                             .gap(px(STATS_GAP * factor))
                             .items_start()
                             .child(
@@ -390,7 +392,7 @@ impl Editor {
             .justify_end()
             .gap_3()
             .items_center()
-            .pt(px(SLOT_SIZE * factor))
+            .pt(px(24. * factor))
             .pb_1()
             .children(ORDER.map(|slot| {
                 let key = worn.get(slot).cloned();
@@ -422,8 +424,7 @@ impl Editor {
                     .child(
                         caption(name)
                             .pt_1()
-                            .w_full()
-                            .text_center()
+                            .max_w_full()
                             .truncate()
                             .text_size(ui_length(10.)),
                     )

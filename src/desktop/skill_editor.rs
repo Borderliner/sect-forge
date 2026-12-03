@@ -49,10 +49,9 @@ impl Editor {
         let mode = self.attribute_mode;
         let starting_rank = self.character_starting_rank();
         let saved = build.skill_trees.get(&mode);
-        let preset = match saved {
-            Some(project) => catalog.preset(&project.preset, mode),
-            None => catalog.default_preset(&build.subtype, mode),
-        };
+        let displayed = self.current_skill_tree(true);
+        let saved_key = saved.map_or("", |tree| tree.preset.as_str());
+        let shown_key = self.skill_template_preview.as_deref().unwrap_or(saved_key);
         let editor_id = match self.seat() {
             crate::config::Seat::Founder => "founder".to_owned(),
             crate::config::Seat::Court(index) => format!("officer-{index}"),
@@ -68,34 +67,24 @@ impl Editor {
             label: format!("{} · {}", p.title, p.class),
             search: p.key().to_owned(),
         }));
-        let saved_key = saved.map_or("", |tree| tree.preset.as_str());
         let picker = choose(
             window,
             cx,
-            format!("{picker_id}-preset-{saved_key}"),
+            format!("{picker_id}-preset-{shown_key}"),
             presets,
-            saved_key,
+            shown_key,
             "Choose a base tree",
             move |this, key, cx| {
-                let projects = &mut this.character_mut().skill_trees;
-                if key.is_empty() {
-                    projects.remove(&mode);
-                } else if projects
+                let current = this
+                    .character()
+                    .skill_trees
                     .get(&mode)
-                    .is_none_or(|project| project.preset != key)
-                {
-                    projects.insert(
-                        mode,
-                        SkillTree {
-                            preset: key.into(),
-                            replacements: BTreeMap::new(),
-                            starting_points: BTreeMap::new(),
-                        },
-                    );
-                }
+                    .map_or("", |t| t.preset.as_str());
+                this.skill_template_preview = (key != current).then(|| key.into());
                 this.skill_node = None;
+                this.skill_candidate = None;
                 this.set_results_page(0);
-                this.edited(cx);
+                cx.notify();
             },
         );
         let modes = row_ui()
@@ -108,6 +97,8 @@ impl Editor {
                 .child(candidate.label())
                 .on_click(cx.listener(move |this, _, _, cx| {
                     this.attribute_mode = candidate;
+                    this.skill_template_preview = None;
+                    this.skill_candidate = None;
                     this.skill_node = None;
                     this.set_results_page(0);
                     cx.notify();
@@ -125,11 +116,12 @@ impl Editor {
                         .min_w(ui_length(220.))
                         .flex_1()
                         .gap_1()
-                        .child(caption("Base skill tree"))
+                        .child(caption("Tree template"))
                         .child(picker),
                 )
                 .when(
-                    saved.is_some_and(|tree| !tree.replacements.is_empty()),
+                    self.skill_template_preview.is_none()
+                        && saved.is_some_and(|tree| !tree.replacements.is_empty()),
                     |row| {
                         row.child(
                             control("reset-skill-swaps", false)
@@ -141,126 +133,128 @@ impl Editor {
                                         tree.replacements.clear();
                                     }
                                     this.skill_node = None;
+                                    this.skill_candidate = None;
                                     this.edited(cx);
                                 })),
                         )
                     },
                 ),
         );
-        let Some(preset) = preset else {
+        let Some((_, preset, saved)) = displayed else {
             return view
                 .child(notice(
-                    "Choose a skill tree available in this campaign.",
+                    "Choose a tree available in this campaign.",
                     CINNABAR,
                 ))
                 .into_any_element();
         };
+        let board = self.skill_board(true, cx);
+        if self.skill_template_preview.is_some() {
+            let existing = build.skill_trees.get(&mode);
+            let mut resets = Vec::new();
+            if existing.is_some_and(|tree| !tree.replacements.is_empty()) {
+                resets.push("skill swaps");
+            }
+            if existing.is_some_and(|tree| !tree.starting_points.is_empty()) {
+                resets.push("custom starting skills");
+            }
+            let node = self.picker_node(preset, None);
+            return view
+                .child(
+                    row_ui()
+                        .flex_1()
+                        .min_h_0()
+                        .gap_3()
+                        .child(
+                            panel()
+                                .flex_1()
+                                .min_w_0()
+                                .gap_2()
+                                .child(self.heading(preset.title.clone(), 22.))
+                                .child(caption(format!(
+                                    "{} · {} visible skills",
+                                    mode.label(),
+                                    preset.nodes(mode).filter(|n| n.visible()).count()
+                                )))
+                                .child(board)
+                                .when(!resets.is_empty(), |p| {
+                                    p.child(body(format!(
+                                        "Applying this tree resets {} for {}.",
+                                        resets.join(" and "),
+                                        mode.label()
+                                    )))
+                                })
+                                .child(
+                                    row_ui()
+                                        .gap_2()
+                                        .child(
+                                            Button::new("use-template")
+                                                .label("Use this tree")
+                                                .on_click(cx.listener(move |s, _, _, cx| {
+                                                    let Some(key) = s.skill_template_preview.take()
+                                                    else {
+                                                        return;
+                                                    };
+                                                    let trees = &mut s.character_mut().skill_trees;
+                                                    if key.is_empty() {
+                                                        trees.remove(&mode);
+                                                    } else {
+                                                        trees.insert(
+                                                            mode,
+                                                            SkillTree {
+                                                                preset: key,
+                                                                replacements: BTreeMap::new(),
+                                                                starting_points: BTreeMap::new(),
+                                                            },
+                                                        );
+                                                    }
+                                                    s.skill_node = None;
+                                                    s.skill_candidate = None;
+                                                    s.set_results_page(0);
+                                                    s.edited(cx);
+                                                })),
+                                        )
+                                        .child(
+                                            Button::new("keep-template")
+                                                .outline()
+                                                .label("Keep current tree")
+                                                .on_click(cx.listener(|s, _, _, cx| {
+                                                    s.skill_template_preview = None;
+                                                    s.skill_node = None;
+                                                    s.skill_candidate = None;
+                                                    cx.notify();
+                                                })),
+                                        ),
+                                ),
+                        )
+                        .when_some(node, |row, node| {
+                            row.child(
+                                col()
+                                    .id("template-node-details")
+                                    .min_w_0()
+                                    .flex_1()
+                                    .min_h_0()
+                                    .overflow_y_scroll()
+                                    .child(super::skill_tree::skill_details(
+                                        self,
+                                        node.key(),
+                                        None,
+                                        true,
+                                        true,
+                                    )),
+                            )
+                        }),
+                )
+                .into_any_element();
+        }
         if let Some(error) = saved.and_then(|tree| catalog.resolve(tree, mode, starting_rank).err())
         {
             view = view.child(notice(format!("{error:#}"), CINNABAR));
         }
-        let nodes: Vec<_> = preset.nodes(mode).filter(|n| n.visible()).collect();
-        let selected = self
-            .skill_node
-            .as_deref()
-            .and_then(|key| nodes.iter().copied().find(|node| node.key() == key));
-        // Which slot to change, named by its current skill and place in the tree.
-        let mut rows: Vec<f64> = nodes.iter().map(|n| n.position().0).collect();
-        rows.sort_by(f64::total_cmp);
-        rows.dedup();
-        let mut columns: Vec<f64> = nodes.iter().map(|n| n.position().1).collect();
-        columns.sort_by(f64::total_cmp);
-        columns.dedup();
-        let title = |key: &str| {
-            catalog
-                .skills
-                .get(key)
-                .map_or_else(|| key.to_owned(), |skill| skill.title.clone())
-        };
-        let slot_names: Vec<(String, String)> = nodes
-            .iter()
-            .map(|node| {
-                let (tier, indent) = node.position();
-                let row = rows.iter().position(|r| *r == tier).unwrap_or_default() + 1;
-                let column = columns
-                    .iter()
-                    .position(|c| *c == indent)
-                    .unwrap_or_default()
-                    + 1;
-                let starting = if node.starting_points(saved) > 0 {
-                    " · starting skill"
-                } else {
-                    ""
-                };
-                (
-                    node.key().to_owned(),
-                    format!("Row {row}, column {column}{starting}"),
-                )
-            })
-            .collect();
-        let slots: Vec<Choice> = nodes
-            .iter()
-            .map(|node| {
-                let (tier, indent) = node.position();
-                let row = rows.iter().position(|r| *r == tier).unwrap_or_default() + 1;
-                let column = columns
-                    .iter()
-                    .position(|c| *c == indent)
-                    .unwrap_or_default()
-                    + 1;
-                let name = title(node.chosen(saved));
-                let starting = if node.starting_points(saved) > 0 {
-                    " · starting"
-                } else {
-                    ""
-                };
-                Choice {
-                    key: node.key().to_owned(),
-                    label: format!("{name} · row {row}, column {column}{starting}"),
-                    search: name,
-                }
-            })
-            .collect();
-        let slot_picker = choose(
-            window,
-            cx,
-            format!(
-                "{picker_id}-slot-{}-{}-{}",
-                preset.key(),
-                self.skill_node.as_deref().unwrap_or(""),
-                saved.map_or(0, |tree| tree.replacements.len())
-            ),
-            slots,
-            self.skill_node.as_deref().unwrap_or(""),
-            "Choose the skill to change",
-            |this, key, cx| {
-                this.skill_node = Some(key.to_owned());
-                this.set_results_page(0);
-                this.reveal_passes = super::lazy_cards::REVEAL_PASSES;
-                cx.notify();
-            },
-        );
-        view = view.child(
-            row_ui()
-                .flex_shrink_0()
-                .flex_wrap()
-                .gap_3()
-                .items_end()
-                .child(
-                    col()
-                        .min_w(ui_length(320.))
-                        .flex_1()
-                        .gap_1()
-                        .child(caption("Skill to change"))
-                        .child(slot_picker),
-                )
-                .child(self.skill_filter_bar(catalog, cx)),
-        );
-        let Some(node) = selected else {
+        let Some(node) = self.picker_node(preset, saved) else {
             return view
-                .child(body(
-                    "Choose a skill to change above, or click a skill in the tree on the character sheet.",
-                ))
+                .child(board)
+                .child(body("This tree has no visible skills in this mode."))
                 .into_any_element();
         };
         let current = node.chosen(saved);
@@ -287,13 +281,7 @@ impl Editor {
             .iter()
             .position(|(key, _)| *key == current);
         // The selected skill panel takes about a third of the width.
-        let columns_count = if window.viewport_size().width < px(1150. * self.text_size.factor()) {
-            1
-        } else if window.viewport_size().width >= px(1600. * self.text_size.factor()) {
-            3
-        } else {
-            2
-        };
+        let columns_count = self.choice_columns(window);
         let target = SkillTarget {
             preset: preset.key().to_owned(),
             node: node.key().to_owned(),
@@ -314,7 +302,7 @@ impl Editor {
                         if self.skill_cards.shows(index) {
                             self.skill_card(catalog, key, skill, &target, cx)
                         } else {
-                            self.skill_placeholder(key, skill)
+                            self.skill_placeholder(key)
                         }
                     }),
             )
@@ -334,68 +322,94 @@ impl Editor {
             .when(entries.is_empty(), |grid| {
                 grid.child(body("No skills match this search and these filters."))
             });
-        // As in the portrait popup: the choices on the left, the slot's skill on the right.
-        let slot = slots_label(&slot_names, node.key());
-        view.child(self.search_box())
-            .child(self.pagination(Catalog::Skills, page, cx))
-            .child(
-                row_ui()
-                    .flex_1()
-                    .min_h_0()
-                    .gap_4()
-                    .child(self.catalog_results(Catalog::Skills, grid))
-                    .child(self.selected_skill_panel(&target, slot, catalog, cx)),
-            )
-            .into_any_element()
-    }
-
-    /// The skill now in the chosen slot, shown in full beside the choices, with a way back
-    /// to the tree's original skill.
-    fn selected_skill_panel(
-        &self,
-        target: &SkillTarget,
-        slot: String,
-        catalog: &SkillCatalog,
-        cx: &mut Context<Self>,
-    ) -> Div {
-        let swapped = target.current != target.original;
-        let original = catalog
+        let preview = self
+            .skill_candidate
+            .as_deref()
+            .filter(|key| *key != current && catalog.skills.contains_key(*key));
+        let current_name = catalog
             .skills
-            .get(&target.original)
-            .map_or_else(|| target.original.clone(), |skill| skill.title.clone());
-        let restore = {
+            .get(current)
+            .map_or(current, |skill| skill.title.as_str());
+        let mut detail = col()
+            .gap_2()
+            .child(caption(format!("{} · {}", preset.title, mode.label())).text_color(rgb(GOLD)))
+            .child(board)
+            .child(caption(format!("Current skill · {current_name}")));
+        if let Some(key) = preview {
             let target = target.clone();
-            cx.listener(move |this, _, _, cx| {
-                if let Some(tree) = this.character_mut().skill_trees.get_mut(&target.mode) {
-                    tree.replacements.remove(&target.node);
-                }
-                this.edited(cx);
-            })
-        };
-        selection_panel(
-            "selected-skill",
-            "SELECTED SKILL",
-            Some(slot),
-            super::skill_tree::skill_details(self, &target.node, true),
+            let key = key.to_owned();
+            detail = detail.child(
+                Button::new("apply-skill")
+                    .label(format!("Use {}", catalog.skills[&key].title))
+                    .on_click(cx.listener(move |s, _, _, cx| {
+                        let mut tree = s
+                            .character()
+                            .skill_trees
+                            .get(&target.mode)
+                            .cloned()
+                            .unwrap_or_else(|| SkillTree {
+                                preset: target.preset.clone(),
+                                replacements: BTreeMap::new(),
+                                starting_points: BTreeMap::new(),
+                            });
+                        if key == target.original {
+                            tree.replacements.remove(&target.node);
+                        } else {
+                            tree.replacements.insert(target.node.clone(), key.clone());
+                        }
+                        if s.skill_catalog().is_ok_and(|c| {
+                            c.resolve(&tree, target.mode, s.character_starting_rank())
+                                .is_ok()
+                        }) {
+                            s.character_mut().skill_trees.insert(target.mode, tree);
+                            s.skill_candidate = None;
+                            s.edited(cx);
+                        }
+                    })),
+            );
+        } else if current != node.skill() {
+            let original = catalog
+                .skills
+                .get(node.skill())
+                .map_or(node.skill(), |skill| skill.title.as_str());
+            let key = node.skill().to_owned();
+            detail = detail.child(
+                Button::new("compare-original")
+                    .small()
+                    .outline()
+                    .label(format!("Compare original · {original}"))
+                    .on_click(cx.listener(move |s, _, _, cx| {
+                        s.skill_candidate = Some(key.clone());
+                        cx.notify();
+                    })),
+            );
+        }
+        detail = detail.child(super::skill_tree::skill_details(
+            self,
+            node.key(),
+            preview,
+            true,
+            true,
+        ));
+        let inspector = selection_panel("selected-skill", "Choose a node", None, detail).build();
+        let results = col()
+            .min_w_0()
+            .flex_1()
+            .min_h_0()
+            .gap_1()
+            .child(self.search_box())
+            .child(self.skill_filter_bar(catalog, cx))
+            .child(self.pagination(Catalog::Skills, page, cx))
+            .child(self.catalog_results(Catalog::Skills, grid));
+        view.child(
+            row_ui()
+                .flex_1()
+                .min_h_0()
+                .gap_2()
+                .child(inspector)
+                .child(results),
         )
-        .when(swapped, |panel| {
-            panel.footer(
-                row_ui()
-                    .gap_2()
-                    .items_center()
-                    .flex_wrap()
-                    .child(caption(format!("Original skill: {original}")))
-                    .child(
-                        Button::new("restore-original-skill")
-                            .outline()
-                            .small()
-                            .compact()
-                            .label("Restore original")
-                            .on_click(restore),
-                    ),
-            )
-        })
-        .build()
+        .into_any_element()
     }
 
     /// Kind, ability type and element filters, like the career filters.
@@ -469,8 +483,7 @@ impl Editor {
             })
     }
 
-    /// A skill as a card: icon, name and kind, its effects, ability details and description,
-    /// and a button that puts it in the chosen slot.
+    /// Compact candidate summary. Selecting it opens the complete effects in the inspector.
     fn skill_card(
         &self,
         catalog: &SkillCatalog,
@@ -478,7 +491,7 @@ impl Editor {
         skill: &crate::game::skills::Skill,
         target: &SkillTarget,
         cx: &mut Context<Self>,
-    ) -> Stateful<Div> {
+    ) -> AnyElement {
         let icon = skill
             .icon
             .as_ref()
@@ -502,39 +515,28 @@ impl Editor {
         };
         // Several skills share a name; the class or attribute and variant tell them apart.
         let tags = format!("{tags} · {}", skill_variant(key));
-        let select = {
-            let target = target.clone();
-            let key = key.to_owned();
-            cx.listener(move |this, _, _, cx| {
-                let tree = this
-                    .character_mut()
-                    .skill_trees
-                    .entry(target.mode)
-                    .or_insert_with(|| SkillTree {
-                        preset: target.preset.clone(),
-                        replacements: BTreeMap::new(),
-                        starting_points: BTreeMap::new(),
-                    });
-                if key == target.original {
-                    tree.replacements.remove(&target.node);
-                } else {
-                    tree.replacements.insert(target.node.clone(), key.clone());
-                }
-                this.edited(cx);
-            })
-        };
-        panel()
-            .id(SharedString::from(format!("skill-choice-{key}")))
-            .min_w_0()
-            .px_3()
-            .py_2()
-            .gap_2()
-            .when(chosen, |card| card.border_color(rgb(GOLD)))
+        let key_owned = key.to_owned();
+        let summary = catalog
+            .effects_at(key, 1)
+            .first()
+            .map(|e| e.label.as_str())
+            .unwrap_or(&skill.description);
+        let inspected = self.skill_candidate.as_deref() == Some(key);
+        Button::new(SharedString::from(format!("skill-choice-{key}")))
+            .outline()
+            .w_full()
+            .h(ui_length(72.))
+            .justify_start()
+            .px_2()
+            .overflow_hidden()
+            .selected(inspected || (self.skill_candidate.is_none() && chosen))
             .child(
                 row_ui()
-                    .gap_3()
-                    .items_start()
-                    .child(div().size(ui_length(40.)).flex_shrink_0().child(picture(
+                    .w_full()
+                    .min_w_0()
+                    .items_center()
+                    .gap_2()
+                    .child(div().size(ui_length(30.)).flex_shrink_0().child(picture(
                         icon,
                         "◇",
                         ObjectFit::Contain,
@@ -543,75 +545,39 @@ impl Editor {
                         col()
                             .flex_1()
                             .min_w_0()
-                            .gap_1()
+                            .items_start()
                             .child(
                                 body(skill.title.clone())
-                                    .font_weight(gpui::FontWeight::SEMIBOLD)
+                                    .w_full()
+                                    .truncate()
                                     .text_color(rgb(PAPER)),
                             )
-                            .child(caption(tags))
-                            .when(key == target.original && !chosen, |title| {
-                                title.child(caption("Original skill"))
-                            }),
-                    )
-                    .child(
-                        Button::new("select-skill")
-                            .outline()
-                            .small()
-                            .compact()
-                            .selected(chosen)
-                            .label(if chosen { "Selected" } else { "Select" })
-                            .on_click(select),
+                            .child(
+                                caption(if chosen {
+                                    format!("Current · {tags}")
+                                } else {
+                                    tags
+                                })
+                                .w_full()
+                                .truncate(),
+                            )
+                            .child(caption(summary.to_owned()).w_full().truncate()),
                     ),
             )
-            .children(catalog.effects_at(key, 1).iter().map(|effect| {
-                super::hover_card::effect_row(
-                    self,
-                    effect.icon.as_ref(),
-                    &effect.label,
-                    effect.scope.as_deref(),
-                )
+            .on_click(cx.listener(move |s, _, _, cx| {
+                s.skill_candidate = Some(key_owned.clone());
+                cx.notify();
             }))
-            .when_some(ability, |card, ability| {
-                card.when(!ability.conditions.is_empty(), |card| {
-                    card.child(caption(format!(
-                        "Can use if: {}",
-                        ability.conditions.join(" · ")
-                    )))
-                })
-                .when(!ability.stats.is_empty(), |card| {
-                    card.child(caption(
-                        ability
-                            .stats
-                            .iter()
-                            .map(|(value, label)| format!("{value} {label}"))
-                            .collect::<Vec<_>>()
-                            .join(" · "),
-                    ))
-                })
-            })
-            .when(!skill.description.trim().is_empty(), |card| {
-                card.child(
-                    super::hover_card::description(&skill.description)
-                        .italic()
-                        .text_color(rgb(super::hover_card::FLAVOUR)),
-                )
-            })
+            .into_any_element()
     }
 
-    /// An empty card with the measured (or estimated) height of a skill card out of view.
-    fn skill_placeholder(&self, key: &str, skill: &crate::game::skills::Skill) -> Stateful<Div> {
-        let height = self.skill_cards.height(key).unwrap_or_else(|| {
-            let factor = self.text_size.factor();
-            let width = self.skill_cards.width().unwrap_or(300. * factor);
-            let lines = super::lazy_cards::lines(&skill.description, width, factor);
-            (110. + lines * 20.) * factor
-        });
+    fn skill_placeholder(&self, key: &str) -> AnyElement {
         panel()
             .id(SharedString::from(format!("skill-choice-{key}")))
             .min_w_0()
             .p_0()
-            .h(px(height))
+            .h(ui_length(72.))
+            .into_any_element()
     }
 }
 
@@ -654,7 +620,7 @@ impl SelectionPanel {
     pub(super) fn build(self) -> Div {
         panel()
             .w(relative(0.32))
-            .min_w(ui_length(300.))
+            .min_w(ui_length(170.))
             .max_w(ui_length(440.))
             .flex_shrink_0()
             .p_0()
@@ -681,14 +647,6 @@ impl SelectionPanel {
     }
 }
 
-fn slots_label(slots: &[(String, String)], node: &str) -> String {
-    slots
-        .iter()
-        .find(|(key, _)| key == node)
-        .map_or_else(String::new, |(_, label)| label.clone())
-}
-
-/// The battle ability types in the catalog, such as "Melee Attack", sorted.
 fn ability_types(catalog: &SkillCatalog) -> Vec<String> {
     let mut kinds: Vec<String> = catalog
         .abilities

@@ -573,7 +573,7 @@ impl super::Editor {
         classes.extend(crate::portraits::PORTRAIT_CLASSES.map(|(_, label)| (label, label)));
         classes.push(("Unknown", "Unknown"));
         super::row_ui()
-            .gap_3()
+            .gap_2()
             .items_end()
             .flex_wrap()
             .child(super::catalog::filter_menu(

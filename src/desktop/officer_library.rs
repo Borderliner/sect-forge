@@ -1,3 +1,5 @@
+use gpui::rgb;
+use gpui_component::{Selectable, Sizable};
 use std::{collections::BTreeMap, fs, io::ErrorKind, path::Path, time::UNIX_EPOCH};
 
 use anyhow::{Context as _, Result, ensure};
@@ -6,8 +8,8 @@ use gpui_component::{Disableable, WindowExt as _, button::Button};
 use uuid::Uuid;
 
 use super::{
-    CINNABAR, CLASSES, Catalog, Editor, JADE, Page, body, caption, col, control, folders,
-    matches_text, row_ui,
+    CINNABAR, CLASSES, Catalog, Editor, JADE, Page, body, caption, col, folders, matches_text,
+    row_ui,
 };
 use crate::config::{Attribute, DEFAULT_OFFICER_AGE, MAX_OFFICERS, Officer, Seat, app_dir};
 
@@ -570,21 +572,18 @@ impl Editor {
                     Some((_, false)) => format!("{label} ▼"),
                     None => label.to_owned(),
                 };
-                // Each button takes its attribute's colour, as on the attribute bars; the
-                // total is white.
                 let accent = stat
                     .and_then(|attribute| Attribute::ALL.iter().position(|a| *a == attribute))
-                    .map_or(0xf2efe6, |index| {
-                        super::attribute_preview::BAR_COLOURS[index]
-                    });
-                control(format!("{scope}-sort-{label}"), active.is_some())
-                    .border_color(gpui::rgb(accent))
-                    .when(active.is_some(), |button| {
-                        button
-                            .bg(gpui::rgb(accent))
-                            .text_color(gpui::rgb(if stat.is_none() { 0x1a1a1a } else { 0xffffff }))
+                    .map(|index| super::attribute_preview::BAR_COLOURS[index]);
+                Button::new(SharedString::from(format!("{scope}-sort-{label}")))
+                    .outline()
+                    .small()
+                    .compact()
+                    .selected(active.is_some())
+                    .when_some(accent.filter(|_| active.is_none()), |button, tone| {
+                        button.border_color(rgb(tone))
                     })
-                    .child(text)
+                    .label(text)
                     .on_click(cx.listener(move |s, _, _, cx| {
                         let next = match current {
                             Some((key, ascending)) if key == stat => Some((stat, !ascending)),
@@ -667,6 +666,8 @@ impl Editor {
                     .gap_3()
                     .items_center()
                     .flex_wrap()
+                    .when(origin.is_none(), |row| row.child(Button::new("library-back-court").small().outline()
+                        .label("← Court").on_click(cx.listener(|s,_,window,cx|s.leave_character(Leave::To(Page::Officers),window,cx)))))
                     .when(origin.is_some(), |row| {
                         row.child(Button::new("cancel-founder-picker").label("Cancel")
                             .on_click(cx.listener(|s, _, window, cx| s.cancel_founder_picker(window, cx))))
@@ -752,111 +753,13 @@ impl Editor {
                     s.report_officer_action(Err(error), cx);
                 }
             }));
-        self.officer_card(
+        self.roster_card(
             &format!("founder-option-{id}"),
             officer,
             None,
             vec![choose.into_any_element()],
             cx,
         )
-    }
-
-    /// The Roster's left column: the Officer Library's characters not yet in this court,
-    /// with their attributes, to add to the court or make founder.
-    pub(super) fn roster_library(&self, cx: &mut Context<Self>) -> Div {
-        let query = self.query(cx);
-        let founder_id = self.founder_library_id();
-        let entries = self
-            .saved_officers
-            .entries
-            .iter()
-            .filter(|(id, _)| founder_id != Some(*id) && self.saved_officer_position(*id).is_none())
-            .filter(|(_, officer)| {
-                let class = CLASSES
-                    .iter()
-                    .find(|c| c.0 == officer.subtype)
-                    .map_or("", |c| c.1);
-                matches_text(&query, &[&officer.name(), class, &officer.title])
-            })
-            .collect::<Vec<_>>();
-        let entries = self.sort_officers(entries, |entry| &entry.1, self.library_sort);
-        let page = self.catalog_page(Catalog::Characters, entries.len());
-        let full = self.config.officer_count() >= MAX_OFFICERS;
-        // Making a founder sends the current one to the court, which needs a free place.
-        let no_room_for_founder = full && !self.config.founder_pending;
-        let list = col()
-            .gap_2()
-            .when(entries.is_empty(), |c| {
-                c.child(body(if self.saved_officers.entries.is_empty() {
-                    "The Officer Library is empty. Create officers there first."
-                } else if query.is_empty() {
-                    "Every library officer is in this court."
-                } else {
-                    "No library officers match your search."
-                }))
-            })
-            .children(entries[page.range()].iter().map(|(id, officer)| {
-                let id = *id;
-                let buttons = vec![
-                    Button::new(SharedString::from(format!("roster-add-{id}")))
-                        .label("Add to court")
-                        .disabled(full)
-                        .when(full, |button| {
-                            button.tooltip(format!(
-                                "This project's starting court is full ({MAX_OFFICERS} officers)."
-                            ))
-                        })
-                        .on_click(cx.listener(move |s, _, _, cx| {
-                            cx.stop_propagation();
-                            s.add_saved_officer(id, cx)
-                        }))
-                        .into_any_element(),
-                    Button::new(SharedString::from(format!("roster-promote-{id}")))
-                        .label("Make founder")
-                        .tooltip(if self.config.founder_pending {
-                            "This officer leads the faction."
-                        } else if no_room_for_founder {
-                            "Free a court slot for the current founder first."
-                        } else {
-                            "The current founder moves to the starting court."
-                        })
-                        .disabled(no_room_for_founder)
-                        .on_click(cx.listener(move |s, _, _, cx| {
-                            cx.stop_propagation();
-                            if let Some(saved) = s.saved_officers.get(id) {
-                                let mut officer = saved.clone();
-                                officer.library_id = Some(id);
-                                s.promote_officer(officer, None, cx);
-                            }
-                        }))
-                        .into_any_element(),
-                ];
-                self.roster_card(
-                    &format!("roster-library-{id}"),
-                    officer,
-                    Some(super::founder_options::CardOpens::Library(id)),
-                    buttons,
-                    cx,
-                )
-            }));
-        col()
-            .flex_1()
-            .min_w_0()
-            .min_h_0()
-            .gap_3()
-            .child(self.heading("Officer Library", 28.))
-            .child(body(
-                "Characters not yet in this court. Edit them in the Officer Library.",
-            ))
-            .child(self.search_box())
-            .child(self.officer_sort_buttons(
-                "library",
-                self.library_sort,
-                |s, sort| s.library_sort = sort,
-                cx,
-            ))
-            .child(self.pagination(Catalog::Characters, page, cx))
-            .child(self.catalog_results(Catalog::Characters, list))
     }
 
     fn saved_officer_row(
@@ -917,7 +820,7 @@ impl Editor {
                 .into_any_element(),
         ];
         // The same card as Starting officers, with the library's own buttons.
-        self.officer_card(
+        self.roster_card(
             &format!("saved-{id}"),
             officer,
             Some(super::founder_options::CardOpens::Library(id)),

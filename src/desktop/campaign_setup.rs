@@ -339,6 +339,8 @@ impl Editor {
         changes.apply(&mut self.config, target, region);
         self.campaign_preview = None;
         self.city_filter = "All";
+        self.zoom = 1.;
+        self.map_drag = None;
         self.map_scroll.set_offset(point(px(0.), px(0.)));
         self.relationship_editor.clear_selection();
         self.clear_galleries();
@@ -349,13 +351,14 @@ impl Editor {
     pub(super) fn campaign_selector(&self, window: &mut Window, cx: &mut Context<Self>) -> Div {
         let active = Campaign::of(&self.config);
         panel()
-            .gap_3()
+            .py_2()
+            .gap_2()
             .child(
                 row_ui()
                     .items_center()
                     .gap_3()
                     .flex_wrap()
-                    .child(self.heading("Campaign", 26.).flex_1())
+                    .child(self.heading("Campaign", 22.).flex_1())
                     .children([Campaign::Vanilla, Campaign::Trom, Campaign::Expanded].map(
                         |target| {
                             control(format!("campaign-{}", target.label()), target == active)
@@ -499,7 +502,7 @@ impl Editor {
             ),
         };
         col()
-            .gap_2()
+            .gap_1()
             .child(summary_line("Mechanic", mechanic.into()))
             .child(summary_line(
                 "Victory",
