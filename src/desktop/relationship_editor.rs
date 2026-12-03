@@ -23,10 +23,13 @@ impl Editor {
         if !matches!(self.page, Page::Officers | Page::Relationships) {
             return;
         }
+        self.load_roster_for((self.config.trom_compat, self.config.expanded_compat), cx);
+    }
+
+    pub(super) fn load_roster_for(&mut self, base: (bool, bool), cx: &mut Context<Self>) {
         let Some(game) = self.library.as_ref().map(|l| l.game.clone()) else {
             return;
         };
-        let base = (self.config.trom_compat, self.config.expanded_compat);
         if self.relationship_editor.rosters.contains_key(&base) {
             return;
         }

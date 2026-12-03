@@ -1,4 +1,5 @@
 use super::*;
+use crate::config::{MAX_ATTRIBUTE, MIN_ATTRIBUTE};
 use crate::game::attributes::StartingAttributes;
 use crate::portraits::words;
 use crate::startpos::Mode;
@@ -74,6 +75,13 @@ pub(super) const STATS_WIDTH: f32 = 330.;
 pub(super) const TRAITS_WIDTH: f32 = 220.;
 pub(super) const STATS_GAP: f32 = 20.;
 pub(super) const SHEET_DETAILS_WIDTH: f32 = STATS_WIDTH + STATS_GAP + TRAITS_WIDTH;
+
+fn next_base(current: Option<i64>, step: i64) -> Option<u16> {
+    let next = u16::try_from(current? + step).ok()?;
+    (MIN_ATTRIBUTE..=MAX_ATTRIBUTE)
+        .contains(&next)
+        .then_some(next)
+}
 
 impl Editor {
     fn current_attributes(&self) -> Result<StartingAttributes, String> {
@@ -469,49 +477,86 @@ impl Editor {
             }),
         );
         let block = col().pt_1().gap_1();
-        let preview = match preview {
-            Ok(preview) => preview,
-            Err(why) => {
-                return block
-                    .child(
-                        row_ui()
-                            .h(ui_length(TITLE_HEIGHT))
-                            .justify_between()
-                            .items_center()
-                            .child(
-                                caption("ATTRIBUTES")
-                                    .text_size(ui_length(12.))
-                                    .text_color(rgb(PAPER)),
-                            )
-                            .when(editable, |row| row.child(modes)),
-                    )
-                    .child(caption(why));
-            }
+        let can_edit =
+            editable && !self.character_read_only() && self.active_attribute_inputs().is_some();
+        let defaults = if can_edit {
+            self.default_attributes()
+        } else {
+            None
         };
-        let total: f64 = preview.total.iter().sum();
+        let header = row_ui()
+            .min_h(ui_length(TITLE_HEIGHT))
+            .items_center()
+            .flex_wrap()
+            .gap_2()
+            .child(
+                caption("ATTRIBUTES")
+                    .text_size(ui_length(12.))
+                    .text_color(rgb(PAPER)),
+            )
+            .when_some(preview.as_ref().ok(), |row, stats| {
+                row.child(
+                    caption(format!("Total {}", stats.total.iter().sum::<f64>()))
+                        .text_color(rgb(GOLD)),
+                )
+            })
+            .when(editable, |row| row.child(modes));
+        let mut block = block.child(header);
+        if let Err(why) = &preview {
+            block = block.child(caption(format!("Final totals unavailable · {why}")));
+            if !can_edit {
+                return block;
+            }
+        }
+        let stats = preview.as_ref().ok();
+        // One custom override can change the template bases for the other four attributes.
+        let bases = if can_edit && stats.is_none() && !self.member().attributes.is_empty() {
+            let officer = self.member();
+            self.character_catalog()
+                .ok()
+                .and_then(|c| c.attributes.as_ref().ok())
+                .and_then(|data| {
+                    data.base_values(
+                        officer.element(),
+                        (self.seat() != Seat::Founder).then_some(officer.female),
+                        officer.legendary,
+                        &officer.attributes,
+                        self.attribute_mode,
+                    )
+                    .ok()
+                })
+        } else {
+            defaults
+        };
+        if stats.is_some_and(|s| s.rolled_traits) {
+            block = block.child(caption("Campaign rolls traits"));
+        }
         let rows = ORDER.map(|i| {
             let attribute = Attribute::ALL[i];
-            let value = preview.total[i];
+            let points = stats.map(|s| s.total[i]);
+            let value = points.unwrap_or_default();
             let label = words(attribute.db_key("romance")).to_uppercase();
-            let lines: Vec<(String, String)> = preview
-                .sources()
-                .iter()
-                .filter(|(source, values)| *source == "Base" || values[i] != 0.)
-                .map(|(source, values)| {
-                    let value = values[i];
-                    let text = if *source == "Base" {
-                        value.to_string()
-                    } else {
-                        format!("{value:+}")
-                    };
-                    ((*source).to_owned(), text)
-                })
-                .collect();
-            let card = super::hover_card::Breakdown::new(
-                words(attribute.db_key("romance")),
-                lines,
-                format!("{value}"),
-            );
+            let card = stats.map(|stats| {
+                let lines = stats
+                    .sources()
+                    .iter()
+                    .filter(|(source, values)| *source == "Base" || values[i] != 0.)
+                    .map(|(source, values)| {
+                        let amount = values[i];
+                        let text = if *source == "Base" {
+                            amount.to_string()
+                        } else {
+                            format!("{amount:+}")
+                        };
+                        ((*source).to_owned(), text)
+                    })
+                    .collect();
+                super::hover_card::Breakdown::new(
+                    words(attribute.db_key("romance")),
+                    lines,
+                    value.to_string(),
+                )
+            });
             // A thin bar shows up to 100. Points above 100 draw as a thicker bar on top,
             // from the left, as the game does.
             let base = (value.min(100.) / 100.).clamp(0., 1.) as f32;
@@ -549,81 +594,117 @@ impl Editor {
                                 .line_height(ui_length(14.))
                                 .text_color(rgb(PAPER)),
                         )
-                        .child(
-                            row_ui()
-                                .items_center()
-                                .gap_2()
-                                .child(
-                                    div()
-                                        .relative()
-                                        .flex_1()
-                                        .h(px(8.))
-                                        .child(
-                                            div()
-                                                .absolute()
-                                                .left_0()
-                                                .right_0()
-                                                .top(px(2.5))
-                                                .h(px(3.))
-                                                .bg(rgb(0x77776f))
-                                                .child(
-                                                    div().h_full().w(relative(base)).bg(rgb(bar)),
-                                                ),
-                                        )
-                                        .when(extra > 0., |track| {
-                                            track.child(
+                        .when(points.is_some(), |column| {
+                            column.child(
+                                row_ui()
+                                    .items_center()
+                                    .gap_2()
+                                    .child(
+                                        div()
+                                            .relative()
+                                            .flex_1()
+                                            .h(px(8.))
+                                            .child(
                                                 div()
                                                     .absolute()
                                                     .left_0()
-                                                    .top_0()
-                                                    .h_full()
-                                                    .w(relative(extra))
-                                                    .bg(rgb(bar)),
+                                                    .right_0()
+                                                    .top(px(2.5))
+                                                    .h(px(3.))
+                                                    .bg(rgb(0x77776f))
+                                                    .child(
+                                                        div()
+                                                            .h_full()
+                                                            .w(relative(base))
+                                                            .bg(rgb(bar)),
+                                                    ),
                                             )
-                                        }),
-                                )
-                                .child(if editable && !self.character_read_only() {
-                                    self.attribute_value(i, value, cx)
-                                } else {
-                                    div()
-                                        .w(ui_length(36.))
-                                        .flex_shrink_0()
-                                        .px_1()
-                                        .text_size(ui_length(12.))
-                                        .line_height(ui_length(14.))
-                                        .text_color(rgb(if value > 100. { GOLD } else { PAPER }))
-                                        .font_weight(FontWeight::BOLD)
-                                        .child(format!("{value}"))
-                                        .into_any_element()
-                                }),
-                        ),
-                )
-                .tooltip(card.builder())
-        });
-        block
-            .child(
-                row_ui()
-                    .h(ui_length(TITLE_HEIGHT))
-                    .justify_between()
-                    .items_center()
-                    .gap_2()
-                    .child(
-                        row_ui()
-                            .gap_2()
-                            .items_center()
-                            .child(
-                                caption("ATTRIBUTES")
-                                    .text_size(ui_length(12.))
-                                    .text_color(rgb(PAPER)),
+                                            .when(extra > 0., |track| {
+                                                track.child(
+                                                    div()
+                                                        .absolute()
+                                                        .left_0()
+                                                        .top_0()
+                                                        .h_full()
+                                                        .w(relative(extra))
+                                                        .bg(rgb(bar)),
+                                                )
+                                            }),
+                                    )
+                                    .child(
+                                        caption(format!("{value}"))
+                                            .text_color(rgb(if value > 100. {
+                                                GOLD
+                                            } else {
+                                                PAPER
+                                            }))
+                                            .font_weight(FontWeight::BOLD),
+                                    ),
                             )
-                            .child(caption(format!("Total {total}")).text_color(rgb(GOLD)))
-                            .when(preview.rolled_traits, |line| {
-                                line.child(caption("· campaign rolls traits"))
-                            }),
-                    )
-                    .when(editable, |row| row.child(modes)),
-            )
-            .children(rows)
+                        })
+                        .when(can_edit, |column| {
+                            column.when_some(defaults.as_ref(), |column, d| {
+                                column.child(
+                                    caption(format!("Class default {}", d[i]))
+                                        .text_size(ui_length(10.)),
+                                )
+                            })
+                        }),
+                )
+                .when_some(card, |row, card| row.tooltip(card.builder()))
+                .when(can_edit, |row| {
+                    let current = self
+                        .member()
+                        .attributes
+                        .get(&attribute)
+                        .copied()
+                        .map(i64::from)
+                        .or_else(|| stats.map(|s| s.base[i] as i64))
+                        .or_else(|| bases.map(|b| b[i]));
+                    row.child(self.base_stepper(i, current, cx))
+                })
+        });
+        block.children(rows)
+    }
+
+    fn base_stepper(&self, i: usize, current: Option<i64>, cx: &mut Context<Self>) -> Div {
+        let value = self.attribute_value(i, current, cx);
+        let step = |delta: i64, label: &'static str| {
+            let next = next_base(current, delta);
+            Button::new(SharedString::from(format!("base-{i}-{delta}")))
+                .small()
+                .w(ui_length(24.))
+                .h(ui_length(24.))
+                .p_0()
+                .label(label)
+                .disabled(next.is_none())
+                .on_click(cx.listener(move |editor, _, window, cx| {
+                    let Some(next) = next else { return };
+                    let Some(input) = editor
+                        .active_attribute_inputs()
+                        .map(|inputs| inputs[i].clone())
+                    else {
+                        return;
+                    };
+                    editor.editing_attribute = None;
+                    editor
+                        .member_mut()
+                        .attributes
+                        .insert(Attribute::ALL[i], next);
+                    input.update(cx, |input, cx| {
+                        input.set_value(next.to_string(), window, cx)
+                    });
+                    editor.edited(cx);
+                }))
+        };
+        row_ui()
+            .items_center()
+            .gap_1()
+            .flex_shrink_0()
+            .child(caption("Base"))
+            .child(step(-1, "−"))
+            .child(value)
+            .child(step(1, "+"))
     }
 
     /// Closes the attribute box. With `revert` the value from before editing comes back;
@@ -682,9 +763,8 @@ impl Editor {
         cx.notify();
     }
 
-    /// The value at the end of an attribute bar. It shows the total; clicking it edits the
-    /// base value, with the class default as the field's hint.
-    fn attribute_value(&self, i: usize, value: f64, cx: &mut Context<Self>) -> AnyElement {
+    /// Click the base value to type an override. Clearing it restores the class default.
+    fn attribute_value(&self, i: usize, value: Option<i64>, cx: &mut Context<Self>) -> AnyElement {
         if self.editing_attribute == Some(i)
             && let Some(inputs) = self.active_attribute_inputs()
         {
@@ -706,19 +786,12 @@ impl Editor {
                 .child(Input::new(&inputs[i]).small())
                 .into_any_element();
         }
-        div()
-            .id(SharedString::from(format!("attribute-value-{i}")))
-            .w(ui_length(36.))
-            .flex_shrink_0()
-            .px_1()
-            .rounded(px(3.))
-            .cursor_text()
-            .hover(|value| value.bg(rgb(CARD)))
-            .text_size(ui_length(12.))
-            .line_height(ui_length(14.))
-            .text_color(rgb(if value > 100. { GOLD } else { PAPER }))
-            .font_weight(FontWeight::BOLD)
-            .child(format!("{value}"))
+        Button::new(SharedString::from(format!("attribute-value-{i}")))
+            .small()
+            .w(ui_length(40.))
+            .h(ui_length(24.))
+            .p_0()
+            .label(value.map_or_else(|| "Auto".to_owned(), |v| v.to_string()))
             .on_click(cx.listener(move |this, _, window, cx| {
                 cx.stop_propagation();
                 let Some(input) = this
@@ -827,5 +900,66 @@ impl Editor {
                         )
                     })
             }))
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn attribute_steps_respect_the_base_limits_and_require_a_known_value() {
+        assert_eq!(next_base(Some(17), 1), Some(18));
+        assert_eq!(next_base(Some(17), -1), Some(16));
+        assert_eq!(next_base(Some(i64::from(MIN_ATTRIBUTE)), -1), None);
+        assert_eq!(next_base(Some(i64::from(MAX_ATTRIBUTE)), 1), None);
+        assert_eq!(next_base(None, 1), None);
+    }
+
+    #[test]
+    #[ignore = "requires installed Three Kingdoms"]
+    fn missing_workshop_gear_still_allows_founder_and_court_base_edits() -> Result<()> {
+        let game = Game::open(&game::discover_game().context("Three Kingdoms installation")?)?;
+        let catalog = CharacterCatalog::read(&game, None)?;
+        let stats = catalog.attributes.map_err(anyhow::Error::msg)?;
+        let gear = catalog.equipment.map_err(anyhow::Error::msg)?;
+        let mut officer = founder_options::new_officer(None);
+        officer.subtype = "3k_general_fire".into();
+        officer
+            .starting_ancillaries
+            .insert("weapon".into(), "3k_mtu_ancillary_weapon_hawk".into());
+        for mode in crate::startpos::Mode::ALL {
+            for gender in [None, Some(true)] {
+                officer.attributes.clear();
+                let defaults = stats.class_defaults(officer.element(), gender, true, mode)?;
+                let edited = next_base(Some(defaults[1]), 1).unwrap();
+                officer.attributes.insert(Attribute::Expertise, edited);
+                assert!(
+                    stats
+                        .preview(
+                            &officer,
+                            gender,
+                            true,
+                            &officer.attributes,
+                            mode,
+                            &gear,
+                            None
+                        )
+                        .is_err()
+                );
+                let bases = stats.base_values(
+                    officer.element(),
+                    gender,
+                    true,
+                    &officer.attributes,
+                    mode,
+                )?;
+                assert_eq!(bases[1], i64::from(edited));
+                let saved: crate::config::Officer =
+                    serde_json::from_slice(&serde_json::to_vec(&officer)?)?;
+                assert_eq!(saved.attributes.get(&Attribute::Expertise), Some(&edited));
+            }
+        }
+        Ok(())
     }
 }

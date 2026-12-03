@@ -1,12 +1,13 @@
 use std::ops::Range;
 
-use super::{Editor, caption, col};
+use super::{Editor, caption, col, matches_text};
 use crate::game::TraitCategory;
-use gpui::{Context, Div, SharedString, prelude::*};
+use gpui::{AnyElement, Context, Div, SharedString, Window, prelude::*};
 use gpui_component::{
-    Sizable,
+    IndexPath, Sizable,
     button::Button,
     menu::{DropdownMenu, PopupMenuItem},
+    select::{SearchableVec, Select, SelectEvent, SelectItem, SelectState},
 };
 
 pub(super) fn filter_menu<T: Copy + Eq + 'static, L: Into<SharedString>>(
@@ -226,4 +227,59 @@ mod tests {
             assert!(buttons.len() <= 7);
         }
     }
+}
+
+#[derive(Clone)]
+pub(super) struct Choice {
+    pub(super) key: String,
+    pub(super) label: String,
+    pub(super) search: String,
+}
+
+impl SelectItem for Choice {
+    type Value = String;
+
+    fn title(&self) -> SharedString {
+        self.label.clone().into()
+    }
+
+    fn value(&self) -> &String {
+        &self.key
+    }
+
+    fn matches(&self, query: &str) -> bool {
+        matches_text(query, &[&self.label, &self.search])
+    }
+}
+
+pub(super) fn choose(
+    window: &mut Window,
+    cx: &mut Context<Editor>,
+    id: String,
+    options: Vec<Choice>,
+    current: &str,
+    placeholder: &'static str,
+    on_change: impl Fn(&mut Editor, &str, &mut Context<Editor>) + 'static,
+) -> AnyElement {
+    let selected = options
+        .iter()
+        .position(|choice| choice.key == current)
+        .map(IndexPath::new);
+    let editor = cx.weak_entity();
+    let picker = window.use_keyed_state(SharedString::from(id), cx, move |window, cx| {
+        cx.subscribe(
+            &cx.entity(),
+            move |_, _, event: &SelectEvent<SearchableVec<Choice>>, cx| {
+                if let SelectEvent::Confirm(Some(key)) = event {
+                    let _ = editor.update(cx, |this, cx| on_change(this, key, cx));
+                }
+            },
+        )
+        .detach();
+        SelectState::new(SearchableVec::new(options), selected, window, cx).searchable(true)
+    });
+    Select::new(&picker)
+        .placeholder(placeholder)
+        .w_full()
+        .into_any_element()
 }
