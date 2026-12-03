@@ -2188,12 +2188,16 @@ impl Editor {
     }
 
     fn in_character_catalog(&self) -> bool {
+        // An open character shows the same Character Details screen from the Roster and
+        // from the Officer Library, so the page it was opened from doesn't matter.
+        if self.in_character_editor() {
+            return self.character_tab() != CharacterTab::Identity;
+        }
         self.page == Page::Relationships
             || self.page == Page::Library
             || (self.page == Page::Officers && self.court_view != CourtView::Roster)
             // The Roster's two lists each scroll on their own under fixed headers.
             || (self.page == Page::Officers && self.officer_editor.is_none())
-            || (self.in_character_editor() && self.character_tab() != CharacterTab::Identity)
     }
 
     fn character_editor(&self, _window: &mut Window, cx: &mut Context<Self>) -> AnyElement {
