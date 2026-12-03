@@ -167,6 +167,10 @@ impl Editor {
         let available: f32 = window.viewport_size().width.into();
         let spare = available - (RAIL_WIDTH + SHEET_DETAILS_WIDTH + 32.) * factor - 2. * PAGE_PAD;
         let art_width = (spare / PORTRAIT_REACH).clamp(115. * factor, PORTRAIT_WIDTH * factor);
+        let details_width = available
+            - 2. * PAGE_PAD
+            - (RAIL_WIDTH + PORTRAIT_LEFT + 32.) * factor
+            - art_width * PORTRAIT_REACH;
         row_ui()
             .relative()
             .flex_shrink_0()
@@ -176,6 +180,7 @@ impl Editor {
                     .absolute()
                     .top_0()
                     .bottom_0()
+                    .max_h(window.viewport_size().height * 0.67)
                     .left(px(PORTRAIT_LEFT * factor))
                     .w(px(art_width))
                     .child(self.sheet_portrait(cx)),
@@ -196,7 +201,7 @@ impl Editor {
                     .gap_1()
                     // The portrait reaches under this column; clicks here belong to the
                     // details and skill tree, not the portrait behind them.
-                    .occlude()
+                    .block_mouse_except_scroll()
                     .child(
                         row_ui()
                             .gap_3()
@@ -293,7 +298,7 @@ impl Editor {
                             .child(self.trait_column(cx)),
                     )
                     // Where the game shows its skill tree, below the attributes.
-                    .child(self.skill_tree_panel(cx)),
+                    .child(self.skill_tree_panel(details_width, cx)),
             )
     }
 
@@ -385,11 +390,11 @@ impl Editor {
         let catalog = self.equipment_catalog().ok();
         let editor = cx.weak_entity();
         let read_only = self.character_read_only();
-        // As in the game, the column sits low, ending level with the bottom of the sheet.
+        // Keep the first slot in view even when enlarged text makes the sheet very tall.
         col()
             .w(px(SLOT_COLUMN_WIDTH * factor))
             .flex_shrink_0()
-            .justify_end()
+            .justify_start()
             .gap_3()
             .items_center()
             .pt(px(24. * factor))
@@ -413,7 +418,7 @@ impl Editor {
                     .when(!read_only, |button| button.cursor_pointer())
                     // The portrait lies underneath; keep its click and hover card from
                     // firing through the button.
-                    .occlude()
+                    .block_mouse_except_scroll()
                     .child(item_badge(
                         icon,
                         SLOT_SIZE * factor,

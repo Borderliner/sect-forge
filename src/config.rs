@@ -320,7 +320,7 @@ impl Variant {
     }
 }
 
-#[derive(Clone, Debug, Deserialize, Serialize)]
+#[derive(Clone, Debug, PartialEq, Eq, Deserialize, Serialize)]
 #[serde(rename_all = "camelCase", from = "ConfigFile")]
 pub struct Config {
     pub sect_name: String,

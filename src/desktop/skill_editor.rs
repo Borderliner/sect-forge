@@ -148,7 +148,7 @@ impl Editor {
                 ))
                 .into_any_element();
         };
-        let board = self.skill_board(true, cx);
+        let board = self.skill_board(None, cx);
         if self.skill_template_preview.is_some() {
             let existing = build.skill_trees.get(&mode);
             let mut resets = Vec::new();

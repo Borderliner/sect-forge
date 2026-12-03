@@ -51,7 +51,7 @@ impl Editor {
 
     /// The skill tree on the character sheet. Hovering a skill shows its card; clicking it
     /// opens the skill editor on that skill.
-    pub(super) fn skill_tree_panel(&self, cx: &mut Context<Self>) -> Div {
+    pub(super) fn skill_tree_panel(&self, width: f32, cx: &mut Context<Self>) -> Div {
         let header = row_ui()
             .gap_2()
             .items_center()
@@ -75,7 +75,7 @@ impl Editor {
         col()
             .gap_1()
             .child(header)
-            .child(self.skill_board(false, cx))
+            .child(self.skill_board(Some(width), cx))
     }
 
     pub(super) fn picker_node<'a>(
@@ -90,7 +90,12 @@ impl Editor {
             .or_else(|| nodes().next())
     }
 
-    pub(super) fn skill_board(&self, picker: bool, cx: &mut Context<Self>) -> AnyElement {
+    pub(super) fn skill_board(
+        &self,
+        sheet_width: Option<f32>,
+        cx: &mut Context<Self>,
+    ) -> AnyElement {
+        let picker = sheet_width.is_none();
         let Some((catalog, preset, saved)) = self.current_skill_tree(picker) else {
             return col()
                 .pt_2()
@@ -119,7 +124,10 @@ impl Editor {
         let column_gap = if picker {
             12. * factor
         } else if columns.len() > 1 {
-            ((super::attribute_preview::SHEET_DETAILS_WIDTH * factor - columns.len() as f32 * size)
+            ((sheet_width
+                .unwrap_or_default()
+                .min(super::attribute_preview::SHEET_DETAILS_WIDTH * factor)
+                - columns.len() as f32 * size)
                 / (columns.len() - 1) as f32)
                 .max(8. * factor)
         } else {

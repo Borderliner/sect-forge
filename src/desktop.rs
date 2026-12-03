@@ -251,6 +251,8 @@ struct Editor {
     text_size: TextSize,
     text_size_save_failed: bool,
     config: Config,
+    saved_project: Config,
+    close_prompt_open: bool,
     game_path: Option<PathBuf>,
     artwork: Artwork,
     heading_font: Option<GameHeadingFont>,
@@ -524,6 +526,8 @@ impl Editor {
         let mut editor = Self {
             text_size,
             text_size_save_failed: false,
+            saved_project: config.clone(),
+            close_prompt_open: false,
             config,
             game_path,
             artwork,
@@ -1098,6 +1102,7 @@ impl Editor {
         if let Some(warlord) = config.warlord() {
             self.playstyle_family = warlord.family;
         }
+        self.saved_project = config.clone();
         self.config = config;
         self.remember_project_folder(path);
     }
@@ -1145,7 +1150,7 @@ impl Editor {
         .save_file();
         let executor = cx.background_executor().clone();
         cx.spawn(async move |entity, cx| {
-            let result: Result<Option<PathBuf>> = async {
+            let result: Result<Option<(PathBuf, Config)>> = async {
                 let Some(file) = choice.await else {
                     return Ok(None);
                 };
@@ -1155,8 +1160,8 @@ impl Editor {
                 }
                 executor
                     .spawn(async move {
-                        folders::write_project(&path, config)?;
-                        Ok(Some(path))
+                        folders::write_project(&path, config.clone())?;
+                        Ok(Some((path, config)))
                     })
                     .await
             }
@@ -1164,7 +1169,8 @@ impl Editor {
             entity
                 .update(cx, |editor, cx| {
                     match result {
-                        Ok(Some(path)) => {
+                        Ok(Some((path, saved))) => {
+                            editor.saved_project = saved;
                             editor.export_status = Some(format!("Saved {}", filename(&path)));
                             editor.remember_project_folder(&path);
                         }
@@ -2068,6 +2074,49 @@ impl Editor {
         self.library_edit
             .as_ref()
             .map_or(&self.config, |(_, project)| project)
+    }
+
+    fn should_close(&mut self, window: &mut Window, cx: &mut Context<Self>) -> bool {
+        if self.close_prompt_open {
+            return false;
+        }
+        let unsaved_officer = self.library_edit.as_ref().is_some_and(|(id, _)| {
+            !self.character_read_only() && self.saved_officers.get(*id) != Some(self.member())
+        });
+        if self.project_config() == &self.saved_project
+            && self.founder_draft.is_none()
+            && !unsaved_officer
+        {
+            return true;
+        }
+
+        self.close_prompt_open = true;
+        let editor = cx.weak_entity();
+        window.open_dialog(cx, move |dialog, _, _| {
+            let editor = editor.clone();
+            dialog
+                .title("Close Sect Forge?")
+                .child(body(
+                    "You have unsaved changes. Keep editing to save your work.",
+                ))
+                .confirm()
+                .button_props(
+                    gpui_component::dialog::DialogButtonProps::default().ok_text("Keep editing"),
+                )
+                .footer(|ok, _, window, cx| {
+                    vec![
+                        Button::new("discard-and-close")
+                            .label("Close without saving")
+                            .on_click(|_, window, _| window.remove_window())
+                            .into_any_element(),
+                        ok(window, cx),
+                    ]
+                })
+                .on_close(move |_, _, cx| {
+                    let _ = editor.update(cx, |editor, _| editor.close_prompt_open = false);
+                })
+        });
+        false
     }
 
     /// Opens a saved officer from the library on the character screen. The real project
@@ -5345,7 +5394,7 @@ pub fn run(game_path: Option<PathBuf>) -> Result<()> {
     let heading_font = game_path.as_deref().and_then(GameHeadingFont::load);
     let artwork = Artwork::default();
     let app = Application::new().with_assets(artwork.clone());
-    // Clicking the Dock icon or launching the app again while it is hidden shows it.
+    // Reactivate an existing window when reopening from the Dock.
     app.on_reopen(|cx| cx.activate(true));
     app.run(move |cx: &mut App| {
         gpui_component::init(cx);
@@ -5376,15 +5425,21 @@ pub fn run(game_path: Option<PathBuf>) -> Result<()> {
             }),
             ..Default::default()
         };
+        cx.on_window_closed(|cx| {
+            if cx.windows().is_empty() {
+                cx.quit();
+            }
+        })
+        .detach();
         match cx.open_window(options, move |window, cx| {
-            // Closing the window hides the app instead, keeping everything loaded and
-            // any unsaved edits; clicking its icon or launching it again shows it.
-            window.on_window_should_close(cx, |_, cx| {
-                cx.hide();
-                false
-            });
             let editor =
                 cx.new(|cx| Editor::new(window, cx, artwork, game_path, heading_font, text_size));
+            let closing_editor = editor.downgrade();
+            window.on_window_should_close(cx, move |window, cx| {
+                closing_editor
+                    .update(cx, |editor, cx| editor.should_close(window, cx))
+                    .unwrap_or(true)
+            });
             cx.new(|cx| Root::new(editor, window, cx))
         }) {
             Ok(_) => cx.activate(true),
