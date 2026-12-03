@@ -4870,7 +4870,7 @@ impl Render for Editor {
             Page::Settlement => self.settlement(window, cx),
             Page::Review => self.review(cx),
             Page::Library if self.officer_editor.is_some() => self.character_editor(window, cx),
-            // The historical picker behind the library's "Copy historical".
+            // The historical picker behind the library's "Create from historical".
             Page::Library if self.court_view == CourtView::HistoricalTemplate => self.officers(cx),
             Page::Library => self.officer_library(cx),
         };

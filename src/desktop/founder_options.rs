@@ -1035,9 +1035,8 @@ impl Editor {
                 )
             })
             .collect::<Vec<_>>();
-        let shown = usize::from(!self.config.founder_pending)
-            + historical.len()
-            + court_officers.len();
+        let shown =
+            usize::from(!self.config.founder_pending) + historical.len() + court_officers.len();
         let has_members = !self.config.founder_pending || self.config.officer_count() > 0;
         let no_matches =
             has_members && court_officers.is_empty() && historical.is_empty() && !query.is_empty();
@@ -1161,6 +1160,24 @@ impl Editor {
         buttons: Vec<gpui::AnyElement>,
         cx: &mut Context<Self>,
     ) -> Stateful<Div> {
+        let founder = matches!(opens, Some(CardOpens::Project(Seat::Founder)));
+        self.compact_card(scope, o, opens, buttons, founder, false, cx)
+    }
+
+    /// The Roster card layout. `founder` gives it the gold border and crown badge;
+    /// `traits` lists the officer's traits and equipment beside the attributes, as the
+    /// Officer Library does.
+    #[allow(clippy::too_many_arguments)]
+    fn compact_card(
+        &self,
+        scope: &str,
+        o: &Officer,
+        opens: Option<CardOpens>,
+        buttons: Vec<gpui::AnyElement>,
+        founder: bool,
+        traits: bool,
+        cx: &mut Context<Self>,
+    ) -> Stateful<Div> {
         let class = CLASSES
             .iter()
             .find(|c| c.0 == o.subtype)
@@ -1169,7 +1186,6 @@ impl Editor {
         let age = o
             .age
             .map_or_else(|| "Random age".to_owned(), |age| format!("Age {age}"));
-        let founder = matches!(opens, Some(CardOpens::Project(Seat::Founder)));
         panel()
             .id(SharedString::from(format!("{scope}-card")))
             .relative()
@@ -1210,30 +1226,30 @@ impl Editor {
                             // as tall.
                             .child(
                                 row_ui().w_full().justify_center().child(
-                                col()
-                                    .mt_2()
-                                    .gap_2()
-                                    .w(ui_length(104.))
-                                    .when(founder, |slots| {
-                                        slots
-                                            .child(
-                                                row_ui()
-                                                    .h(ui_length(35.))
-                                                    .justify_center()
-                                                    .px_3()
-                                                    .gap_1()
-                                                    .items_center()
-                                                    .rounded(px(5.))
-                                                    .bg(rgb(super::GOLD))
-                                                    .text_color(rgb(0x1a1a1a))
-                                                    .text_size(ui_length(13.))
-                                                    .font_weight(gpui::FontWeight::BOLD)
-                                                    .child("♛")
-                                                    .child("Founder"),
-                                            )
-                                            .child(gpui::div().h(ui_length(35.)))
-                                    })
-                                    .children(buttons),
+                                    col()
+                                        .mt_2()
+                                        .gap_2()
+                                        .w(ui_length(104.))
+                                        .when(founder, |slots| {
+                                            slots
+                                                .child(
+                                                    row_ui()
+                                                        .h(ui_length(35.))
+                                                        .justify_center()
+                                                        .px_3()
+                                                        .gap_1()
+                                                        .items_center()
+                                                        .rounded(px(5.))
+                                                        .bg(rgb(super::GOLD))
+                                                        .text_color(rgb(0x1a1a1a))
+                                                        .text_size(ui_length(13.))
+                                                        .font_weight(gpui::FontWeight::BOLD)
+                                                        .child("♛")
+                                                        .child("Founder"),
+                                                )
+                                                .child(gpui::div().h(ui_length(35.)))
+                                        })
+                                        .children(buttons),
                                 ),
                             ),
                     )
@@ -1241,7 +1257,9 @@ impl Editor {
                         col()
                             .flex_1()
                             .min_w_0()
-                            .max_w(px(super::attribute_preview::STATS_WIDTH * factor))
+                            .when(!traits, |c| {
+                                c.max_w(px(super::attribute_preview::STATS_WIDTH * factor))
+                            })
                             .gap_2()
                             .child(
                                 body(format!("{} {}", o.surname, o.forename))
@@ -1251,15 +1269,38 @@ impl Editor {
                                     .truncate(),
                             )
                             .child(self.roster_career(scope, o, cx).mt(px(-6. * factor)))
-                            .child(self.attribute_block(
-                                self.officer_attributes(
-                                    o,
-                                    matches!(opens, Some(CardOpens::Project(Seat::Founder))),
-                                ),
-                                false,
-                                scope,
-                                cx,
-                            )),
+                            .child(
+                                row_ui()
+                                    .gap(px(super::attribute_preview::STATS_GAP * factor))
+                                    .items_start()
+                                    .flex_wrap()
+                                    .child(
+                                        gpui::div()
+                                            .w(px(super::attribute_preview::STATS_WIDTH * factor))
+                                            .max_w_full()
+                                            .child(self.attribute_block(
+                                                self.officer_attributes(
+                                                    o,
+                                                    matches!(
+                                                        opens,
+                                                        Some(CardOpens::Project(Seat::Founder))
+                                                    ),
+                                                ),
+                                                false,
+                                                scope,
+                                                cx,
+                                            )),
+                                    )
+                                    .when(traits, |row| {
+                                        row.child(self.trait_list(
+                                            &o.starting_traits,
+                                            false,
+                                            scope,
+                                            cx,
+                                        ))
+                                        .child(self.equipment_list(o, scope, cx))
+                                    }),
+                            ),
                     ),
             )
     }
@@ -1279,11 +1320,9 @@ impl Editor {
         }
     }
 
-    /// An officer's card, shared by Starting officers and the Officer Library: portrait,
-    /// name, class and counts, the character sheet's attributes and traits (read-only),
-    /// and the page's own `buttons` on the right. Clicking the card opens the officer on
-    /// the character screen (`opens`); on Starting officers, clicking the portrait also opens
-    /// the portrait picker.
+    /// An Officer Library card: the Roster card's layout with the officer's traits beside
+    /// the attributes. Every officer looks alike, the founder included. Clicking the card
+    /// opens the officer on the character screen (`opens`).
     pub(super) fn officer_card(
         &self,
         scope: &str,
@@ -1292,78 +1331,8 @@ impl Editor {
         buttons: Vec<gpui::AnyElement>,
         cx: &mut Context<Self>,
     ) -> Stateful<Div> {
-        let class = CLASSES
-            .iter()
-            .find(|c| c.0 == o.subtype)
-            .unwrap_or(&CLASSES[0]);
-        let factor = self.text_size.factor();
-        let age = o
-            .age
-            .map_or_else(|| "Random age".to_owned(), |age| format!("Age {age}"));
-        panel()
-            .id(SharedString::from(format!("{scope}-card")))
-            // Clicking anywhere on the card opens the officer; its buttons stop the click.
-            .when_some(opens, |card, opens| {
-                card.cursor_pointer()
-                    .hover(|card| card.border_color(rgb(0x806742)))
-                    .on_click(cx.listener(move |s, _, window, cx| s.open_card(opens, window, cx)))
-            })
-            .child(
-                row_ui()
-                    .gap_4()
-                    .items_start()
-                    .flex_wrap()
-                    .child(
-                        col()
-                            .gap_2()
-                            .w(ui_length(170.))
-                            .child(self.officer_portrait(scope, opens, o, cx))
-                            .child(
-                                body(format!("{} {}", o.surname, o.forename))
-                                    .text_color(rgb(PAPER))
-                                    .font_weight(gpui::FontWeight::SEMIBOLD),
-                            )
-                            .when(!o.title.is_empty(), |c| c.child(caption(o.title.clone())))
-                            .child(
-                                row_ui()
-                                    .gap_2()
-                                    .items_center()
-                                    .child(dot(class.3, 9.))
-                                    .child(caption(class.1)),
-                            )
-                            .child(caption(format!(
-                                "{age} · {} traits · {} equipped",
-                                o.starting_traits.len(),
-                                o.starting_ancillaries.len()
-                            ))),
-                    )
-                    // The same attributes and traits as the character sheet, read-only.
-                    .child(
-                        row_ui()
-                            .flex_1()
-                            .gap(px(super::attribute_preview::STATS_GAP * factor))
-                            .items_start()
-                            .child(
-                                gpui::div()
-                                    .w(px(super::attribute_preview::STATS_WIDTH * factor))
-                                    .flex_shrink_0()
-                                    .child(self.attribute_block(
-                                        self.officer_attributes(
-                                            o,
-                                            matches!(
-                                                opens,
-                                                Some(CardOpens::Project(Seat::Founder))
-                                            ),
-                                        ),
-                                        false,
-                                        scope,
-                                        cx,
-                                    )),
-                            )
-                            .child(self.trait_list(&o.starting_traits, false, scope, cx)),
-                    )
-                    .child(col().gap_2().items_start().children(buttons)),
-            )
+        // The library treats every officer alike: no founder styling here.
+        self.compact_card(scope, o, opens, buttons, false, true, cx)
     }
 
     /// An officer's portrait. On Starting officers, clicking it opens the officer with the

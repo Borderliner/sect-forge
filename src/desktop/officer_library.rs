@@ -2,7 +2,7 @@ use std::{collections::BTreeMap, fs, io::ErrorKind, path::Path, time::UNIX_EPOCH
 
 use anyhow::{Context as _, Result, ensure};
 use gpui::{AnyElement, Context, Div, SharedString, Window, prelude::*};
-use gpui_component::{Disableable, WindowExt as _, button::Button};
+use gpui_component::{WindowExt as _, button::Button};
 use uuid::Uuid;
 
 use super::{
@@ -129,6 +129,21 @@ mod tests {
         assert_eq!(reopened.entries.len(), 1);
         assert_eq!(reopened.get(id), Some(&original));
         Ok(())
+    }
+
+    #[test]
+    fn clones_number_their_given_name() {
+        let named = |forename: &str| {
+            let mut officer = super::super::founder_options::new_officer(None);
+            officer.surname = "Liu".into();
+            officer.forename = forename.into();
+            (Uuid::new_v4(), officer)
+        };
+        let entries = vec![named("Bei"), named("Bei (1)"), named("Bei (3)")];
+        assert_eq!(clone_forename("Bei", "Liu", &entries), "Bei (2)");
+        assert_eq!(clone_forename("Bei (3)", "Liu", &entries), "Bei (2)");
+        assert_eq!(clone_forename("Bei", "Cao", &entries), "Bei (1)");
+        assert_eq!(clone_forename("Bei (x)", "Liu", &entries), "Bei (x) (1)");
     }
 
     #[test]
@@ -286,6 +301,33 @@ fn legacy_id(officer: &Officer) -> Uuid {
 
 fn matches_saved_officer(officer: &Officer, id: Uuid) -> bool {
     officer.library_id.unwrap_or_else(|| legacy_id(officer)) == id
+}
+
+/// A clone's given name: the original's, without any clone number, then the first
+/// " (n)" no library officer of that family name has yet. Kept within 64 characters.
+fn clone_forename(forename: &str, surname: &str, entries: &[(Uuid, Officer)]) -> String {
+    let base = forename
+        .trim()
+        .strip_suffix(')')
+        .and_then(|rest| rest.rsplit_once(" ("))
+        .filter(|(_, number)| !number.is_empty() && number.bytes().all(|b| b.is_ascii_digit()))
+        .map_or(forename.trim(), |(base, _)| base);
+    (1..)
+        .map(|n| {
+            let suffix = format!(" ({n})");
+            let room = 64 - suffix.chars().count();
+            format!(
+                "{}{suffix}",
+                base.chars().take(room).collect::<String>().trim_end()
+            )
+        })
+        .find(|name| {
+            !entries.iter().any(|(_, officer)| {
+                officer.surname.eq_ignore_ascii_case(surname)
+                    && officer.forename.eq_ignore_ascii_case(name)
+            })
+        })
+        .expect("some clone number is free")
 }
 
 /// Where the officer library keeps its characters, one file each.
@@ -490,6 +532,25 @@ impl Editor {
     }
 
     /// Asks before deleting a saved officer from the library.
+    /// Copies a saved officer, with every detail, into a new library officer named
+    /// "Given (n)", and opens it on the character screen.
+    fn clone_saved_officer(&mut self, id: Uuid, window: &mut Window, cx: &mut Context<Self>) {
+        let Some(saved) = self.saved_officers.get(id) else {
+            return;
+        };
+        let mut officer = saved.clone();
+        officer.forename = clone_forename(
+            &officer.forename,
+            &officer.surname,
+            &self.saved_officers.entries,
+        );
+        let clone_id = Uuid::new_v4();
+        self.remember_list_place(cx);
+        self.edit_library_officer(clone_id, officer, window, cx);
+        // In the library at once, like a new officer.
+        self.sync_library();
+    }
+
     fn confirm_delete_saved_officer(
         &mut self,
         id: Uuid,
@@ -668,7 +729,6 @@ impl Editor {
     pub(super) fn officer_library(&self, cx: &mut Context<Self>) -> AnyElement {
         let origin = self.court_view.founder_origin();
         let query = self.query(cx);
-        let founder_id = self.founder_library_id();
         let entries = self
             .saved_officers
             .entries
@@ -712,7 +772,7 @@ impl Editor {
                     )
                     .child(
                         Button::new("copy-historical-officer")
-                            .label("Copy historical")
+                            .label("Create from historical")
                             .on_click(cx.listener(|s, _, window, cx| {
                                 s.court_view = CourtView::HistoricalTemplate;
                                 s.officer_notice = None;
@@ -751,8 +811,7 @@ impl Editor {
                         if let Some(origin) = origin {
                             return self.founder_option(origin, *id, officer, cx);
                         }
-                        let is_founder = founder_id == Some(*id);
-                        self.saved_officer_row(*id, officer, is_founder, cx)
+                        self.saved_officer_row(*id, officer, cx)
                     })),
             ))
             .into_any_element()
@@ -768,8 +827,11 @@ impl Editor {
         let index = self.saved_officer_position(id);
         let mut candidate = officer.clone();
         candidate.library_id = Some(id);
-        let choose = Button::new(SharedString::from(format!("choose-founder-{id}")))
-            .label("Preview as founder")
+        let choose = super::control(format!("choose-founder-{id}"), false)
+            .child("Preview")
+            .tooltip(|window, cx| {
+                gpui_component::tooltip::Tooltip::new("Preview as founder").build(window, cx)
+            })
             .on_click(cx.listener(move |s, _, window, cx| {
                 if let Err(error) =
                     s.begin_founder_draft(origin, candidate.clone(), index, window, cx)
@@ -812,7 +874,9 @@ impl Editor {
         let list = col()
             .gap_2()
             // Mirrors the court's "Faction leader" caption so both lists' first cards line up.
-            .when(!entries.is_empty(), |c| c.child(caption("AVAILABLE OFFICERS")))
+            .when(!entries.is_empty(), |c| {
+                c.child(caption("AVAILABLE OFFICERS"))
+            })
             .when(entries.is_empty(), |c| {
                 c.child(body(if self.saved_officers.entries.is_empty() {
                     "The Officer Library is empty. Create officers there first."
@@ -859,10 +923,13 @@ impl Editor {
                     super::control(format!("roster-add-{id}"), false)
                         .child("Add")
                         .when(full, |button| {
-                            button.opacity(0.4).cursor_default().tooltip(move |window, cx| {
-                                gpui_component::tooltip::Tooltip::new(full_tip.clone())
-                                    .build(window, cx)
-                            })
+                            button
+                                .opacity(0.4)
+                                .cursor_default()
+                                .tooltip(move |window, cx| {
+                                    gpui_component::tooltip::Tooltip::new(full_tip.clone())
+                                        .build(window, cx)
+                                })
                         })
                         .on_click(cx.listener(move |s, _, _, cx| {
                             cx.stop_propagation();
@@ -907,60 +974,26 @@ impl Editor {
         &self,
         id: Uuid,
         officer: &Officer,
-        is_founder: bool,
         cx: &mut Context<Self>,
     ) -> gpui::Stateful<Div> {
-        let in_court = self.saved_officer_position(id).is_some();
-        let full = self.config.officer_count() >= MAX_OFFICERS;
-        let full_for_promotion = full && !in_court && !self.config.founder_pending;
-        let add_label = if is_founder {
-            "Current founder"
-        } else if in_court {
-            "In court"
-        } else {
-            "Add to court"
-        };
+        // Adding to the court and making founder happen on the Roster; here Clone and Delete.
         let buttons = vec![
-            Button::new(SharedString::from(format!("add-saved-{id}")))
-                .label(add_label)
-                .disabled(full || is_founder || in_court)
-                .when(full && !is_founder && !in_court, |button| {
-                    button.tooltip(format!(
-                        "This project's starting court is full ({MAX_OFFICERS} officers)."
-                    ))
-                })
-                .on_click(cx.listener(move |s, _, _, cx| {
+            super::control(format!("clone-saved-{id}"), false)
+                .child("Clone")
+                .on_click(cx.listener(move |s, _, window, cx| {
                     cx.stop_propagation();
-                    s.add_saved_officer(id, cx)
+                    s.clone_saved_officer(id, window, cx)
                 }))
                 .into_any_element(),
-            Button::new(SharedString::from(format!("promote-saved-{id}")))
-                .label("Make founder")
-                .tooltip(if full_for_promotion {
-                    "Free a court slot for the current founder first."
-                } else {
-                    "The current founder moves to the starting court."
-                })
-                .disabled(is_founder || full_for_promotion)
-                .on_click(cx.listener(move |s, _, _, cx| {
-                    cx.stop_propagation();
-                    if let Some(saved) = s.saved_officers.get(id) {
-                        let index = s.saved_officer_position(id);
-                        let mut officer = index.map_or(saved, |i| &s.config.officers[i]).clone();
-                        officer.library_id = Some(id);
-                        s.promote_officer(officer, index, cx);
-                    }
-                }))
-                .into_any_element(),
-            Button::new(SharedString::from(format!("delete-saved-{id}")))
-                .label("Delete")
+            super::control(format!("delete-saved-{id}"), false)
+                .child("Delete")
                 .on_click(cx.listener(move |s, _, window, cx| {
                     cx.stop_propagation();
                     s.confirm_delete_saved_officer(id, window, cx)
                 }))
                 .into_any_element(),
         ];
-        // The same card as Starting officers, with the library's own buttons.
+        // The Roster's card, with the officer's traits and the library's own buttons.
         self.officer_card(
             &format!("saved-{id}"),
             officer,

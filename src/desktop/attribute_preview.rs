@@ -251,8 +251,8 @@ impl Editor {
                                             || "CLASS DEFAULT BACKGROUND".to_owned(),
                                             |title| title.to_uppercase(),
                                         ))
-                                        .text_size(ui_length(13.))
-                                        .font_weight(FontWeight::BOLD)
+                                        .text_size(ui_length(16.))
+                                        .font_weight(FontWeight::EXTRA_BOLD)
                                         .text_color(rgb(PAPER)),
                                     )
                                     .when_some(career_key, |text, key| {
@@ -441,6 +441,78 @@ impl Editor {
                         this.equipment_filters.eligible_only();
                         this.open_popup(super::Popup::Equipment(slot), window, cx);
                     }))
+            }))
+    }
+
+    /// An officer's equipment for an Officer Library card: one row per slot in the
+    /// character sheet's order, the item's badge and name, read-only. Hovering an item
+    /// shows its details.
+    pub(super) fn equipment_list(
+        &self,
+        o: &crate::config::Officer,
+        scope: &str,
+        cx: &mut Context<Self>,
+    ) -> Div {
+        const ORDER: [&str; 5] = ["weapon", "armour", "mount", "follower", "accessory"];
+        let worn = self
+            .character_catalog()
+            .ok()
+            .and_then(|c| c.attributes.as_ref().ok())
+            .and_then(|attrs| {
+                attrs
+                    .starting_equipment(&o.character, Some(o.female), self.attribute_mode)
+                    .ok()
+            })
+            .unwrap_or_else(|| o.starting_ancillaries.clone());
+        let catalog = self.equipment_catalog().ok();
+        let editor = cx.weak_entity();
+        // Same top padding and title height as the attributes block, so the titles line up.
+        col()
+            .w(px(TRAITS_WIDTH * self.text_size.factor()))
+            .flex_shrink_0()
+            .pt_1()
+            .gap_1()
+            .child(
+                row_ui().h(ui_length(TITLE_HEIGHT)).items_center().child(
+                    caption("EQUIPMENT:")
+                        .text_size(ui_length(12.))
+                        .text_color(rgb(PAPER)),
+                ),
+            )
+            .children(ORDER.map(|slot| {
+                let key = worn.get(slot).cloned();
+                let item = key
+                    .as_ref()
+                    .and_then(|key| catalog.and_then(|catalog| catalog.get(key)));
+                let icon = item.and_then(|item| self.catalog_art(item.icon_source, &item.icon));
+                let ring = item
+                    .and_then(|item| RARITIES.iter().find(|(raw, ..)| *raw == item.rarity))
+                    .map_or(LINE, |(_, _, tone)| *tone);
+                let name =
+                    item.map_or_else(|| "Campaign default".to_owned(), |item| item.title.clone());
+                row_ui()
+                    .id(SharedString::from(format!("{scope}-slot-{slot}")))
+                    .gap_3()
+                    .items_center()
+                    .child(item_badge(
+                        icon,
+                        30. * self.text_size.factor(),
+                        ring,
+                        INK,
+                        None,
+                    ))
+                    .child(
+                        body(name.to_uppercase())
+                            .text_size(ui_length(12.))
+                            .font_weight(FontWeight::SEMIBOLD)
+                            .text_color(rgb(if item.is_some() { PAPER } else { MUTED }))
+                            .truncate(),
+                    )
+                    .when_some(key.filter(|_| item.is_some()), |row, key| {
+                        let card =
+                            super::equipment_picker::EquipmentTooltip::new(editor.clone(), key);
+                        row.tooltip(move |_, cx| cx.new(|_| card.clone()).into())
+                    })
             }))
     }
 
