@@ -811,6 +811,8 @@ impl Editor {
         let no_room_for_founder = full && !self.config.founder_pending;
         let list = col()
             .gap_2()
+            // Mirrors the court's "Faction leader" caption so both lists' first cards line up.
+            .when(!entries.is_empty(), |c| c.child(caption("AVAILABLE OFFICERS")))
             .when(entries.is_empty(), |c| {
                 c.child(body(if self.saved_officers.entries.is_empty() {
                     "The Officer Library is empty. Create officers there first."
@@ -822,36 +824,50 @@ impl Editor {
             })
             .children(entries[page.range()].iter().map(|(id, officer)| {
                 let id = *id;
+                let promote_tip: SharedString = if self.config.founder_pending {
+                    "This officer leads the faction.".into()
+                } else if no_room_for_founder {
+                    "Free a court slot for the current founder first.".into()
+                } else {
+                    "The current founder moves to the starting court.".into()
+                };
+                let full_tip: SharedString =
+                    format!("This project's starting court is full ({MAX_OFFICERS} officers).")
+                        .into();
                 let buttons = vec![
-                    Button::new(SharedString::from(format!("roster-add-{id}")))
-                        .label("Add to court")
-                        .disabled(full)
-                        .when(full, |button| {
-                            button.tooltip(format!(
-                                "This project's starting court is full ({MAX_OFFICERS} officers)."
-                            ))
+                    super::control(format!("roster-promote-{id}"), false)
+                        .child("Founder")
+                        .tooltip(move |window, cx| {
+                            gpui_component::tooltip::Tooltip::new(promote_tip.clone())
+                                .build(window, cx)
+                        })
+                        .when(no_room_for_founder, |button| {
+                            button.opacity(0.4).cursor_default()
                         })
                         .on_click(cx.listener(move |s, _, _, cx| {
                             cx.stop_propagation();
-                            s.add_saved_officer(id, cx)
-                        }))
-                        .into_any_element(),
-                    Button::new(SharedString::from(format!("roster-promote-{id}")))
-                        .label("Make founder")
-                        .tooltip(if self.config.founder_pending {
-                            "This officer leads the faction."
-                        } else if no_room_for_founder {
-                            "Free a court slot for the current founder first."
-                        } else {
-                            "The current founder moves to the starting court."
-                        })
-                        .disabled(no_room_for_founder)
-                        .on_click(cx.listener(move |s, _, _, cx| {
-                            cx.stop_propagation();
+                            if no_room_for_founder {
+                                return;
+                            }
                             if let Some(saved) = s.saved_officers.get(id) {
                                 let mut officer = saved.clone();
                                 officer.library_id = Some(id);
                                 s.promote_officer(officer, None, cx);
+                            }
+                        }))
+                        .into_any_element(),
+                    super::control(format!("roster-add-{id}"), false)
+                        .child("Add")
+                        .when(full, |button| {
+                            button.opacity(0.4).cursor_default().tooltip(move |window, cx| {
+                                gpui_component::tooltip::Tooltip::new(full_tip.clone())
+                                    .build(window, cx)
+                            })
+                        })
+                        .on_click(cx.listener(move |s, _, _, cx| {
+                            cx.stop_propagation();
+                            if !full {
+                                s.add_saved_officer(id, cx)
                             }
                         }))
                         .into_any_element(),
@@ -880,7 +896,10 @@ impl Editor {
                 |s, sort| s.library_sort = sort,
                 cx,
             ))
-            .child(self.pagination(Catalog::Characters, page, cx))
+            .child(
+                self.pagination(Catalog::Characters, page, cx)
+                    .min_h(super::ui_length(super::ROSTER_SUMMARY_HEIGHT)),
+            )
             .child(self.catalog_results(Catalog::Characters, list))
     }
 

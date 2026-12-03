@@ -78,6 +78,8 @@ const LINE: u32 = 0x373f33;
 const PAPER: u32 = 0xf0e8d6;
 const MUTED: u32 = 0xb2b4a4;
 const GOLD: u32 = 0xe2bd79;
+/// The count row over each Roster list, the same height on both so their cards line up.
+const ROSTER_SUMMARY_HEIGHT: f32 = 28.;
 const JADE: u32 = 0xa5bf91;
 const CINNABAR: u32 = 0xeb967e;
 const RAIL_WIDTH: f32 = 208.;

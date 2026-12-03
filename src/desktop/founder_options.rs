@@ -964,7 +964,7 @@ impl Editor {
                 .map(|(index, o)| {
                     let buttons = vec![
                         control(format!("promote-officer-{index}"), false)
-                            .child("Make founder")
+                            .child("Founder")
                             .on_click(cx.listener(move |s, _, _, cx| {
                                 cx.stop_propagation();
                                 if let Some(officer) = s.config.officers.get(index).cloned() {
@@ -973,7 +973,7 @@ impl Editor {
                             }))
                             .into_any_element(),
                         control(format!("remove-officer-{index}"), false)
-                            .child("Remove from court")
+                            .child("Remove")
                             .on_click(cx.listener(move |s, _, _, cx| {
                                 cx.stop_propagation();
                                 s.config.officers.remove(index);
@@ -1035,6 +1035,9 @@ impl Editor {
                 )
             })
             .collect::<Vec<_>>();
+        let shown = usize::from(!self.config.founder_pending)
+            + historical.len()
+            + court_officers.len();
         let has_members = !self.config.founder_pending || self.config.officer_count() > 0;
         let no_matches =
             has_members && court_officers.is_empty() && historical.is_empty() && !query.is_empty();
@@ -1100,6 +1103,12 @@ impl Editor {
                 |s, sort| s.court_sort = sort,
                 cx,
             ))
+            .child(
+                row_ui()
+                    .items_center()
+                    .min_h(ui_length(super::ROSTER_SUMMARY_HEIGHT))
+                    .child(body(format!("{shown} characters"))),
+            )
             .child(self.scroll_list("court-list", &self.court_scroll, list));
         row_ui()
             .flex_1()
@@ -1132,7 +1141,7 @@ impl Editor {
             .id(SharedString::from(format!("{scope}-career")))
             .child(
                 body(title.to_uppercase())
-                    .text_size(ui_length(16.))
+                    .text_size(ui_length(13.))
                     .font_weight(gpui::FontWeight::EXTRA_BOLD)
                     .text_color(rgb(PAPER))
                     .truncate(),
@@ -1142,8 +1151,8 @@ impl Editor {
             })
     }
 
-    /// A Roster card: the portrait with name, class and age, and beside it the attribute
-    /// table with the card's buttons under it. No traits, so two lists fit side by side.
+    /// A Roster card: the portrait with class and age, and beside it the name, career and
+    /// attribute table with the card's buttons under it. No traits, so two lists fit side by side.
     pub(super) fn roster_card(
         &self,
         scope: &str,
@@ -1171,28 +1180,11 @@ impl Editor {
                     })
                     .on_click(cx.listener(move |s, _, window, cx| s.open_card(opens, window, cx)))
             })
-            // The faction leader: a thick gold border and a crown badge in the corner.
+            // The faction leader: a thick gold border, and a crown badge where officers' buttons are.
             .when(founder, |card| {
                 card.border_3()
                     .border_color(rgb(super::GOLD))
                     .bg(rgb(0x2a2418))
-                    .child(
-                        row_ui()
-                            .absolute()
-                            .top(px(10. * factor))
-                            .right(px(10. * factor))
-                            .gap_1()
-                            .items_center()
-                            .px_2()
-                            .py(px(2. * factor))
-                            .rounded(px(10. * factor))
-                            .bg(rgb(super::GOLD))
-                            .text_color(rgb(0x1a1a1a))
-                            .text_size(px(12. * factor))
-                            .font_weight(gpui::FontWeight::BOLD)
-                            .child("♛")
-                            .child("Founder"),
-                    )
             })
             .child(
                 row_ui()
@@ -1205,19 +1197,45 @@ impl Editor {
                             .flex_shrink_0()
                             .child(self.officer_portrait(scope, opens, o, cx))
                             .child(
-                                body(format!("{} {}", o.surname, o.forename))
-                                    .text_color(rgb(PAPER))
-                                    .font_weight(gpui::FontWeight::SEMIBOLD),
-                            )
-                            .when(!o.title.is_empty(), |c| c.child(caption(o.title.clone())))
-                            .child(
                                 row_ui()
                                     .gap_2()
                                     .items_center()
+                                    .justify_center()
                                     .child(dot(class.3, 9.))
                                     .child(caption(class.1)),
                             )
-                            .child(caption(age)),
+                            .child(caption(age).w_full().text_center())
+                            // Buttons stack under the age, all one width. The founder's badge takes
+                            // the first button's place and a blank the second's, so every card is
+                            // as tall.
+                            .child(
+                                row_ui().w_full().justify_center().child(
+                                col()
+                                    .mt_2()
+                                    .gap_2()
+                                    .w(ui_length(104.))
+                                    .when(founder, |slots| {
+                                        slots
+                                            .child(
+                                                row_ui()
+                                                    .h(ui_length(35.))
+                                                    .justify_center()
+                                                    .px_3()
+                                                    .gap_1()
+                                                    .items_center()
+                                                    .rounded(px(5.))
+                                                    .bg(rgb(super::GOLD))
+                                                    .text_color(rgb(0x1a1a1a))
+                                                    .text_size(ui_length(13.))
+                                                    .font_weight(gpui::FontWeight::BOLD)
+                                                    .child("♛")
+                                                    .child("Founder"),
+                                            )
+                                            .child(gpui::div().h(ui_length(35.)))
+                                    })
+                                    .children(buttons),
+                                ),
+                            ),
                     )
                     .child(
                         col()
@@ -1226,10 +1244,13 @@ impl Editor {
                             .max_w(px(super::attribute_preview::STATS_WIDTH * factor))
                             .gap_2()
                             .child(
-                                self.roster_career(scope, o, cx)
-                                    // Clear of the founder badge in the card's corner.
-                                    .when(founder, |career| career.mr(px(96. * factor))),
+                                body(format!("{} {}", o.surname, o.forename))
+                                    .text_size(ui_length(17.))
+                                    .text_color(rgb(PAPER))
+                                    .font_weight(gpui::FontWeight::EXTRA_BOLD)
+                                    .truncate(),
                             )
+                            .child(self.roster_career(scope, o, cx).mt(px(-6. * factor)))
                             .child(self.attribute_block(
                                 self.officer_attributes(
                                     o,
@@ -1238,8 +1259,7 @@ impl Editor {
                                 false,
                                 scope,
                                 cx,
-                            ))
-                            .child(row_ui().gap_2().flex_wrap().children(buttons)),
+                            )),
                     ),
             )
     }
