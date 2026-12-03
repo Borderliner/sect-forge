@@ -238,13 +238,45 @@ pub fn build(game: &Game, config: Config, output: &Path, report: impl Fn(&str)) 
             technology.as_deref(),
         )
         .with_context(|| format!("Customize {} start position", mode.key()))?;
+        let role = match mode {
+            Mode::Romance => "hero",
+            Mode::Historical => "general",
+        };
+        let founder_retinue = officers::founder_retinue(
+            &unlocks::Sources::new(&game.pack, campaign_packs.into_iter().flatten()),
+            &config.founder,
+            &class_start.map_or_else(
+                || format!("3k_main_{role}_generic_wood"),
+                |class| class.retinue.clone(),
+            ),
+        )?;
+        let founder_retinue = founder_retinue.as_deref();
         if let Some(trom) = trom_pack {
-            generated = trom::merge(&raw(trom, &path)?, &generated, mode, &key, &config)
-                .with_context(|| format!("Merge the {} TROM campaign", mode.key()))?;
+            generated = trom::merge(
+                &raw(trom, &path)?,
+                &generated,
+                mode,
+                &key,
+                &config,
+                founder_retinue,
+            )
+            .with_context(|| format!("Merge the {} TROM campaign", mode.key()))?;
         }
         if let Some(expanded) = expanded_pack {
-            generated = expanded::merge(expanded, &generated, mode, &key, site)
+            generated = expanded::merge(expanded, &generated, mode, &key, site, founder_retinue)
                 .with_context(|| format!("Merge the {} 190 Expanded campaign", mode.key()))?;
+        } else if trom_pack.is_none() && founder_retinue.is_some() {
+            // The bundled start places the founder's army itself; a chosen retinue needs
+            // the founder in reserve, so move the faction into the retail campaign.
+            let donor = startpos::place_frontend_marker(generated, &key, site)?;
+            generated = trom::transplant_campaign(
+                &raw(&game.pack, &path)?,
+                &donor,
+                &key,
+                site,
+                founder_retinue,
+            )
+            .with_context(|| format!("Place the founder's {} retinue", mode.key()))?;
         }
         if let Some(warlord) = warlord {
             generated = warlords::startpos(
@@ -308,7 +340,14 @@ pub fn build(game: &Game, config: Config, output: &Path, report: impl Fn(&str)) 
     )?;
     let mut loc = localization(&config, site, &key);
     officers::write(
-        &game.pack, &template, &mut pack, &mut loc, &config, &key, &artwork,
+        &game.pack,
+        &template,
+        &mut pack,
+        &mut loc,
+        &config,
+        &key,
+        &artwork,
+        campaign_packs.as_slice().as_flattened(),
     )?;
     variant(&game.pack, &mut pack, &mut loc, &config, &key)?;
     if let Some(entry) = warlord {
@@ -1394,7 +1433,7 @@ fn scripts(
         ("__START_Y__", start_y.as_str()),
         (
             "__EXPANDED_START__",
-            if config.expanded_compat {
+            if config.expanded_compat || !config.founder.retinue.is_empty() {
                 "true"
             } else {
                 "false"
@@ -1402,7 +1441,7 @@ fn scripts(
         ),
         (
             "__START_PREPLACED__",
-            if config.trom_compat || config.expanded_compat {
+            if config.trom_compat || config.expanded_compat || !config.founder.retinue.is_empty() {
                 "true"
             } else {
                 "false"

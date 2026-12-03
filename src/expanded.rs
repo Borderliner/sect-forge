@@ -346,7 +346,8 @@ pub(crate) fn merge(
     mode: Mode,
     key: &str,
     site: &Settlement,
+    retinue: Option<&[trom::RetinueSlot]>,
 ) -> Result<Vec<u8>> {
     let donor = place_frontend_marker(generated.to_vec(), key, site)?;
-    trom::transplant_campaign(&raw(pack, &path(mode))?, &donor, key, site)
+    trom::transplant_campaign(&raw(pack, &path(mode))?, &donor, key, site, retinue)
 }

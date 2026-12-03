@@ -88,6 +88,7 @@ pub(super) enum Catalog {
     Careers,
     Skills,
     Equipment,
+    Units,
     Workshop,
     Characters,
 }
@@ -100,6 +101,7 @@ impl Catalog {
             Self::Careers => "careers",
             Self::Skills => "skills",
             Self::Equipment => "items",
+            Self::Units => "units",
             Self::Workshop => "packs",
             Self::Characters => "characters",
         }
@@ -111,6 +113,7 @@ impl Catalog {
             Self::Portraits | Self::Traits | Self::Careers | Self::Skills | Self::Equipment => {
                 usize::MAX
             }
+            Self::Units => 60,
             Self::Workshop | Self::Characters => 40,
         }
     }

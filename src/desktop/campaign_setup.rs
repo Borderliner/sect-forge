@@ -552,6 +552,7 @@ mod tests {
             historical: Err(String::new()),
             traits: Ok(Vec::new()),
             equipment: Ok(EquipmentCatalog::new()),
+            units: Err(String::new()),
         };
         let mut project = Config {
             expanded_compat: true,

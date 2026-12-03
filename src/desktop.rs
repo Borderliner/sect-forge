@@ -49,7 +49,9 @@ mod game_font;
 mod hover_card;
 mod lazy_cards;
 mod map_portraits;
+mod military_picker;
 mod portrait_picker;
+mod unit_tooltip;
 use portrait_picker::{Gallery, PortraitFilters};
 mod name_generator;
 mod officer_library;
@@ -65,6 +67,7 @@ use catalog::{Catalog, CatalogPage, CatalogView, RARITIES, TRAIT_CATEGORIES};
 use equipment_picker::EquipmentFilters;
 use folders::Folder;
 use game_font::GameHeadingFont;
+use military_picker::UnitFilters;
 use name_generator::Gender;
 use officer_library::{CourtView, Leave};
 
@@ -127,9 +130,20 @@ impl AssetSource for Artwork {
         let Ok(id) = id.parse::<usize>() else {
             return Ok(None);
         };
+        let (path, trim) = if let Some(path) = path.strip_suffix(CARD_SUFFIX) {
+            (path, Some(Some(CARD_ASPECT)))
+        } else if let Some(path) = path.strip_suffix(TRIM_SUFFIX) {
+            (path, Some(None))
+        } else {
+            (path, None)
+        };
         let pack = self.packs.read().unwrap().get(&id).cloned();
         if let Some(pack) = pack {
-            return Ok(Some(Cow::Owned(game::raw(&pack, path)?)));
+            let bytes = game::raw(&pack, path)?;
+            return Ok(Some(Cow::Owned(match trim {
+                Some(aspect) => trimmed_image(bytes, aspect),
+                None => bytes,
+            })));
         }
         let portraits = self.portraits.read().unwrap().get(&id).cloned();
         match portraits {
@@ -170,6 +184,7 @@ struct CharacterCatalog {
     equipment: Result<EquipmentCatalog, String>,
     skills: Result<game::skills::SkillCatalog, String>,
     historical: Result<game::historical_builds::HistoricalBuilds, String>,
+    units: Result<game::units::UnitCatalog, String>,
 }
 
 impl CharacterCatalog {
@@ -178,6 +193,9 @@ impl CharacterCatalog {
         let equipment = data.equipment().map_err(|e| format!("{e:#}"));
         let skills = game
             .skill_trees(packs.as_slice().as_flattened())
+            .map_err(|e| format!("{e:#}"));
+        let units = game
+            .unit_catalog(packs.as_slice().as_flattened())
             .map_err(|e| format!("{e:#}"));
         let historical = equipment
             .as_ref()
@@ -194,6 +212,7 @@ impl CharacterCatalog {
             equipment,
             skills,
             historical,
+            units,
         })
     }
 }
@@ -231,6 +250,8 @@ enum Popup {
     Details,
     /// The skill tree editor.
     Skills,
+    /// The units the character brings as a retinue.
+    Military,
 }
 
 #[derive(Clone, Copy, PartialEq, Eq)]
@@ -280,6 +301,8 @@ struct Editor {
     page: Page,
     slot: &'static str,
     equipment_filters: EquipmentFilters,
+    unit_filters: UnitFilters,
+    sheet_tab: skill_tree::SheetTab,
     attribute_mode: crate::startpos::Mode,
     /// The header attribute whose base value is being edited.
     editing_attribute: Option<usize>,
@@ -556,6 +579,8 @@ impl Editor {
             page: Page::Identity,
             slot: "weapon",
             equipment_filters: EquipmentFilters::default(),
+            unit_filters: UnitFilters::default(),
+            sheet_tab: skill_tree::SheetTab::default(),
             attribute_mode: crate::startpos::Mode::Romance,
             editing_attribute: None,
             attribute_edit_original: String::new(),
@@ -3523,6 +3548,7 @@ impl Editor {
             Popup::Traits => "traits".into(),
             Popup::Details => "personal details".into(),
             Popup::Skills => "skill tree".into(),
+            Popup::Military => "military".into(),
         };
         let question =
             format!("Save the {title} changes before closing? Don't save discards them.");
@@ -3588,7 +3614,11 @@ impl Editor {
         matches!(
             self.popup,
             Some((
-                Popup::Career | Popup::Equipment(_) | Popup::Skills | Popup::Portrait,
+                Popup::Career
+                    | Popup::Equipment(_)
+                    | Popup::Skills
+                    | Popup::Military
+                    | Popup::Portrait,
                 _
             ))
         )
@@ -3685,6 +3715,7 @@ impl Editor {
             Popup::Portrait => ("Portrait", self.portraits(cx)),
             Popup::Traits => ("Traits", self.traits(window, cx)),
             Popup::Skills => ("Skill tree", self.skill_editor(window, cx)),
+            Popup::Military => ("Military", self.military_picker(window, cx)),
             Popup::Details => (
                 "Personal details",
                 div()
@@ -5149,6 +5180,65 @@ fn asset(id: usize, path: &str) -> String {
     format!("forge-art/{id}/{path}")
 }
 
+/// Appended to an artwork key to shape a unit card like the game's standard cards.
+const CARD_SUFFIX: &str = "?card";
+/// Asks for an image without its transparent margins.
+pub(super) const TRIM_SUFFIX: &str = "?trim";
+
+/// The game's standard unit card, 55 × 98: width over height.
+pub(super) const CARD_ASPECT: f32 = 55. / 98.;
+
+/// Crops a unit card's transparent margins, such as the empty space above a captain's
+/// card, then trims it to the standard card shape. A taller card loses rows from the
+/// bottom, keeping the figure's head; a wider one loses columns from both sides. Anything
+/// that can't be decoded is returned unchanged.
+#[cfg(test)]
+fn unit_card_image(bytes: Vec<u8>) -> Vec<u8> {
+    trimmed_image(bytes, Some(CARD_ASPECT))
+}
+
+/// An image without its transparent margins, cut to `aspect` (width over height) when
+/// given: a taller image loses its bottom, a wider one its sides.
+fn trimmed_image(bytes: Vec<u8>, aspect: Option<f32>) -> Vec<u8> {
+    let Ok(image) = image::load_from_memory(&bytes) else {
+        return bytes;
+    };
+    let image = image.to_rgba8();
+    let (width, height) = image.dimensions();
+    let (mut left, mut top, mut right, mut bottom) = (width, height, 0, 0);
+    for (x, y, pixel) in image.enumerate_pixels() {
+        if pixel[3] > 8 {
+            left = left.min(x);
+            top = top.min(y);
+            right = right.max(x);
+            bottom = bottom.max(y);
+        }
+    }
+    if left > right {
+        return bytes;
+    }
+    let (mut w, mut h) = (right - left + 1, bottom - top + 1);
+    if let Some(aspect) = aspect {
+        let standard_height = (w as f32 / aspect).round() as u32;
+        if h > standard_height + 1 {
+            h = standard_height;
+        } else if h + 1 < standard_height {
+            let standard_width = (h as f32 * aspect).round() as u32;
+            left += (w - standard_width) / 2;
+            w = standard_width;
+        }
+    }
+    if (left, top, w, h) == (0, 0, width, height) {
+        return bytes;
+    }
+    let cropped = image::imageops::crop_imm(&image, left, top, w, h).to_image();
+    let mut out = std::io::Cursor::new(Vec::new());
+    match cropped.write_to(&mut out, image::ImageFormat::Png) {
+        Ok(()) => out.into_inner(),
+        Err(_) => bytes,
+    }
+}
+
 fn choose_path(
     cx: &App,
     title: &'static str,
@@ -5391,4 +5481,37 @@ pub fn run(game_path: Option<PathBuf>) -> Result<()> {
         }
     });
     Ok(())
+}
+
+#[cfg(test)]
+mod tests {
+    use image::{Rgba, RgbaImage};
+
+    fn png(image: &RgbaImage) -> Vec<u8> {
+        let mut out = std::io::Cursor::new(Vec::new());
+        image.write_to(&mut out, image::ImageFormat::Png).unwrap();
+        out.into_inner()
+    }
+
+    #[test]
+    fn unit_cards_take_the_standard_shape() {
+        let shape = |bytes: Vec<u8>| {
+            let image = image::load_from_memory(&super::unit_card_image(bytes)).unwrap();
+            (image.width(), image.height())
+        };
+        // A captain card: empty space above a taller figure, as in the game's files.
+        let mut captain = RgbaImage::new(79, 262);
+        for y in 68..262 {
+            for x in 0..79 {
+                captain.put_pixel(x, y, Rgba([200, 180, 150, 255]));
+            }
+        }
+        assert_eq!(shape(png(&captain)), (79, 141));
+        let standard = RgbaImage::from_pixel(55, 98, Rgba([1, 2, 3, 255]));
+        let bytes = png(&standard);
+        assert_eq!(super::unit_card_image(bytes.clone()), bytes);
+        let wide = RgbaImage::from_pixel(80, 98, Rgba([1, 2, 3, 255]));
+        assert_eq!(shape(png(&wide)), (55, 98));
+        assert_eq!(super::unit_card_image(b"not a png".to_vec()), b"not a png");
+    }
 }

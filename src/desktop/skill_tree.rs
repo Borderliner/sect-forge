@@ -1,11 +1,13 @@
 //! The skill tree drawn on the character sheet, laid out like the game's: three rows of
 //! five round skills joined by arrows, with a game-style card on hover.
 
-use gpui::{Context, Div, ObjectFit, Stateful, WeakEntity, Window, div, prelude::*, px, rgb};
+use gpui::{
+    Context, Div, FontWeight, ObjectFit, SharedString, Stateful, WeakEntity, Window, div,
+    prelude::*, px, rgb,
+};
 
 use super::{
-    CLASSES, Editor, GOLD, INK, LINE, PAPER, Popup, caption, col, control, picture, row_ui,
-    ui_length,
+    CLASSES, Editor, GOLD, INK, LINE, PAPER, Popup, caption, col, picture, row_ui, ui_length,
 };
 use crate::{
     config::SkillTree,
@@ -20,6 +22,14 @@ const NODE: f32 = 58.;
 const ROW_GAP: f32 = 30.;
 const IDLE_LINK: u32 = 0x5a5a52;
 const DESCRIPTION: u32 = 0xc8a85a;
+
+/// The tabs under the attributes on the character sheet.
+#[derive(Clone, Copy, Default, PartialEq, Eq)]
+pub(super) enum SheetTab {
+    #[default]
+    Skills,
+    Military,
+}
 
 impl Editor {
     /// The skill tree the edited character uses in the current campaign mode, and any
@@ -38,36 +48,80 @@ impl Editor {
         Some((catalog, preset, saved))
     }
 
-    /// The skill tree on the character sheet. Hovering a skill shows its card; clicking it
-    /// opens the skill editor on that skill.
+    /// The Skills and Military tabs on the character sheet, each half the sheet's width,
+    /// with an Edit button beside its title.
+    fn sheet_tabs(&self, width: f32, cx: &mut Context<Self>) -> Div {
+        let read_only = self.character_read_only();
+        let tab = |kind: SheetTab, title: &'static str, cx: &mut Context<Self>| {
+            let active = self.sheet_tab == kind;
+            row_ui()
+                .id(SharedString::from(format!("sheet-tab-{title}")))
+                .when(read_only, |header| {
+                    header.tooltip(|window, cx| {
+                        gpui_component::tooltip::Tooltip::new(
+                            "To change, click the Edit button to enter Edit mode",
+                        )
+                        .build(window, cx)
+                    })
+                })
+                .flex_1()
+                .min_w_0()
+                .h(ui_length(34.))
+                .gap_2()
+                .items_center()
+                .justify_center()
+                .cursor_pointer()
+                .rounded_t(px(4.))
+                .border_b_2()
+                .map(|header| {
+                    if active {
+                        header.bg(rgb(super::LIFT)).border_color(rgb(GOLD))
+                    } else {
+                        header
+                            .border_color(rgb(LINE))
+                            .hover(|style| style.bg(rgb(super::CARD)))
+                    }
+                })
+                .child(
+                    div()
+                        .text_size(ui_length(13.))
+                        .font_weight(FontWeight::EXTRA_BOLD)
+                        .text_color(rgb(if active { GOLD } else { super::MUTED }))
+                        .child(title.to_uppercase()),
+                )
+                .on_click(cx.listener(move |this, _, _, cx| {
+                    this.sheet_tab = kind;
+                    cx.notify();
+                }))
+        };
+        row_ui()
+            .w(px(width))
+            .gap(px(20. * self.text_size.factor()))
+            .items_end()
+            .child(tab(SheetTab::Skills, "Skills", cx))
+            .child(tab(SheetTab::Military, "Military", cx))
+    }
+
+    /// The tabbed panel under the attributes: the skill tree or the retinue. Both keep the
+    /// tree's size so switching tabs doesn't move the sheet.
     pub(super) fn skill_tree_panel(&self, cx: &mut Context<Self>) -> Div {
-        let header = row_ui()
-            .gap_2()
-            .items_center()
-            .child(
-                caption("SKILL TREE")
-                    .text_size(ui_length(12.))
-                    .text_color(rgb(PAPER)),
-            )
-            // Hidden on the view-only sheet but keeping its room, so Edit doesn't shift the
-            // layout.
-            .child(
-                control("edit-skill-tree", false)
-                    .h(ui_length(22.))
-                    .px_2()
-                    .text_size(ui_length(11.))
-                    .child("Edit")
-                    .when(self.character_read_only(), |button| button.invisible())
-                    .on_click(cx.listener(|this, _, window, cx| {
-                        this.open_popup(Popup::Skills, window, cx)
-                    })),
-            );
-        let Some((catalog, preset, saved)) = self.current_skill_tree() else {
+        let factor = self.text_size.factor();
+        let width = super::attribute_preview::SHEET_DETAILS_WIDTH * factor;
+        let header = self.sheet_tabs(width, cx);
+        let tree_height = (3. * NODE + 2. * ROW_GAP) * factor;
+        if self.sheet_tab == SheetTab::Military {
             return col()
                 .pt_2()
-                .gap_2()
+                .gap_3()
                 .child(header)
-                .child(caption("No skill tree in the selected campaign mode."));
+                .child(self.retinue_overview(width, tree_height, cx));
+        }
+        let Some((catalog, preset, saved)) = self.current_skill_tree() else {
+            return col().pt_2().gap_3().child(header).child(
+                div()
+                    .h(px(tree_height))
+                    .child(caption("No skill tree in the selected campaign mode.")),
+            );
         };
         let mode = self.attribute_mode;
         let nodes: Vec<&Node> = preset.nodes(mode).filter(|node| node.visible()).collect();
@@ -77,7 +131,6 @@ impl Editor {
         let mut rows: Vec<f64> = nodes.iter().map(|node| node.position().0).collect();
         rows.sort_by(f64::total_cmp);
         rows.dedup();
-        let factor = self.text_size.factor();
         // Columns spread so the tree spans the attributes and traits above it exactly.
         let size = NODE * factor;
         let row_gap = ROW_GAP * factor;
@@ -137,7 +190,7 @@ impl Editor {
                     .top(px(y)),
             );
         }
-        col().pt_2().gap_2().child(header).child(board)
+        col().pt_2().gap_3().child(header).child(board)
     }
 
     #[allow(clippy::too_many_arguments)]

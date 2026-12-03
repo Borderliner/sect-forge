@@ -117,6 +117,10 @@ pub struct CharacterBuild {
     pub starting_career: Option<String>,
     #[serde(default, skip_serializing_if = "BTreeMap::is_empty")]
     pub skill_trees: BTreeMap<crate::startpos::Mode, SkillTree>,
+    /// Units, by `main_units` key, the character brings when appointed to lead an army.
+    /// Empty keeps the class's default retinue.
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub retinue: Vec<String>,
 }
 
 #[derive(Clone, Debug, PartialEq, Eq, Deserialize, Serialize)]
@@ -157,6 +161,7 @@ impl Default for CharacterBuild {
             starting_career: None,
             starting_ancillaries: BTreeMap::new(),
             skill_trees: BTreeMap::new(),
+            retinue: Vec::new(),
         }
     }
 }

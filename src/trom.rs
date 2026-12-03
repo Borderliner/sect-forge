@@ -197,6 +197,16 @@ fn remap_references(
     Ok(changes)
 }
 
+/// A unit in one of the founder's retinue slots, with the upgrade-tree node it occupies.
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub(crate) struct RetinueSlot {
+    pub unit: String,
+    pub tree: String,
+    pub node: String,
+    pub subtree: String,
+}
+
+#[allow(clippy::too_many_arguments)]
 fn founder(
     edit: &mut Edit<'_>,
     donor: &Document,
@@ -205,6 +215,7 @@ fn founder(
     key: &str,
     site: &Settlement,
     expanded: bool,
+    chosen_retinue: Option<&[RetinueSlot]>,
 ) -> Result<()> {
     let world = edit.doc;
     let character = donor.record("PERSISTENT_CHARACTER", 10, &format!("{key}_leader"))?;
@@ -376,6 +387,42 @@ fn founder(
             character_changes.insert(field.start, edit.text_reference(value));
         }
     }
+    if let Some(retinue) = chosen_retinue {
+        // The campaign deploys the founder's army from these slots on turn one.
+        for slot in donor.find(character, "CHARACTER_PERSISTENT_RETINUE_SLOT") {
+            let index = donor.id(&slot.fields()[0])? as usize;
+            if index == 0 {
+                continue;
+            }
+            let chosen = retinue.get(index - 1);
+            let unit = &donor
+                .one(slot, "PERSISTENT_RETINUE_SLOT_UNIT_INFO")?
+                .fields()[0];
+            character_changes.insert(
+                unit.start,
+                edit.text_reference(chosen.map_or("", |slot| slot.unit.as_str())),
+            );
+            if let Some(recruitment) = donor
+                .find(slot, "CHARACTER_PERSISTENT_RETINUE_SLOT_RECRUITMENT")
+                .first()
+            {
+                let [tree, node, subtree] = recruitment.fields() else {
+                    anyhow::bail!("Unexpected founder recruitment slot");
+                };
+                if let Some(chosen) = chosen {
+                    for (field, value) in [
+                        (tree, &chosen.tree),
+                        (node, &chosen.node),
+                        (subtree, &chosen.subtree),
+                    ] {
+                        character_changes.insert(field.start, edit.text_reference(value));
+                    }
+                } else {
+                    character_changes.insert(node.start, edit.text_reference("node_empty"));
+                }
+            }
+        }
+    }
     if expanded {
         let active = donor.one(character, "ACTIVE_CHARACTER")?.fields();
         ensure!(
@@ -467,6 +514,7 @@ pub fn merge(
     mode: Mode,
     key: &str,
     config: &Config,
+    retinue: Option<&[RetinueSlot]>,
 ) -> Result<Vec<u8>> {
     let checksum = match mode {
         Mode::Historical => "b6d293edbf1be2d87f888b84eb97abfe13f667b25e6ac7431084448fc75bec81",
@@ -488,18 +536,37 @@ pub fn merge(
             .start,
     )?)?;
     let site = config.settlement().context("Missing starting settlement")?;
-    transplant(&frontend, &world, &donor_frontend, &donor, key, site)
+    transplant(
+        &frontend,
+        &world,
+        &donor_frontend,
+        &donor,
+        key,
+        site,
+        retinue,
+    )
 }
 
+/// Moves the generated founder's faction into `base`. A founder with chosen units starts
+/// in reserve, so the campaign deploys their army from the retinue slots.
 pub(crate) fn transplant_campaign(
     base: &[u8],
     generated: &[u8],
     key: &str,
     site: &Settlement,
+    retinue: Option<&[RetinueSlot]>,
 ) -> Result<Vec<u8>> {
     let (frontend, world) = campaign_documents(base)?;
     let (donor_frontend, donor) = campaign_documents(generated)?;
-    transplant(&frontend, &world, &donor_frontend, &donor, key, site)
+    transplant(
+        &frontend,
+        &world,
+        &donor_frontend,
+        &donor,
+        key,
+        site,
+        retinue,
+    )
 }
 
 pub(crate) fn campaign_documents(bytes: &[u8]) -> Result<(Document, Document)> {
@@ -516,6 +583,7 @@ fn transplant(
     donor: &Document,
     key: &str,
     site: &Settlement,
+    retinue: Option<&[RetinueSlot]>,
 ) -> Result<Vec<u8>> {
     let mut frontend_edit = Edit::new(frontend);
     let mut edit = Edit::new(world);
@@ -549,7 +617,8 @@ fn transplant(
         origin,
         key,
         site,
-        site.owner.is_some(),
+        site.owner.is_some() || retinue.is_some(),
+        retinue,
     )?;
     finish_campaign(frontend_edit, edit)
 }
