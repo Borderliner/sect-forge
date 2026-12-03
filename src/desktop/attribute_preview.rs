@@ -14,6 +14,8 @@ const PORTRAIT_WIDTH: f32 = 460.;
 const PORTRAIT_REACH: f32 = 0.8;
 const SLOT_COLUMN_WIDTH: f32 = 130.;
 const SLOT_SIZE: f32 = 76.;
+/// Room kept clear for the Reset or Edit button in the sheet's top-right corner.
+const RESET_ROOM: f32 = 96.;
 /// The thick gold-rimmed ring around equipped items.
 const SLOT_RING: f32 = 5.;
 /// Item art is drawn this much larger than its ring, overlapping it as in the game.
@@ -196,7 +198,7 @@ impl Editor {
                     .gap_1()
                     // The portrait reaches under this column; clicks here belong to the
                     // details and skill tree, not the portrait behind them.
-                    .occlude()
+                    .block_mouse_except_scroll()
                     .child(
                         row_ui()
                             .gap_3()
@@ -218,7 +220,10 @@ impl Editor {
                                     .when(read_only, |picker| picker.invisible()),
                             )
                             // Breathing room between the class buttons and the name.
-                            .pb_3(),
+                            .pb_3()
+                            // Back and Reset sit over the sheet's top corners; the class
+                            // buttons wrap before reaching Reset.
+                            .pr(ui_length(RESET_ROOM)),
                     )
                     .child(
                         row_ui()
@@ -417,7 +422,7 @@ impl Editor {
                     .when(!read_only, |button| button.cursor_pointer())
                     // The portrait lies underneath; keep its click and hover card from
                     // firing through the button.
-                    .occlude()
+                    .block_mouse_except_scroll()
                     .child(item_badge(
                         icon,
                         SLOT_SIZE * factor,

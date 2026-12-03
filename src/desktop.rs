@@ -2199,64 +2199,72 @@ impl Editor {
     fn character_editor(&self, _window: &mut Window, cx: &mut Context<Self>) -> AnyElement {
         let officer = self.officer_editor.as_ref();
         let catalog = self.in_character_catalog();
-        let mut view = if catalog {
-            self.catalog_column().w_full().gap_2()
-        } else {
-            col().gap_5()
-        };
         // Back to the officer list. Leaving the screen any way offers to save changes to
         // the officer library first.
-        view = view
-            .child(
-                row_ui()
-                    .gap_2()
-                    .items_center()
-                    .justify_between()
-                    .when(officer.is_some(), |row| {
-                        row.child(
-                            row_ui().gap_2().items_center().child(
-                                control("back-to-officers", false)
-                                    .child(if self.founder_draft.is_some() {
-                                        "Cancel"
-                                    } else if self.page == Page::Library {
-                                        "← Officer Library"
-                                    } else {
-                                        "← Roster"
-                                    })
-                                    .on_click(cx.listener(|s, _, window, cx| {
-                                        if s.founder_draft.is_some() {
-                                            s.finish_founder_draft(false, Leave::Back, window, cx);
-                                        } else {
-                                            s.leave_character(Leave::Back, window, cx);
-                                        }
-                                    })),
-                            ),
-                        )
-                    })
-                    // A Roster officer is read-only until Edit opens it like the Officer
-                    // Library does. Edit takes Reset's place in the corner.
-                    .when(self.character_read_only(), |row| {
-                        row.child(
-                            control("edit-roster-officer", false)
-                                .child("Edit")
+        let actions =
+            row_ui()
+                .gap_2()
+                .items_center()
+                .justify_between()
+                .when(officer.is_some(), |row| {
+                    row.child(
+                        row_ui().gap_2().items_center().child(
+                            control("back-to-officers", false)
+                                .child(if self.founder_draft.is_some() {
+                                    "Cancel"
+                                } else if self.page == Page::Library {
+                                    "← Officer Library"
+                                } else {
+                                    "← Roster"
+                                })
                                 .on_click(cx.listener(|s, _, window, cx| {
-                                    s.edit_roster_officer(window, cx)
+                                    if s.founder_draft.is_some() {
+                                        s.finish_founder_draft(false, Leave::Back, window, cx);
+                                    } else {
+                                        s.leave_character(Leave::Back, window, cx);
+                                    }
                                 })),
-                        )
-                    })
-                    // Undoes every edit since the screen was opened.
-                    .when(!self.character_read_only(), |row| {
-                        row.child(control("reset-character", false).child("Reset").on_click(
-                            cx.listener(|s, _, window, cx| {
-                                s.reset_character(window, cx);
-                            }),
-                        ))
-                    }),
-            )
-            .child(self.character_sheet(cx));
+                        ),
+                    )
+                })
+                // A Roster officer is read-only until Edit opens it like the Officer
+                // Library does. Edit takes Reset's place in the corner.
+                .when(self.character_read_only(), |row| {
+                    row.child(
+                        control("edit-roster-officer", false)
+                            .child("Edit")
+                            .on_click(
+                                cx.listener(|s, _, window, cx| s.edit_roster_officer(window, cx)),
+                            ),
+                    )
+                })
+                // Undoes every edit since the screen was opened.
+                .when(!self.character_read_only(), |row| {
+                    row.child(control("reset-character", false).child("Reset").on_click(
+                        cx.listener(|s, _, window, cx| {
+                            s.reset_character(window, cx);
+                        }),
+                    ))
+                });
         // Personal details, career, portrait, traits and equipment all open in popups from
         // the character sheet, so nothing shows below it.
-        view.into_any_element()
+        if catalog {
+            return self
+                .catalog_column()
+                .w_full()
+                .gap_2()
+                .child(actions)
+                .child(self.character_sheet(cx))
+                .into_any_element();
+        }
+        // The sheet starts at the top, between the corner buttons: they sit over the
+        // portrait's empty left edge and beside the class buttons, so the whole sheet fits
+        // without scrolling. Drawn last, so the buttons stay clickable over the portrait.
+        col()
+            .relative()
+            .child(self.character_sheet(cx))
+            .child(actions.absolute().top_0().left_0().right_0())
+            .into_any_element()
     }
 
     /// Compact class buttons for the character sheet header, beside the class title.
