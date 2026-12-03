@@ -666,11 +666,19 @@ impl Editor {
         self.report_officer_action(result, cx);
     }
 
-    /// The Officer Library page's class filter: All under the Total sort, then each class
-    /// with its colour dot under its primary attribute's sort button. Clicking the active
-    /// class shows every class again.
-    fn class_filter(&self, cx: &mut Context<Self>) -> Div {
-        let current = self.library_class;
+    /// A class filter row under an officer list's sort buttons: All under the Total sort,
+    /// then each class with its colour dot under its primary attribute's sort button.
+    /// Clicking the active class shows every class again. `with_name` matches the sort row
+    /// on the Officer Library page, which starts with Name; without it (the Roster) the
+    /// buttons share the row's width equally, as the sort buttons above them do.
+    pub(super) fn class_filter(
+        &self,
+        scope: &str,
+        current: Option<&'static str>,
+        set: fn(&mut Editor, Option<&'static str>),
+        with_name: bool,
+        cx: &mut Context<Self>,
+    ) -> Div {
         let width = super::ui_length(FILTER_BUTTON_WIDTH);
         let classes = SORT_KEYS.iter().filter_map(|(_, key)| match key {
             SortKey::Stat(attribute) => CLASSES.iter().find(|class| {
@@ -679,40 +687,71 @@ impl Editor {
             }),
             SortKey::Name | SortKey::Total => None,
         });
+        let sized = move |button: gpui::Stateful<Div>| {
+            if with_name {
+                button.w(width)
+            } else {
+                button.flex_1().min_w_0()
+            }
+        };
         row_ui()
             .gap_2()
             .items_center()
-            .flex_wrap()
-            .child(caption("Class:").w(super::ui_length(FILTER_CAPTION_WIDTH)))
-            // Under Name.
-            .child(gpui::div().w(width).flex_shrink_0())
+            .when(with_name, |row| row.flex_wrap())
             .child(
-                control("library-class-all", current.is_none())
-                    .w(width)
+                caption("Class:")
+                    .w(super::ui_length(FILTER_CAPTION_WIDTH))
+                    .flex_shrink_0(),
+            )
+            // Under Name.
+            .when(with_name, |row| row.child(gpui::div().w(width).flex_shrink_0()))
+            .child(
+                sized(control(format!("{scope}-class-all"), current.is_none()))
                     .child("All")
-                    .on_click(cx.listener(|s, _, _, cx| s.pick_library_class(None, cx))),
+                    .on_click(cx.listener(move |s, _, _, cx| s.pick_class(set, None, cx))),
             )
             .children(classes.map(|class| {
-                control(
-                    format!("library-class-{}", class.0),
+                sized(control(
+                    format!("{scope}-class-{}", class.0),
                     current == Some(class.0),
-                )
-                .w(width)
+                ))
                 .gap_2()
                 .child(super::dot(class.3, 9.))
-                .child(class.1)
-                .on_click(cx.listener(move |s, _, _, cx| s.pick_library_class(Some(class.0), cx)))
+                .child(gpui::div().truncate().child(class.1))
+                .on_click(
+                    cx.listener(move |s, _, _, cx| s.pick_class(set, Some(class.0), cx)),
+                )
             }))
     }
 
-    fn pick_library_class(&mut self, class: Option<&'static str>, cx: &mut Context<Self>) {
+    /// Picks a list's class, or every class when the active one is clicked again.
+    fn pick_class(
+        &mut self,
+        set: fn(&mut Editor, Option<&'static str>),
+        class: Option<&'static str>,
+        cx: &mut Context<Self>,
+    ) {
+        set(self, class);
+        self.set_results_page(0);
+        cx.notify();
+    }
+
+    /// Sets the Officer Library's class filter, also used by the Roster's library list.
+    pub(super) fn set_library_class(&mut self, class: Option<&'static str>) {
         self.library_class = if class.is_some() && self.library_class == class {
             None
         } else {
             class
         };
-        self.set_results_page(0);
-        cx.notify();
+    }
+
+    /// Sets the Roster court list's class filter.
+    pub(super) fn set_court_class(&mut self, class: Option<&'static str>) {
+        self.court_class = if class.is_some() && self.court_class == class {
+            None
+        } else {
+            class
+        };
     }
 
     /// Sort buttons for an officer list, shared by the Officer Library and Starting
@@ -727,13 +766,18 @@ impl Editor {
         with_name: bool,
         cx: &mut Context<Self>,
     ) -> Div {
-        // With Name (the Officer Library page), the buttons line up with the class filter.
+        // With Name (the Officer Library page) the buttons take a fixed width; on the Roster
+        // they share the row. Either way they line up with the class filter.
         let aligned = with_name;
         row_ui()
             .gap_2()
             .items_center()
-            .flex_wrap()
-            .child(caption("Sort:").when(aligned, |c| c.w(super::ui_length(FILTER_CAPTION_WIDTH))))
+            .when(aligned, |row| row.flex_wrap())
+            .child(
+                caption("Sort:")
+                    .w(super::ui_length(FILTER_CAPTION_WIDTH))
+                    .flex_shrink_0(),
+            )
             .children(
                 SORT_KEYS
                     .into_iter()
@@ -759,8 +803,13 @@ impl Editor {
                                 super::attribute_preview::BAR_COLOURS[index]
                             });
                         control(format!("{scope}-sort-{label}"), active.is_some())
-                            .when(aligned, |button| {
-                                button.w(super::ui_length(FILTER_BUTTON_WIDTH))
+                            .map(|button| {
+                                if aligned {
+                                    button.w(super::ui_length(FILTER_BUTTON_WIDTH))
+                                } else {
+                                    // The Roster: the buttons share the row, over the class filter.
+                                    button.flex_1().min_w_0()
+                                }
                             })
                             .border_color(gpui::rgb(accent))
                             .when(active.is_some(), |button| {
@@ -914,7 +963,13 @@ impl Editor {
                 true,
                 cx,
             ))
-            .child(self.class_filter(cx))
+            .child(self.class_filter(
+                "library",
+                self.library_class,
+                Editor::set_library_class,
+                true,
+                cx,
+            ))
             .child(self.pagination(Catalog::Characters, page, cx))
             .child(self.catalog_results(
                 Catalog::Characters,
@@ -981,6 +1036,10 @@ impl Editor {
             .iter()
             .filter(|(id, _)| founder_id != Some(*id) && self.saved_officer_position(*id).is_none())
             .filter(|(_, officer)| {
+                self.library_class
+                    .is_none_or(|class| officer.subtype == class)
+            })
+            .filter(|(_, officer)| {
                 let class = CLASSES
                     .iter()
                     .find(|c| c.0 == officer.subtype)
@@ -1002,10 +1061,10 @@ impl Editor {
             .when(entries.is_empty(), |c| {
                 c.child(body(if self.saved_officers.entries.is_empty() {
                     "The Officer Library is empty. Create officers there first."
-                } else if query.is_empty() {
+                } else if query.is_empty() && self.library_class.is_none() {
                     "Every library officer is in this court."
                 } else {
-                    "No library officers match your search."
+                    "No library officers match your search or class."
                 }))
             })
             .children(entries[page.range()].iter().map(|(id, officer)| {
@@ -1083,6 +1142,13 @@ impl Editor {
                 "library",
                 self.library_sort,
                 |s, sort| s.library_sort = sort,
+                false,
+                cx,
+            ))
+            .child(self.class_filter(
+                "roster-library",
+                self.library_class,
+                Editor::set_library_class,
                 false,
                 cx,
             ))

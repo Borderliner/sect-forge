@@ -334,6 +334,8 @@ struct Editor {
     library_class: Option<&'static str>,
     /// How Starting officers sorts the court.
     court_sort: officer_library::OfficerSort,
+    /// The Roster court list's class filter (a class subtype), or every class.
+    court_class: Option<&'static str>,
     workshop_scroll: ScrollHandle,
     scale_factor: f32,
     app_icon: Option<Arc<RenderImage>>,
@@ -583,6 +585,7 @@ impl Editor {
             library_sort: None,
             library_class: None,
             court_sort: None,
+            court_class: None,
             popup_drag: None,
             workshop_scroll: ScrollHandle::new(),
             scale_factor: window.scale_factor(),

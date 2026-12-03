@@ -963,6 +963,7 @@ impl Editor {
                 .iter()
                 .enumerate()
                 .filter(|(_, o)| matches(o))
+                .filter(|(_, o)| self.court_class.is_none_or(|class| o.subtype == class))
                 .collect();
             self.sort_officers(court, |entry| entry.1, self.court_sort)
                 .into_iter()
@@ -1014,6 +1015,13 @@ impl Editor {
                 if !super::matches_text(&query, &[&name, key]) {
                     return None;
                 }
+                // A class filter hides recruits whose class the campaign can't tell.
+                if self
+                    .court_class
+                    .is_some_and(|class| person.is_none_or(|r| r.subtype != class))
+                {
+                    return None;
+                }
                 let status = match (roster, person) {
                     (Some(r), Some(_)) => {
                         r.recruit_status(key, self.config.adult_historical_recruits)
@@ -1044,7 +1052,10 @@ impl Editor {
             usize::from(!self.config.founder_pending) + historical.len() + court_officers.len();
         let has_members = !self.config.founder_pending || self.config.officer_count() > 0;
         let no_matches =
-            has_members && court_officers.is_empty() && historical.is_empty() && !query.is_empty();
+            has_members
+                && court_officers.is_empty()
+                && historical.is_empty()
+                && (!query.is_empty() || self.court_class.is_some());
         // The court: the faction leader fixed on top of the list, then the officers.
         let list = col()
             .gap_2()
@@ -1067,7 +1078,7 @@ impl Editor {
             .children(historical)
             .children(court_officers)
             .when(no_matches, |list| {
-                list.child(body("No court officers match your search."))
+                list.child(body("No court officers match your search or class."))
             });
         let court = col()
             .flex_1()
@@ -1106,6 +1117,13 @@ impl Editor {
                 "court",
                 self.court_sort,
                 |s, sort| s.court_sort = sort,
+                false,
+                cx,
+            ))
+            .child(self.class_filter(
+                "court",
+                self.court_class,
+                Editor::set_court_class,
                 false,
                 cx,
             ))
