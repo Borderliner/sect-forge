@@ -2,7 +2,10 @@ use std::{collections::BTreeMap, fs, io::ErrorKind, path::Path, time::UNIX_EPOCH
 
 use anyhow::{Context as _, Result, ensure};
 use gpui::{AnyElement, Context, Div, SharedString, Window, prelude::*};
-use gpui_component::{WindowExt as _, button::Button};
+use gpui_component::{
+    WindowExt as _,
+    button::{Button, ButtonVariants as _},
+};
 use uuid::Uuid;
 
 use super::{
@@ -868,7 +871,7 @@ impl Editor {
                     .items_center()
                     .flex_wrap()
                     .when(origin.is_some(), |row| {
-                        row.child(Button::new("cancel-founder-picker").label("Cancel")
+                        row.child(Button::new("cancel-founder-picker").custom(super::secondary_button(cx)).label("Cancel")
                             .on_click(cx.listener(|s, _, window, cx| s.cancel_founder_picker(window, cx))))
                     })
                     .child(self.heading(if origin.is_some() { "Choose your founder" } else { "Officer Library" }, 28.).flex_1())
@@ -880,6 +883,7 @@ impl Editor {
                     .when(origin.is_none(), |row| {
                         row.child(
                         Button::new("create-saved-officer")
+                            .custom(super::secondary_button(cx))
                             .label("Create new officer")
                             .on_click(cx.listener(|s, _, window, cx| {
                                 s.create_saved_officer(window, cx)
@@ -887,6 +891,7 @@ impl Editor {
                     )
                     .child(
                         Button::new("copy-historical-officer")
+                            .custom(super::secondary_button(cx))
                             .label("Create from historical")
                             .on_click(cx.listener(|s, _, window, cx| {
                                 s.court_view = CourtView::HistoricalTemplate;
@@ -1200,8 +1205,15 @@ impl Editor {
         let Some(seat) = self.officer_editor.as_ref().map(|editor| editor.seat) else {
             return;
         };
+        // The project's founder stays in the founder's seat, so the sheet keeps its role
+        // line, attribute template and layout.
+        let founder = self.library_edit.is_none() && seat == Seat::Founder;
         let (id, officer) = match &self.library_edit {
             Some((id, _)) => (*id, self.config.member(seat).clone()),
+            None if founder => {
+                let officer = self.config.founder.clone();
+                (officer.library_id.unwrap_or_else(Uuid::new_v4), officer)
+            }
             None => {
                 let officer = self.config.member(seat).clone();
                 let id = officer.library_id.unwrap_or_else(Uuid::new_v4);
@@ -1210,12 +1222,28 @@ impl Editor {
             }
         };
         let tab = self.character_tab();
-        self.edit_library_officer(id, officer, window, cx);
+        self.edit_library_officer(id, officer.clone(), window, cx);
         self.roster_edit = true;
+        if founder {
+            let mut officer = officer;
+            officer.library_id = Some(id);
+            self.config.founder = officer;
+            self.config.founder_pending = false;
+            self.config.officers.clear();
+            self.edit_officer(Seat::Founder, window, cx);
+        }
         if let Some(editor) = self.officer_editor.as_mut() {
             editor.tab = tab;
         }
         cx.notify();
+    }
+
+    /// The officer a Roster edit is changing: in the founder's seat or the court's first.
+    fn roster_officer(&self) -> Option<&Officer> {
+        match self.officer_editor.as_ref()?.seat {
+            Seat::Founder => Some(&self.config.founder),
+            Seat::Court(index) => self.config.officers.get(index),
+        }
     }
 
     /// Stores a Roster officer edited with Edit: over its library original, or as a new
@@ -1225,9 +1253,7 @@ impl Editor {
             anyhow::bail!("No officer is being edited.");
         };
         let mut officer = self
-            .config
-            .officers
-            .first()
+            .roster_officer()
             .cloned()
             .context("No officer is being edited.")?;
         let id = if as_new {
@@ -1270,10 +1296,10 @@ impl Editor {
     /// becomes a new library officer, then leaves.
     fn confirm_roster_save(&mut self, leave: Leave, window: &mut Window, cx: &mut Context<Self>) {
         let name = self
-            .config
-            .officers
-            .first()
-            .map_or_else(|| "this officer".into(), |officer| officer.name());
+            .roster_officer()
+            .map_or_else(|| "this officer".into(), Officer::name);
+        // Wide enough for its four buttons at every text size.
+        let width = gpui::px(600. * self.text_size.factor());
         let editor = cx.weak_entity();
         window.open_dialog(cx, move |dialog, _, _| {
             let overwrite = editor.clone();
@@ -1281,6 +1307,7 @@ impl Editor {
             let skip = editor.clone();
             dialog
                 .title("Save officer?")
+                .w(width)
                 .child(body(format!(
                     "Overwrite {name} in the Officer Library, or save these changes as a new \
                      officer who takes {name}'s place in the roster? {name} stays in the \

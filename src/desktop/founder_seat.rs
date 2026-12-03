@@ -3,11 +3,8 @@ use super::{
 };
 use crate::config::{Config, Officer};
 use anyhow::{Result, ensure};
-use gpui::{prelude::*, rgb};
-use gpui_component::{
-    WindowExt as _,
-    button::{ButtonCustomVariant, ButtonVariants},
-};
+use gpui::prelude::*;
+use gpui_component::{WindowExt as _, button::ButtonVariants};
 
 /// Prepare the editable sheet without changing the project that Save writes.
 fn with_first_founder(
@@ -26,18 +23,8 @@ fn with_first_founder(
 
 impl Editor {
     pub(super) fn empty_founder_seat(&self, cx: &mut Context<Self>) -> Div {
-        let secondary = ButtonCustomVariant::new(cx)
-            .color(rgb(super::CARD).into())
-            .border(rgb(super::LINE).into())
-            .foreground(rgb(super::PAPER).into())
-            .hover(rgb(super::LIFT).into())
-            .active(rgb(super::INK).into());
-        let primary = secondary
-            .color(rgb(super::GOLD).into())
-            .border(rgb(super::GOLD).into())
-            .foreground(rgb(super::INK).into())
-            .hover(rgb(0xf1ce8e).into())
-            .active(rgb(super::GOLD).into());
+        let primary = super::primary_button(cx);
+        let secondary = super::secondary_button(cx);
         col()
             .gap_2()
             .child(self.heading("Founder's seat", 26.))

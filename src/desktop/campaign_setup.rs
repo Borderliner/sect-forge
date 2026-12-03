@@ -1,6 +1,7 @@
 use super::*;
 use crate::config::{CharacterBuild, Officer};
 use crate::relationships::{Person, display_key};
+use gpui_component::button::ButtonVariants as _;
 
 #[derive(Clone, Copy, Debug, Eq, PartialEq)]
 pub(super) enum Campaign {
@@ -472,12 +473,14 @@ impl Editor {
                 .flex_wrap()
                 .child(
                     Button::new("apply-campaign")
+                        .custom(super::primary_button(cx))
                         .label(format!("Use {}", target.label()))
                         .disabled(!can_apply)
                         .on_click(cx.listener(|s, _, _, cx| s.apply_campaign(cx))),
                 )
                 .child(
                     Button::new("cancel-campaign")
+                        .custom(super::secondary_button(cx))
                         .label("Cancel")
                         .on_click(cx.listener(|s, _, _, cx| {
                             s.campaign_preview = None;

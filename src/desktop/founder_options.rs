@@ -712,6 +712,8 @@ impl Editor {
                                 [("officer-rank-down", -1, "−"), ("officer-rank-up", 1, "+")].map(
                                     |(id, step, label)| {
                                         Button::new(id)
+                                            .outline()
+                                            .small()
                                             .label(label)
                                             .disabled(!(1..=10).contains(&(i16::from(rank) + step)))
                                             .on_click(cx.listener(move |s, _, _, cx| {
@@ -905,6 +907,9 @@ impl Editor {
                                             Button::new(SharedString::from(format!(
                                                 "recruit-{key}"
                                             )))
+                                            .outline()
+                                            .small()
+                                            .compact()
                                             .label(if for_founder {
                                                 "Preview as founder"
                                             } else if copying {
@@ -1081,6 +1086,7 @@ impl Editor {
                     )))
                     .child(
                         Button::new("add-historical-officer")
+                            .custom(super::secondary_button(cx))
                             .label("Recruit historical")
                             .on_click(cx.listener(|s, _, window, cx| {
                                 s.court_view = CourtView::Historical;

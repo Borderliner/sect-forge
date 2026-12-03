@@ -19,7 +19,7 @@ use gpui::{
 };
 use gpui_component::{
     Disableable, Root, Selectable, Sizable, Theme, ThemeMode, WindowExt as _,
-    button::Button,
+    button::{Button, ButtonCustomVariant},
     color_picker::{ColorPicker, ColorPickerEvent, ColorPickerState},
     input::{Input, InputEvent, InputState},
     scroll::{Scrollbar, ScrollbarAxis, ScrollbarShow},
@@ -78,6 +78,7 @@ const LINE: u32 = 0x373f33;
 const PAPER: u32 = 0xf0e8d6;
 const MUTED: u32 = 0xb2b4a4;
 const GOLD: u32 = 0xe2bd79;
+const GOLD_HOVER: u32 = 0xf1ce8e;
 /// The count row over each Roster list, the same height on both so their cards line up.
 const ROSTER_SUMMARY_HEIGHT: f32 = 28.;
 const JADE: u32 = 0xa5bf91;
@@ -2185,42 +2186,34 @@ impl Editor {
                     .justify_between()
                     .when(officer.is_some(), |row| {
                         row.child(
-                            row_ui()
-                                .gap_2()
-                                .items_center()
-                                .child(
-                                    control("back-to-officers", false)
-                                        .child(if self.founder_draft.is_some() {
-                                            "Cancel"
-                                        } else if self.page == Page::Library {
-                                            "← Officer Library"
+                            row_ui().gap_2().items_center().child(
+                                control("back-to-officers", false)
+                                    .child(if self.founder_draft.is_some() {
+                                        "Cancel"
+                                    } else if self.page == Page::Library {
+                                        "← Officer Library"
+                                    } else {
+                                        "← Roster"
+                                    })
+                                    .on_click(cx.listener(|s, _, window, cx| {
+                                        if s.founder_draft.is_some() {
+                                            s.finish_founder_draft(false, Leave::Back, window, cx);
                                         } else {
-                                            "← Roster"
-                                        })
-                                        .on_click(cx.listener(|s, _, window, cx| {
-                                            if s.founder_draft.is_some() {
-                                                s.finish_founder_draft(
-                                                    false,
-                                                    Leave::Back,
-                                                    window,
-                                                    cx,
-                                                );
-                                            } else {
-                                                s.leave_character(Leave::Back, window, cx);
-                                            }
-                                        })),
-                                )
-                                // A Roster officer is read-only until Edit opens it like the
-                                // Officer Library does.
-                                .when(self.character_read_only(), |row| {
-                                    row.child(
-                                        control("edit-roster-officer", false)
-                                            .child("Edit")
-                                            .on_click(cx.listener(|s, _, window, cx| {
-                                                s.edit_roster_officer(window, cx)
-                                            })),
-                                    )
-                                }),
+                                            s.leave_character(Leave::Back, window, cx);
+                                        }
+                                    })),
+                            ),
+                        )
+                    })
+                    // A Roster officer is read-only until Edit opens it like the Officer
+                    // Library does. Edit takes Reset's place in the corner.
+                    .when(self.character_read_only(), |row| {
+                        row.child(
+                            control("edit-roster-officer", false)
+                                .child("Edit")
+                                .on_click(cx.listener(|s, _, window, cx| {
+                                    s.edit_roster_officer(window, cx)
+                                })),
                         )
                     })
                     // Undoes every edit since the screen was opened.
@@ -5270,6 +5263,26 @@ fn control(id: impl Into<SharedString>, selected: bool) -> Stateful<Div> {
     control_style(id, selected, false)
 }
 
+/// Gold, like the footer: the one action that commits a choice or starts the flow.
+fn primary_button(cx: &App) -> ButtonCustomVariant {
+    ButtonCustomVariant::new(cx)
+        .color(rgb(GOLD).into())
+        .border(rgb(GOLD).into())
+        .foreground(rgb(INK).into())
+        .hover(rgb(GOLD_HOVER).into())
+        .active(rgb(GOLD).into())
+}
+
+/// Page actions beside a heading or under a form; the footer keeps the gold.
+fn secondary_button(cx: &App) -> ButtonCustomVariant {
+    ButtonCustomVariant::new(cx)
+        .color(rgb(CARD).into())
+        .border(rgb(LINE).into())
+        .foreground(rgb(PAPER).into())
+        .hover(rgb(LIFT).into())
+        .active(rgb(INK).into())
+}
+
 fn control_style(id: impl Into<SharedString>, selected: bool, primary: bool) -> Stateful<Div> {
     div()
         .id(id.into())
@@ -5335,6 +5348,16 @@ pub fn run(game_path: Option<PathBuf>) -> Result<()> {
         theme.border = Hsla::from(rgb(LINE));
         theme.input = Hsla::from(rgb(LINE));
         theme.ring = Hsla::from(rgb(GOLD));
+        // Dialog OK buttons and any primary button share the footer's gold.
+        theme.primary = Hsla::from(rgb(GOLD));
+        theme.primary_hover = Hsla::from(rgb(GOLD_HOVER));
+        theme.primary_active = Hsla::from(rgb(GOLD));
+        theme.primary_foreground = Hsla::from(rgb(INK));
+        // Default buttons, such as dialog Cancel, use the app's card colours.
+        theme.secondary = Hsla::from(rgb(LIFT));
+        theme.secondary_hover = Hsla::from(rgb(LINE));
+        theme.secondary_active = Hsla::from(rgb(CARD));
+        theme.secondary_foreground = Hsla::from(rgb(PAPER));
         let (window_bounds, display_id) = restored_window_bounds(cx);
         let options = WindowOptions {
             window_bounds: Some(window_bounds),
