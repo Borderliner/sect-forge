@@ -1,5 +1,6 @@
 use super::*;
 use crate::relationships::{Person, Relationship, Roster, Tie};
+use gpui_component::button::ButtonVariants as _;
 use std::collections::BTreeMap;
 
 #[derive(Default)]
@@ -226,6 +227,7 @@ impl Editor {
             .child(pair)
             .child(
                 Button::new("add-relationship")
+                    .custom(super::secondary_button(cx))
                     .label("Add relationship")
                     .disabled(state.pair.iter().any(Option::is_none))
                     .on_click(cx.listener(move |s, _, _, cx| {

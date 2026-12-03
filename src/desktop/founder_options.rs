@@ -706,6 +706,8 @@ impl Editor {
                                 [("officer-rank-down", -1, "−"), ("officer-rank-up", 1, "+")].map(
                                     |(id, step, label)| {
                                         Button::new(id)
+                                            .outline()
+                                            .small()
                                             .label(label)
                                             .disabled(!(1..=10).contains(&(i16::from(rank) + step)))
                                             .on_click(cx.listener(move |s, _, _, cx| {
@@ -899,6 +901,9 @@ impl Editor {
                                             Button::new(SharedString::from(format!(
                                                 "recruit-{key}"
                                             )))
+                                            .outline()
+                                            .small()
+                                            .compact()
                                             .label(if for_founder {
                                                 "Preview as founder"
                                             } else if copying {
@@ -952,6 +957,7 @@ impl Editor {
                 .iter()
                 .enumerate()
                 .filter(|(_, o)| matches(o))
+                .filter(|(_, o)| self.court_class.is_none_or(|class| o.subtype == class))
                 .collect();
             self.sort_officers(court, |entry| entry.1, self.court_sort)
                 .into_iter()
@@ -967,7 +973,7 @@ impl Editor {
                             }))
                             .into_any_element(),
                         control(format!("remove-officer-{index}"), false)
-                            .child("Remove from court")
+                            .child("Remove")
                             .on_click(cx.listener(move |s, _, _, cx| {
                                 cx.stop_propagation();
                                 s.config.officers.remove(index);
@@ -1003,6 +1009,13 @@ impl Editor {
                 if !super::matches_text(&query, &[&name, key]) {
                     return None;
                 }
+                // A class filter hides recruits whose class the campaign can't tell.
+                if self
+                    .court_class
+                    .is_some_and(|class| person.is_none_or(|r| r.subtype != class))
+                {
+                    return None;
+                }
                 let status = match (roster, person) {
                     (Some(r), Some(_)) => {
                         r.recruit_status(key, self.config.adult_historical_recruits)
@@ -1030,8 +1043,10 @@ impl Editor {
             })
             .collect::<Vec<_>>();
         let has_members = !self.config.founder_pending || self.config.officer_count() > 0;
-        let no_matches =
-            has_members && court_officers.is_empty() && historical.is_empty() && !query.is_empty();
+        let no_matches = has_members
+            && court_officers.is_empty()
+            && historical.is_empty()
+            && (!query.is_empty() || self.court_class.is_some());
         // The court: the faction leader fixed on top of the list, then the officers.
         let list = col()
             .gap_2()
@@ -1054,13 +1069,13 @@ impl Editor {
             .children(historical)
             .children(court_officers)
             .when(no_matches, |list| {
-                list.child(body("No court officers match your search."))
+                list.child(body("No court officers match your search or class."))
             });
         let court = col()
             .flex_1()
             .min_w_0()
             .min_h_0()
-            .gap_3()
+            .gap_2()
             .child(
                 row_ui()
                     .gap_2()
@@ -1105,8 +1120,10 @@ impl Editor {
                 "court",
                 self.court_sort,
                 |s, sort| s.court_sort = sort,
+                false,
                 cx,
             ))
+            .child(self.class_filter("court", self.court_class, Editor::set_court_class, cx))
             .child(self.scroll_list("court-list", &self.court_scroll, list));
         court.into_any_element()
     }
@@ -1180,7 +1197,13 @@ impl Editor {
                     ["Authority", "Expertise", "Resolve", "Instinct", "Cunning"]
                         .iter()
                         .enumerate()
-                        .map(|(i, name)| caption(format!("{name} {}", stats.total[i]))),
+                        .map(|(i, name)| {
+                            row_ui()
+                                .items_center()
+                                .gap_1()
+                                .child(dot(super::attribute_preview::BAR_COLOURS[i], 6.))
+                                .child(caption(format!("{name} {}", stats.total[i])))
+                        }),
                 )
                 .into_any_element(),
             Err(why) => gpui::div()
@@ -1212,7 +1235,7 @@ impl Editor {
                 row_ui()
                     .items_center()
                     .gap_3()
-                    .child(self.officer_portrait(scope, opens, o, cx))
+                    .child(self.officer_portrait(scope, o))
                     .child(
                         col()
                             .flex_1()
@@ -1235,7 +1258,12 @@ impl Editor {
                                     }),
                             )
                             .child(self.roster_career(scope, o, cx))
-                            .child(summary),
+                            .child(summary)
+                            .when(matches!(opens, Some(CardOpens::Library(_))), |details| {
+                                details
+                                    .child(self.library_card_traits(o, scope, cx))
+                                    .child(self.equipment_list(o, scope, cx))
+                            }),
                     )
                     .when(!buttons.is_empty(), |row| {
                         row.child(
@@ -1260,20 +1288,19 @@ impl Editor {
     ) {
         // Going back returns to this spot in the list.
         self.remember_list_place(cx);
+        // A list card opens Character Details itself, never a popup left open earlier.
+        if self.popup.is_some() {
+            self.close_popup(window, cx);
+        }
         match opens {
             CardOpens::Project(seat) => self.edit_officer(seat, window, cx),
             CardOpens::Library(id) => self.edit_saved_officer(id, window, cx),
         }
     }
 
-    /// An officer's portrait. Clicking it opens the officer with the portrait picker.
-    fn officer_portrait(
-        &self,
-        scope: &str,
-        opens: Option<CardOpens>,
-        officer: &Officer,
-        cx: &mut Context<Self>,
-    ) -> Stateful<Div> {
+    /// An officer's portrait. It is part of the card: clicking it opens the officer on the
+    /// character screen like the rest of the card, never the portrait picker.
+    fn officer_portrait(&self, scope: &str, officer: &Officer) -> Stateful<Div> {
         let armour = officer
             .starting_ancillaries
             .get("armour")
@@ -1302,16 +1329,6 @@ impl Editor {
                     .justify_center()
                     .gap_1()
                     .child(caption("◇")),
-            })
-            .when_some(opens, |portrait, opens| {
-                portrait
-                    .cursor_pointer()
-                    .on_click(cx.listener(move |s, _, window, cx| {
-                        cx.stop_propagation();
-                        s.open_card(opens, window, cx);
-                        s.open_popup(super::Popup::Portrait, window, cx);
-                        cx.notify();
-                    }))
             })
     }
 
@@ -1357,8 +1374,12 @@ impl Editor {
             if let CourtView::CopyFounder(origin) = self.court_view {
                 self.begin_founder_draft(origin, officer, None, window, cx)?;
             } else {
+                // A new library character, as from "Create new officer"; the court is untouched.
+                let id = uuid::Uuid::new_v4();
+                officer.library_id = Some(id);
                 self.court_view = CourtView::Library;
-                self.edit_library_officer(uuid::Uuid::new_v4(), officer, window, cx);
+                self.edit_library_officer(id, officer, window, cx);
+                self.sync_library();
             }
             Ok(message)
         })();

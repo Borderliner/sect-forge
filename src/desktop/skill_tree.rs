@@ -23,6 +23,14 @@ const ROW_GAP: f32 = 30.;
 const IDLE_LINK: u32 = 0x5a5a52;
 const DESCRIPTION: u32 = 0xc8a85a;
 
+/// The tabs under the attributes on the character sheet.
+#[derive(Clone, Copy, Default, PartialEq, Eq)]
+pub(super) enum SheetTab {
+    #[default]
+    Skills,
+    Military,
+}
+
 impl Editor {
     /// The skill tree the edited character uses in the current campaign mode, and any
     /// skills swapped into it.
@@ -49,33 +57,48 @@ impl Editor {
         Some((catalog, preset, saved))
     }
 
-    /// The skill tree on the character sheet. Hovering a skill shows its card; clicking it
-    /// opens the skill editor on that skill.
     pub(super) fn skill_tree_panel(&self, width: f32, cx: &mut Context<Self>) -> Div {
-        let header = row_ui()
-            .gap_2()
-            .items_center()
-            .child(
-                caption("SKILL TREE")
-                    .text_size(ui_length(12.))
-                    .text_color(rgb(PAPER)),
-            )
-            .when(!self.character_read_only(), |header| {
-                header.child(
-                    control("edit-skill-tree", false)
-                        .h(ui_length(22.))
-                        .px_2()
-                        .text_size(ui_length(11.))
-                        .child("Edit")
-                        .on_click(cx.listener(|this, _, window, cx| {
-                            this.open_popup(Popup::Skills, window, cx)
-                        })),
-                )
-            });
-        col()
-            .gap_1()
-            .child(header)
-            .child(self.skill_board(width, false, cx))
+        let mut tabs = row_ui().gap_1().items_center();
+        for (kind, title) in [
+            (SheetTab::Skills, "Skills"),
+            (SheetTab::Military, "Military"),
+        ] {
+            tabs = tabs.child(
+                control(format!("sheet-tab-{title}"), self.sheet_tab == kind)
+                    .h(ui_length(24.))
+                    .px_2()
+                    .child(title)
+                    .on_click(cx.listener(move |s, _, _, cx| {
+                        s.sheet_tab = kind;
+                        cx.notify();
+                    })),
+            );
+        }
+        let popup = match self.sheet_tab {
+            SheetTab::Skills => Popup::Skills,
+            SheetTab::Military => Popup::Military,
+        };
+        if !self.character_read_only() {
+            tabs = tabs.child(
+                control("edit-sheet-tab", false)
+                    .h(ui_length(22.))
+                    .px_2()
+                    .text_size(ui_length(11.))
+                    .child("Edit")
+                    .on_click(cx.listener(move |s, _, window, cx| s.open_popup(popup, window, cx))),
+            );
+        }
+        let panel = col().gap_1().child(tabs);
+        match self.sheet_tab {
+            SheetTab::Skills => panel.child(self.skill_board(width, false, cx)),
+            SheetTab::Military => panel.child(self.retinue_overview(
+                width.clamp(
+                    1.,
+                    super::attribute_preview::SHEET_DETAILS_WIDTH * self.text_size.factor(),
+                ),
+                cx,
+            )),
+        }
     }
 
     pub(super) fn picker_node<'a>(

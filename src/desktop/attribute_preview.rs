@@ -141,7 +141,8 @@ impl Editor {
             .map_or("Unknown class", |class| class.1);
         let mut role = String::new();
         // In a project the founder is marked; a library officer has no seat to show.
-        if self.seat() == super::Seat::Founder && self.library_edit.is_none() {
+        if self.seat() == super::Seat::Founder && (self.library_edit.is_none() || self.roster_edit)
+        {
             role.push_str("Founder · ");
         }
         if legendary {
@@ -212,12 +213,16 @@ impl Editor {
                                     .text_size(ui_length(12.))
                                     .text_color(rgb(PAPER)),
                             )
-                            // The view-only sheet has no switches; the role text above
-                            // already names the class and legendary status.
-                            .when(!read_only, |row| {
-                                row.child(self.legendary_radio(legendary, cx))
-                                    .child(self.class_picker(cx))
-                            })
+                            // The view-only sheet hides its switches but keeps their room, so
+                            // Edit doesn't shift the layout.
+                            .child(
+                                self.legendary_radio(legendary, cx)
+                                    .when(read_only, |radio| radio.invisible()),
+                            )
+                            .child(
+                                self.class_picker(cx)
+                                    .when(read_only, |picker| picker.invisible()),
+                            )
                             // Breathing room between the class buttons and the name.
                             .pb_1(),
                     )
@@ -231,18 +236,17 @@ impl Editor {
                                 28.,
                                 if legendary { LEGENDARY_GOLD } else { PAPER },
                             ))
-                            .when(!read_only, |row| {
-                                row.child(
-                                    control("edit-details", false)
-                                        .h(ui_length(22.))
-                                        .px_2()
-                                        .text_size(ui_length(11.))
-                                        .child("Edit")
-                                        .on_click(cx.listener(|this, _, window, cx| {
-                                            this.open_popup(super::Popup::Details, window, cx)
-                                        })),
-                                )
-                            }),
+                            .child(
+                                control("edit-details", false)
+                                    .h(ui_length(22.))
+                                    .px_2()
+                                    .text_size(ui_length(11.))
+                                    .child("Edit")
+                                    .when(read_only, |button| button.invisible())
+                                    .on_click(cx.listener(|this, _, window, cx| {
+                                        this.open_popup(super::Popup::Details, window, cx)
+                                    })),
+                            ),
                     )
                     .child(
                         row_ui()
@@ -271,18 +275,17 @@ impl Editor {
                                         )
                                     }),
                             )
-                            .when(!read_only, |row| {
-                                row.child(
-                                    control("edit-career", false)
-                                        .h(ui_length(22.))
-                                        .px_2()
-                                        .text_size(ui_length(11.))
-                                        .child("Edit")
-                                        .on_click(cx.listener(|this, _, window, cx| {
-                                            this.open_popup(super::Popup::Career, window, cx)
-                                        })),
-                                )
-                            }),
+                            .child(
+                                control("edit-career", false)
+                                    .h(ui_length(22.))
+                                    .px_2()
+                                    .text_size(ui_length(11.))
+                                    .child("Edit")
+                                    .when(read_only, |button| button.invisible())
+                                    .on_click(cx.listener(|this, _, window, cx| {
+                                        this.open_popup(super::Popup::Career, window, cx)
+                                    })),
+                            ),
                     )
                     .child(
                         row_ui()
@@ -302,8 +305,8 @@ impl Editor {
             )
     }
 
-    /// The large portrait behind the character sheet, without a frame. Clicking it opens
-    /// the portrait popup.
+    /// The large portrait behind the character sheet, without a frame. A single click opens
+    /// the portrait popup; this is the only place that opens it.
     fn sheet_portrait(&self, cx: &mut Context<Self>) -> Stateful<Div> {
         let character = self.character();
         let armour = character
@@ -342,7 +345,12 @@ impl Editor {
                     .tooltip(|window, cx| {
                         gpui_component::tooltip::Tooltip::new("Change portrait").build(window, cx)
                     })
-                    .on_click(cx.listener(|this, _, window, cx| {
+                    .on_click(cx.listener(|this, click: &gpui::ClickEvent, window, cx| {
+                        // A double click on a list card opens this screen with its first
+                        // click; its second lands here and must not open the picker.
+                        if click.click_count() > 1 {
+                            return;
+                        }
                         this.open_popup(super::Popup::Portrait, window, cx);
                     }))
             })
@@ -373,6 +381,9 @@ impl Editor {
             .rounded_full()
             .child(dot(if legendary { 0xd1e5c2 } else { 0x989c90 }, 13.))
             .on_click(cx.listener(|this, _, _, cx| {
+                if this.character_read_only() {
+                    return;
+                }
                 let officer = this.member_mut();
                 officer.legendary = !officer.legendary;
                 this.edited(cx);
@@ -408,8 +419,10 @@ impl Editor {
                 let ring = item
                     .and_then(|item| RARITIES.iter().find(|(raw, ..)| *raw == item.rarity))
                     .map_or(LINE, |(_, _, tone)| *tone);
-                let name =
-                    item.map_or_else(|| "Campaign default".to_owned(), |item| item.title.clone());
+                let name = item.map_or_else(
+                    || key.clone().unwrap_or_else(|| format!("{slot} default")),
+                    |item| item.title.clone(),
+                );
                 col()
                     .id(SharedString::from(format!("sheet-slot-{slot}")))
                     .group(SharedString::from(format!("slot-{slot}")))
@@ -450,6 +463,120 @@ impl Editor {
             }))
     }
 
+    /// Equipment on an Officer Library card follows the
+    /// character sheet's order, the item's badge and name, read-only. Hovering an item
+    /// shows its details.
+    pub(super) fn equipment_list(
+        &self,
+        o: &crate::config::Officer,
+        scope: &str,
+        cx: &mut Context<Self>,
+    ) -> Div {
+        const ORDER: [&str; 5] = ["weapon", "armour", "mount", "follower", "accessory"];
+        let worn = self
+            .character_catalog()
+            .ok()
+            .and_then(|c| c.attributes.as_ref().ok())
+            .and_then(|attrs| {
+                attrs
+                    .starting_equipment(&o.character, Some(o.female), self.attribute_mode)
+                    .ok()
+            })
+            .unwrap_or_else(|| o.starting_ancillaries.clone());
+        let catalog = self.equipment_catalog().ok();
+        let editor = cx.weak_entity();
+        if worn.is_empty() {
+            return row_ui()
+                .gap_2()
+                .child(caption("Equipment"))
+                .child(caption("Campaign defaults"));
+        }
+        row_ui()
+            .items_center()
+            .flex_wrap()
+            .gap_2()
+            .child(caption("Equipment"))
+            .children(ORDER.map(|slot| {
+                let key = worn.get(slot).cloned();
+                let item = key
+                    .as_ref()
+                    .and_then(|key| catalog.and_then(|catalog| catalog.get(key)));
+                let icon = item.and_then(|item| self.catalog_art(item.icon_source, &item.icon));
+                let ring = item
+                    .and_then(|item| RARITIES.iter().find(|(raw, ..)| *raw == item.rarity))
+                    .map_or(LINE, |(_, _, tone)| *tone);
+                let name = item.map_or_else(
+                    || key.clone().unwrap_or_else(|| format!("{slot} default")),
+                    |item| item.title.clone(),
+                );
+                row_ui()
+                    .id(SharedString::from(format!("{scope}-slot-{slot}")))
+                    .gap_1()
+                    .items_center()
+                    .child(item_badge(
+                        icon,
+                        18. * self.text_size.factor(),
+                        ring,
+                        INK,
+                        None,
+                    ))
+                    .child(
+                        body(name)
+                            .text_size(ui_length(12.))
+                            .font_weight(FontWeight::SEMIBOLD)
+                            .text_color(rgb(if item.is_some() { PAPER } else { MUTED }))
+                            .truncate(),
+                    )
+                    .when_some(key.filter(|_| item.is_some()), |row, key| {
+                        let card =
+                            super::equipment_picker::EquipmentTooltip::new(editor.clone(), key);
+                        row.tooltip(move |_, cx| cx.new(|_| card.clone()).into())
+                    })
+            }))
+    }
+
+    /// A compact trait summary for a library card.
+    pub(super) fn library_card_traits(
+        &self,
+        officer: &crate::config::Officer,
+        scope: &str,
+        cx: &mut Context<Self>,
+    ) -> Div {
+        let traits = self
+            .character_catalog()
+            .ok()
+            .and_then(|c| c.traits.as_ref().ok());
+        row_ui()
+            .items_center()
+            .flex_wrap()
+            .gap_2()
+            .child(caption("Traits"))
+            .when(officer.starting_traits.is_empty(), |row| {
+                row.child(caption("Campaign defaults"))
+            })
+            .children(officer.starting_traits.iter().map(|key| {
+                let item = traits.and_then(|traits| traits.iter().find(|item| &item.key == key));
+                div()
+                    .id(SharedString::from(format!("{scope}-trait-{key}")))
+                    .child(
+                        caption(
+                            item.map_or(key.as_str(), |item| item.title.as_str())
+                                .to_owned(),
+                        )
+                        .text_color(rgb(PAPER)),
+                    )
+                    .when(item.is_some(), |label| {
+                        label.tooltip(
+                            super::hover_card::HoverCard::new(
+                                cx.weak_entity(),
+                                super::hover_card::Subject::Trait(key.clone()),
+                            )
+                            .builder(),
+                        )
+                    })
+            }))
+    }
+
     /// Attribute rows in the game's order, each with its element badge, bar and value.
     /// Hovering a row lists where its points come from.
     fn attribute_bars(&self, cx: &mut Context<Self>) -> Div {
@@ -483,8 +610,10 @@ impl Editor {
             }),
         );
         let block = col().pt_1().gap_1();
-        let can_edit =
-            editable && !self.character_read_only() && self.active_attribute_inputs().is_some();
+        // The view-only sheet keeps the editing rows' room, hidden, so Edit doesn't shift
+        // the layout.
+        let read_only = self.character_read_only();
+        let can_edit = editable && self.active_attribute_inputs().is_some();
         let defaults = if can_edit {
             self.default_attributes()
         } else {
@@ -652,13 +781,17 @@ impl Editor {
                             column.when_some(defaults.as_ref(), |column, d| {
                                 column.child(
                                     caption(format!("Class default {}", d[i]))
-                                        .text_size(ui_length(10.)),
+                                        .text_size(ui_length(10.))
+                                        .when(read_only, |text| text.invisible()),
                                 )
                             })
                         }),
                 )
                 .when_some(card, |row, card| row.tooltip(card.builder()))
-                .when(can_edit, |row| {
+                // The view-only sheet has no steppers, so its bars run the full width. The column of
+                // label, bar and class default is taller than a stepper, so the row keeps its
+                // height either way.
+                .when(can_edit && !read_only, |row| {
                     let current = self
                         .member()
                         .attributes
@@ -678,6 +811,7 @@ impl Editor {
         let step = |delta: i64, label: &'static str| {
             let next = next_base(current, delta);
             Button::new(SharedString::from(format!("base-{i}-{delta}")))
+                .outline()
                 .small()
                 .w(ui_length(24.))
                 .h(ui_length(24.))
@@ -793,6 +927,7 @@ impl Editor {
                 .into_any_element();
         }
         Button::new(SharedString::from(format!("attribute-value-{i}")))
+            .outline()
             .small()
             .w(ui_length(40.))
             .h(ui_length(24.))

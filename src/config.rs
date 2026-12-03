@@ -16,7 +16,7 @@ pub const BASE_ART: &str = "3k_main_art_set_generic_male_48_general_wood";
 pub const MIN_FOUNDER_AGE: u8 = 18;
 pub const MAX_FOUNDER_AGE: u8 = 80;
 pub const MAX_FOUNDER_TITLE: usize = 64;
-pub const MAX_OFFICERS: usize = 12;
+pub const MAX_OFFICERS: usize = 99;
 pub(crate) const DEFAULT_OFFICER_AGE: u8 = 25;
 pub const MIN_ATTRIBUTE: u16 = 5;
 pub const MAX_ATTRIBUTE: u16 = 200;
@@ -117,6 +117,10 @@ pub struct CharacterBuild {
     pub starting_career: Option<String>,
     #[serde(default, skip_serializing_if = "BTreeMap::is_empty")]
     pub skill_trees: BTreeMap<crate::startpos::Mode, SkillTree>,
+    /// Units, by `main_units` key, the character brings when appointed to lead an army.
+    /// Empty keeps the class's default retinue.
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub retinue: Vec<String>,
 }
 
 #[derive(Clone, Debug, PartialEq, Eq, Deserialize, Serialize)]
@@ -157,6 +161,7 @@ impl Default for CharacterBuild {
             starting_career: None,
             starting_ancillaries: BTreeMap::new(),
             skill_trees: BTreeMap::new(),
+            retinue: Vec::new(),
         }
     }
 }

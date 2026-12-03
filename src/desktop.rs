@@ -19,7 +19,7 @@ use gpui::{
 };
 use gpui_component::{
     Disableable, Root, Selectable, Sizable, Theme, ThemeMode, WindowExt as _,
-    button::Button,
+    button::{Button, ButtonCustomVariant},
     color_picker::{ColorPicker, ColorPickerEvent, ColorPickerState},
     input::{Input, InputEvent, InputState},
     scroll::{Scrollbar, ScrollbarAxis, ScrollbarShow},
@@ -49,7 +49,9 @@ mod game_font;
 mod hover_card;
 mod lazy_cards;
 mod map_portraits;
+mod military_picker;
 mod portrait_picker;
+mod unit_tooltip;
 use portrait_picker::{Gallery, PortraitFilters};
 mod name_generator;
 mod officer_library;
@@ -65,6 +67,7 @@ use catalog::{Catalog, CatalogPage, CatalogView, RARITIES, TRAIT_CATEGORIES};
 use equipment_picker::EquipmentFilters;
 use folders::Folder;
 use game_font::GameHeadingFont;
+use military_picker::UnitFilters;
 use name_generator::Gender;
 use officer_library::{CourtView, Leave};
 
@@ -78,6 +81,7 @@ const LINE: u32 = 0x373f33;
 const PAPER: u32 = 0xf0e8d6;
 const MUTED: u32 = 0xb2b4a4;
 const GOLD: u32 = 0xe2bd79;
+const GOLD_HOVER: u32 = 0xf1ce8e;
 const JADE: u32 = 0xa5bf91;
 const CINNABAR: u32 = 0xeb967e;
 const RAIL_WIDTH: f32 = 190.;
@@ -127,9 +131,20 @@ impl AssetSource for Artwork {
         let Ok(id) = id.parse::<usize>() else {
             return Ok(None);
         };
+        let (path, trim) = if let Some(path) = path.strip_suffix(CARD_SUFFIX) {
+            (path, Some(Some(CARD_ASPECT)))
+        } else if let Some(path) = path.strip_suffix(TRIM_SUFFIX) {
+            (path, Some(None))
+        } else {
+            (path, None)
+        };
         let pack = self.packs.read().unwrap().get(&id).cloned();
         if let Some(pack) = pack {
-            return Ok(Some(Cow::Owned(game::raw(&pack, path)?)));
+            let bytes = game::raw(&pack, path)?;
+            return Ok(Some(Cow::Owned(match trim {
+                Some(aspect) => trimmed_image(bytes, aspect),
+                None => bytes,
+            })));
         }
         let portraits = self.portraits.read().unwrap().get(&id).cloned();
         match portraits {
@@ -170,6 +185,7 @@ struct CharacterCatalog {
     equipment: Result<EquipmentCatalog, String>,
     skills: Result<game::skills::SkillCatalog, String>,
     historical: Result<game::historical_builds::HistoricalBuilds, String>,
+    units: Result<game::units::UnitCatalog, String>,
 }
 
 impl CharacterCatalog {
@@ -178,6 +194,9 @@ impl CharacterCatalog {
         let equipment = data.equipment().map_err(|e| format!("{e:#}"));
         let skills = game
             .skill_trees(packs.as_slice().as_flattened())
+            .map_err(|e| format!("{e:#}"));
+        let units = game
+            .unit_catalog(packs.as_slice().as_flattened())
             .map_err(|e| format!("{e:#}"));
         let historical = equipment
             .as_ref()
@@ -194,6 +213,7 @@ impl CharacterCatalog {
             equipment,
             skills,
             historical,
+            units,
         })
     }
 }
@@ -231,6 +251,8 @@ enum Popup {
     Details,
     /// The skill tree editor.
     Skills,
+    /// The units the character brings as a retinue.
+    Military,
 }
 
 #[derive(Clone, Copy, PartialEq, Eq)]
@@ -282,6 +304,8 @@ struct Editor {
     page: Page,
     slot: &'static str,
     equipment_filters: EquipmentFilters,
+    unit_filters: UnitFilters,
+    sheet_tab: skill_tree::SheetTab,
     attribute_mode: crate::startpos::Mode,
     /// The header attribute whose base value is being edited.
     editing_attribute: Option<usize>,
@@ -329,10 +353,17 @@ struct Editor {
     library_edit: Option<(uuid::Uuid, Config)>,
     /// Origin and saved project while the player edits a prospective first founder.
     founder_draft: Option<(Page, Config)>,
-    /// The Officer Library's sort: the stat (`None` for the total) and whether ascending.
-    library_sort: Option<(Option<crate::config::Attribute>, bool)>,
+    /// A Roster officer opened for editing with Edit. Its library edit stays out of the
+    /// library until saved, over the original or as a new officer.
+    roster_edit: bool,
+    /// The Officer Library's sort: the key and whether ascending.
+    library_sort: officer_library::OfficerSort,
+    /// The Officer Library page's class filter (a class subtype), or every class.
+    library_class: Option<&'static str>,
     /// How Starting officers sorts the court.
-    court_sort: Option<(Option<crate::config::Attribute>, bool)>,
+    court_sort: officer_library::OfficerSort,
+    /// The Roster court list's class filter (a class subtype), or every class.
+    court_class: Option<&'static str>,
     workshop_scroll: ScrollHandle,
     scale_factor: f32,
     app_icon: Option<Arc<RenderImage>>,
@@ -554,6 +585,8 @@ impl Editor {
             page: Page::Identity,
             slot: "weapon",
             equipment_filters: EquipmentFilters::default(),
+            unit_filters: UnitFilters::default(),
+            sheet_tab: skill_tree::SheetTab::default(),
             attribute_mode: crate::startpos::Mode::Romance,
             editing_attribute: None,
             attribute_edit_original: String::new(),
@@ -581,8 +614,11 @@ impl Editor {
             character_snapshot: None,
             library_edit: None,
             founder_draft: None,
+            roster_edit: false,
             library_sort: None,
+            library_class: None,
             court_sort: None,
+            court_class: None,
             popup_drag: None,
             workshop_scroll: ScrollHandle::new(),
             scale_factor: window.scale_factor(),
@@ -1077,6 +1113,7 @@ impl Editor {
     ) {
         // Opening a project ends any library edit; the stand-in is simply dropped.
         self.library_edit = None;
+        self.roster_edit = false;
         self.founder_draft = None;
         self.zoom = 1.;
         self.map_scroll.set_offset(point(px(0.), px(0.)));
@@ -1101,6 +1138,8 @@ impl Editor {
         }
         self.saved_project = config.clone();
         self.config = config;
+        // The Roster and founder are the library's characters.
+        self.link_project_to_library();
         self.remember_project_folder(path);
     }
 
@@ -1484,6 +1523,8 @@ impl Editor {
         }
         self.exported = None;
         self.export_status = None;
+        // The Roster's characters live in the officer library; every edit goes there.
+        self.sync_library();
         // An edit can add an officer or change a portrait pack; load any gallery it needs.
         self.refresh_galleries(cx);
         cx.notify();
@@ -2038,7 +2079,7 @@ impl Editor {
                 self.restore_list_place(window, cx);
                 return;
             }
-            // A library officer viewed from the Roster's library list goes back to the Roster.
+            // A roster edit returns to its original place in the court.
         }
         if self.officer_editor.take().is_some() {
             self.restore_portrait_source(cx);
@@ -2057,9 +2098,18 @@ impl Editor {
         (matches!(self.page, Page::Officers | Page::Library) && self.officer_editor.is_some())
     }
 
-    /// A library preview opened from the Roster is read-only.
+    /// Roster sheets open read-only until Edit is selected. A new founder being created or copied, not yet in the
+    /// library, is the one exception; a founder chosen from the library stays read-only.
     fn character_read_only(&self) -> bool {
-        self.page == Page::Officers && self.library_edit.is_some()
+        self.page == Page::Officers
+            && self.officer_editor.is_some()
+            && !self.roster_edit
+            && !(self.founder_draft.is_some()
+                && self
+                    .config
+                    .founder
+                    .library_id
+                    .is_none_or(|id| self.saved_officers.get(id).is_none()))
     }
 
     /// Project saves always use confirmed characters.
@@ -2129,6 +2179,8 @@ impl Editor {
     fn create_saved_officer(&mut self, window: &mut Window, cx: &mut Context<Self>) {
         let id = uuid::Uuid::new_v4();
         self.edit_library_officer(id, founder_options::new_officer(Some(id)), window, cx);
+        // In the library from the start, like every character.
+        self.sync_library();
     }
 
     fn edit_library_officer(
@@ -2151,11 +2203,14 @@ impl Editor {
 
     /// Ends a library edit, putting the real project back.
     fn end_library_edit(&mut self, cx: &mut Context<Self>) {
+        self.roster_edit = false;
         let Some((_, project)) = self.library_edit.take() else {
             return;
         };
         self.officer_editor = None;
         self.config = project;
+        // Take any edit just made to a character this project also uses.
+        self.link_project_to_library();
         self.restore_portrait_source(cx);
         cx.notify();
     }
@@ -2174,102 +2229,55 @@ impl Editor {
     }
 
     fn character_editor(&self, window: &mut Window, cx: &mut Context<Self>) -> AnyElement {
-        let officer = self.officer_editor.as_ref();
-        let catalog = self.in_character_catalog();
-        let mut view = if catalog {
-            self.catalog_column().w_full().gap_2()
-        } else {
-            col().gap_3()
-        };
-        view = view
+        let actions = row_ui()
+            .items_center()
+            .justify_between()
             .child(
-                row_ui()
-                    .gap_2()
-                    .items_center()
-                    .justify_between()
-                    .when(officer.is_some(), |row| {
-                        row.child(
-                            control("back-to-officers", false)
-                                .child(if self.founder_draft.is_some() {
-                                    "Cancel"
-                                } else if self.page == Page::Library {
-                                    "← Officer Library"
-                                } else {
-                                    "← Roster"
-                                })
-                                .on_click(cx.listener(|s, _, window, cx| {
-                                    if s.founder_draft.is_some() {
-                                        s.finish_founder_draft(false, Leave::Back, window, cx);
-                                    } else {
-                                        s.leave_character(Leave::Back, window, cx);
-                                    }
-                                })),
-                        )
+                control("back-to-officers", false)
+                    .child(if self.founder_draft.is_some() {
+                        "Cancel"
+                    } else if self.page == Page::Library {
+                        "← Officer Library"
+                    } else {
+                        "← Roster"
                     })
-                    .when_some(
-                        officer.filter(|_| !self.character_read_only()),
-                        |row, editor| {
-                            let seat = editor.seat;
-                            let editing_library = self.library_edit.is_some();
-                            row.child(
-                                row_ui()
-                                    .gap_2()
-                                    .flex_wrap()
-                                    .when(
-                                        self.founder_draft.is_none()
-                                            && !editing_library
-                                            && self.can_update_from_library(seat),
-                                        |actions| {
-                                            actions.child(
-                                                control("update-from-library", false)
-                                                    .child("Update from library")
-                                                    .on_click(cx.listener(
-                                                        move |s, _, window, cx| {
-                                                            s.update_from_library(seat, window, cx);
-                                                        },
-                                                    )),
-                                            )
-                                        },
-                                    )
-                                    .when(self.founder_draft.is_none(), |actions| {
-                                        actions.child(
-                                            control("save-to-library", false)
-                                                .child(if editing_library {
-                                                    "Save officer"
-                                                } else {
-                                                    "Save to library"
-                                                })
-                                                .on_click(cx.listener(move |s, _, window, cx| {
-                                                    let message =
-                                                        match s.save_character_to_library(seat) {
-                                                            Ok(message) => {
-                                                                if editing_library {
-                                                                    s.mark_character_unchanged();
-                                                                }
-                                                                cx.notify();
-                                                                message
-                                                            }
-                                                            Err(error) => format!("{error:#}"),
-                                                        };
-                                                    window.push_notification(message, cx);
-                                                })),
-                                        )
-                                    })
-                                    .child(
-                                        control("reset-character", false).child("Reset").on_click(
-                                            cx.listener(|s, _, window, cx| {
-                                                s.reset_character(window, cx);
-                                            }),
-                                        ),
-                                    ),
-                            )
-                        },
-                    ),
+                    .on_click(cx.listener(|s, _, window, cx| {
+                        if s.founder_draft.is_some() {
+                            s.finish_founder_draft(false, Leave::Back, window, cx);
+                        } else {
+                            s.leave_character(Leave::Back, window, cx);
+                        }
+                    })),
             )
-            .child(self.character_sheet(window, cx));
-        // Personal details, career, portrait, traits and equipment all open in popups from
-        // the character sheet, so nothing shows below it.
-        view.into_any_element()
+            .when(!self.character_read_only(), |row| {
+                row.child(
+                    control("reset-character", false)
+                        .child("Reset")
+                        .on_click(cx.listener(|s, _, window, cx| s.reset_character(window, cx))),
+                )
+            })
+            .when(
+                self.character_read_only() && self.founder_draft.is_none(),
+                |row| {
+                    row.child(
+                        control("edit-roster-officer", false)
+                            .child("Edit")
+                            .on_click(
+                                cx.listener(|s, _, window, cx| s.edit_roster_officer(window, cx)),
+                            ),
+                    )
+                },
+            );
+        let sheet = if self.in_character_catalog() {
+            self.catalog_column().w_full()
+        } else {
+            col()
+        };
+        sheet
+            .gap_1()
+            .child(actions)
+            .child(self.character_sheet(window, cx))
+            .into_any_element()
     }
 
     /// Compact class buttons for the character sheet header, beside the class title.
@@ -3591,6 +3599,7 @@ impl Editor {
             Popup::Traits => "traits".into(),
             Popup::Details => "personal details".into(),
             Popup::Skills => "skill tree".into(),
+            Popup::Military => "military".into(),
         };
         let question =
             format!("Save the {title} changes before closing? Don't save discards them.");
@@ -3656,7 +3665,11 @@ impl Editor {
         matches!(
             self.popup,
             Some((
-                Popup::Career | Popup::Equipment(_) | Popup::Skills | Popup::Portrait,
+                Popup::Career
+                    | Popup::Equipment(_)
+                    | Popup::Skills
+                    | Popup::Military
+                    | Popup::Portrait,
                 _
             ))
         )
@@ -3756,6 +3769,7 @@ impl Editor {
             Popup::Portrait => ("Portrait", self.portraits(window, cx)),
             Popup::Traits => ("Traits", self.traits(window, cx)),
             Popup::Skills => ("Skill tree", self.skill_editor(window, cx)),
+            Popup::Military => ("Military", self.military_picker(window, cx)),
             Popup::Details => (
                 "Personal details",
                 div()
@@ -4830,6 +4844,7 @@ impl Editor {
                     Page::Officers if self.founder_draft.is_some() => "Choose founder",
                     Page::Officers if self.court_view.founder_origin().is_some() => "Cancel",
                     Page::Officers if self.character_read_only() => "Back to roster",
+                    Page::Officers if self.roster_edit => "Save officer",
                     Page::Officers if self.officer_editor.is_some() => "Done editing officer",
                     Page::Officers | Page::Library
                         if self.officer_editor.is_none()
@@ -4942,7 +4957,7 @@ impl Render for Editor {
             Page::Settlement => self.settlement(cx),
             Page::Review => self.review(window, cx),
             Page::Library if self.officer_editor.is_some() => self.character_editor(window, cx),
-            // The historical picker behind the library's "Copy historical".
+            // The historical picker behind the library's "Create from historical".
             Page::Library if self.court_view == CourtView::HistoricalTemplate => self.officers(cx),
             Page::Library => self.officer_library(cx),
         };
@@ -5214,6 +5229,65 @@ fn asset(id: usize, path: &str) -> String {
     format!("forge-art/{id}/{path}")
 }
 
+/// Appended to an artwork key to shape a unit card like the game's standard cards.
+const CARD_SUFFIX: &str = "?card";
+/// Asks for an image without its transparent margins.
+pub(super) const TRIM_SUFFIX: &str = "?trim";
+
+/// The game's standard unit card, 55 × 98: width over height.
+pub(super) const CARD_ASPECT: f32 = 55. / 98.;
+
+/// Crops a unit card's transparent margins, such as the empty space above a captain's
+/// card, then trims it to the standard card shape. A taller card loses rows from the
+/// bottom, keeping the figure's head; a wider one loses columns from both sides. Anything
+/// that can't be decoded is returned unchanged.
+#[cfg(test)]
+fn unit_card_image(bytes: Vec<u8>) -> Vec<u8> {
+    trimmed_image(bytes, Some(CARD_ASPECT))
+}
+
+/// An image without its transparent margins, cut to `aspect` (width over height) when
+/// given: a taller image loses its bottom, a wider one its sides.
+fn trimmed_image(bytes: Vec<u8>, aspect: Option<f32>) -> Vec<u8> {
+    let Ok(image) = image::load_from_memory(&bytes) else {
+        return bytes;
+    };
+    let image = image.to_rgba8();
+    let (width, height) = image.dimensions();
+    let (mut left, mut top, mut right, mut bottom) = (width, height, 0, 0);
+    for (x, y, pixel) in image.enumerate_pixels() {
+        if pixel[3] > 8 {
+            left = left.min(x);
+            top = top.min(y);
+            right = right.max(x);
+            bottom = bottom.max(y);
+        }
+    }
+    if left > right {
+        return bytes;
+    }
+    let (mut w, mut h) = (right - left + 1, bottom - top + 1);
+    if let Some(aspect) = aspect {
+        let standard_height = (w as f32 / aspect).round() as u32;
+        if h > standard_height + 1 {
+            h = standard_height;
+        } else if h + 1 < standard_height {
+            let standard_width = (h as f32 * aspect).round() as u32;
+            left += (w - standard_width) / 2;
+            w = standard_width;
+        }
+    }
+    if (left, top, w, h) == (0, 0, width, height) {
+        return bytes;
+    }
+    let cropped = image::imageops::crop_imm(&image, left, top, w, h).to_image();
+    let mut out = std::io::Cursor::new(Vec::new());
+    match cropped.write_to(&mut out, image::ImageFormat::Png) {
+        Ok(()) => out.into_inner(),
+        Err(_) => bytes,
+    }
+}
+
 fn choose_path(
     cx: &App,
     title: &'static str,
@@ -5359,6 +5433,26 @@ fn control(id: impl Into<SharedString>, selected: bool) -> Stateful<Div> {
     control_style(id, selected, false)
 }
 
+/// Gold, like the footer: the one action that commits a choice or starts the flow.
+fn primary_button(cx: &App) -> ButtonCustomVariant {
+    ButtonCustomVariant::new(cx)
+        .color(rgb(GOLD).into())
+        .border(rgb(GOLD).into())
+        .foreground(rgb(INK).into())
+        .hover(rgb(GOLD_HOVER).into())
+        .active(rgb(GOLD).into())
+}
+
+/// Page actions beside a heading or under a form; the footer keeps the gold.
+fn secondary_button(cx: &App) -> ButtonCustomVariant {
+    ButtonCustomVariant::new(cx)
+        .color(rgb(CARD).into())
+        .border(rgb(LINE).into())
+        .foreground(rgb(PAPER).into())
+        .hover(rgb(LIFT).into())
+        .active(rgb(INK).into())
+}
+
 fn control_style(id: impl Into<SharedString>, selected: bool, primary: bool) -> Stateful<Div> {
     div()
         .id(id.into())
@@ -5424,6 +5518,16 @@ pub fn run(game_path: Option<PathBuf>) -> Result<()> {
         theme.border = Hsla::from(rgb(LINE));
         theme.input = Hsla::from(rgb(LINE));
         theme.ring = Hsla::from(rgb(GOLD));
+        // Dialog OK buttons and any primary button share the footer's gold.
+        theme.primary = Hsla::from(rgb(GOLD));
+        theme.primary_hover = Hsla::from(rgb(GOLD_HOVER));
+        theme.primary_active = Hsla::from(rgb(GOLD));
+        theme.primary_foreground = Hsla::from(rgb(INK));
+        // Default buttons, such as dialog Cancel, use the app's card colours.
+        theme.secondary = Hsla::from(rgb(LIFT));
+        theme.secondary_hover = Hsla::from(rgb(LINE));
+        theme.secondary_active = Hsla::from(rgb(CARD));
+        theme.secondary_foreground = Hsla::from(rgb(PAPER));
         let (window_bounds, display_id) = restored_window_bounds(cx);
         let options = WindowOptions {
             window_bounds: Some(window_bounds),
@@ -5460,4 +5564,37 @@ pub fn run(game_path: Option<PathBuf>) -> Result<()> {
         }
     });
     Ok(())
+}
+
+#[cfg(test)]
+mod tests {
+    use image::{Rgba, RgbaImage};
+
+    fn png(image: &RgbaImage) -> Vec<u8> {
+        let mut out = std::io::Cursor::new(Vec::new());
+        image.write_to(&mut out, image::ImageFormat::Png).unwrap();
+        out.into_inner()
+    }
+
+    #[test]
+    fn unit_cards_take_the_standard_shape() {
+        let shape = |bytes: Vec<u8>| {
+            let image = image::load_from_memory(&super::unit_card_image(bytes)).unwrap();
+            (image.width(), image.height())
+        };
+        // A captain card: empty space above a taller figure, as in the game's files.
+        let mut captain = RgbaImage::new(79, 262);
+        for y in 68..262 {
+            for x in 0..79 {
+                captain.put_pixel(x, y, Rgba([200, 180, 150, 255]));
+            }
+        }
+        assert_eq!(shape(png(&captain)), (79, 141));
+        let standard = RgbaImage::from_pixel(55, 98, Rgba([1, 2, 3, 255]));
+        let bytes = png(&standard);
+        assert_eq!(super::unit_card_image(bytes.clone()), bytes);
+        let wide = RgbaImage::from_pixel(80, 98, Rgba([1, 2, 3, 255]));
+        assert_eq!(shape(png(&wide)), (55, 98));
+        assert_eq!(super::unit_card_image(b"not a png".to_vec()), b"not a png");
+    }
 }

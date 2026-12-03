@@ -113,6 +113,25 @@ impl WeaponType {
         })
     }
 
+    /// Weapon type and eligible classes named by an ancillary icon such as
+    /// `3k_mtu_ancillary_two_handed_spear_young_dragon.png`. Some overhauls add weapons
+    /// without a battle record, so the icon is the only description of the weapon.
+    pub(super) fn from_icon(icon: &str) -> Option<(Self, &'static str)> {
+        let name = icon.rsplit('/').next().unwrap_or(icon);
+        if name.contains("_spear") {
+            Some((Self::Spear, "wood fire"))
+        } else if name.contains("dachui") || name.contains("mace") {
+            Some((Self::Mace, "wood"))
+        } else if name.contains("_blade_") {
+            Some((Self::Sword, "earth metal water"))
+        } else if name.contains("sharp_light") {
+            // The icon names no weapon family; Sharp Light belongs to Champions and Vanguards.
+            Some((Self::Other, "wood fire"))
+        } else {
+            None
+        }
+    }
+
     fn from_permissions(permissions: &[&str]) -> Option<Self> {
         permissions.iter().find_map(|key| {
             let (_, group) = key.split_once("_weapon_character_")?;
@@ -136,6 +155,29 @@ impl WeaponType {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn icon_names_weapon_without_battle_data() {
+        let icon = |name| WeaponType::from_icon(&format!("ui/ancillaries/weapons/{name}.png"));
+        assert_eq!(
+            icon("3k_mtu_ancillary_two_handed_spear_young_dragon"),
+            Some((WeaponType::Spear, "wood fire"))
+        );
+        assert_eq!(
+            icon("3k_mtu_ancillary_dachui").map(|w| w.0),
+            Some(WeaponType::Mace)
+        );
+        assert_eq!(
+            icon("3k_mtu_ancillary_blade_juque"),
+            Some((WeaponType::Sword, "earth metal water"))
+        );
+        assert_eq!(
+            icon("3k_mtu_ancillary_two_handed_sharp_light"),
+            Some((WeaponType::Other, "wood fire"))
+        );
+        assert_eq!(icon("3k_mtu_ancillary_two_handed_unknown"), None);
+        assert_eq!(icon("3k_mtu_ancillary_bow_goshawk"), None);
+    }
 
     #[test]
     fn weapon_without_battle_data_uses_only_specific_permissions() {
