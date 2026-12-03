@@ -1051,11 +1051,10 @@ impl Editor {
         let shown =
             usize::from(!self.config.founder_pending) + historical.len() + court_officers.len();
         let has_members = !self.config.founder_pending || self.config.officer_count() > 0;
-        let no_matches =
-            has_members
-                && court_officers.is_empty()
-                && historical.is_empty()
-                && (!query.is_empty() || self.court_class.is_some());
+        let no_matches = has_members
+            && court_officers.is_empty()
+            && historical.is_empty()
+            && (!query.is_empty() || self.court_class.is_some());
         // The court: the faction leader fixed on top of the list, then the officers.
         let list = col()
             .gap_2()
@@ -1236,7 +1235,7 @@ impl Editor {
                             .gap_1()
                             .w(px(124. * factor))
                             .flex_shrink_0()
-                            .child(self.officer_portrait(scope, opens, o, cx))
+                            .child(self.officer_portrait(scope, o))
                             .child(
                                 row_ui()
                                     .gap_2()
@@ -1339,6 +1338,10 @@ impl Editor {
     ) {
         // Going back returns to this spot in the list.
         self.remember_list_place(cx);
+        // A list card opens Character Details itself, never a popup left open earlier.
+        if self.popup.is_some() {
+            self.close_popup(window, cx);
+        }
         match opens {
             CardOpens::Project(seat) => self.edit_officer(seat, window, cx),
             CardOpens::Library(id) => self.edit_saved_officer(id, window, cx),
@@ -1360,15 +1363,9 @@ impl Editor {
         self.compact_card(scope, o, opens, buttons, false, true, cx)
     }
 
-    /// An officer's portrait. On Starting officers, clicking it opens the officer with the
-    /// portrait picker; in the Officer Library it opens the officer like the rest of the card.
-    fn officer_portrait(
-        &self,
-        scope: &str,
-        opens: Option<CardOpens>,
-        officer: &Officer,
-        cx: &mut Context<Self>,
-    ) -> Stateful<Div> {
+    /// An officer's portrait. It is part of the card: clicking it opens the officer on the
+    /// character screen like the rest of the card, never the portrait picker.
+    fn officer_portrait(&self, scope: &str, officer: &Officer) -> Stateful<Div> {
         let armour = officer
             .starting_ancillaries
             .get("armour")
@@ -1402,20 +1399,6 @@ impl Editor {
                         "Loading portrait"
                     })),
             })
-            // Officer Library portraits are part of the card: the click opens the officer.
-            .when_some(
-                opens.filter(|opens| matches!(opens, CardOpens::Project(_))),
-                |portrait, opens| {
-                    portrait
-                        .cursor_pointer()
-                        .on_click(cx.listener(move |s, _, window, cx| {
-                            cx.stop_propagation();
-                            s.open_card(opens, window, cx);
-                            s.open_popup(super::Popup::Portrait, window, cx);
-                            cx.notify();
-                        }))
-                },
-            )
     }
 
     fn copy_historical_officer(

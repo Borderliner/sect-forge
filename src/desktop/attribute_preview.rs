@@ -303,8 +303,8 @@ impl Editor {
             )
     }
 
-    /// The large portrait behind the character sheet, without a frame. Clicking it opens
-    /// the portrait popup.
+    /// The large portrait behind the character sheet, without a frame. A single click opens
+    /// the portrait popup; this is the only place that opens it.
     fn sheet_portrait(&self, cx: &mut Context<Self>) -> Stateful<Div> {
         let character = self.character();
         let armour = character
@@ -343,7 +343,12 @@ impl Editor {
                     .tooltip(|window, cx| {
                         gpui_component::tooltip::Tooltip::new("Change portrait").build(window, cx)
                     })
-                    .on_click(cx.listener(|this, _, window, cx| {
+                    .on_click(cx.listener(|this, click: &gpui::ClickEvent, window, cx| {
+                        // A double click on a list card opens this screen with its first
+                        // click; its second lands here and must not open the picker.
+                        if click.click_count() > 1 {
+                            return;
+                        }
                         this.open_popup(super::Popup::Portrait, window, cx);
                     }))
             })
