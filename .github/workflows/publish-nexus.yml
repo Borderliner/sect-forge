@@ -100,13 +100,13 @@ jobs:
         include:
           - platform: Windows x64
             archive: Sect-Forge-Windows-x64.zip
-            variable: NEXUS_WINDOWS_FILE_ID
+            file_id: '8521248'
           - platform: macOS Apple Silicon
             archive: Sect-Forge-macOS-arm64.zip
-            variable: NEXUS_MACOS_FILE_ID
+            file_id: '8521251'
     env:
-      HAS_PACKAGE: ${{ matrix.variable == 'NEXUS_WINDOWS_FILE_ID' || needs.package.outputs.mac == 'True' }}
-      FILE_ID: ${{ vars[matrix.variable] }}
+      HAS_PACKAGE: ${{ matrix.platform == 'Windows x64' || needs.package.outputs.mac == 'True' }}
+      FILE_ID: ${{ matrix.file_id }}
       VERSION: ${{ needs.package.outputs.version }}
     steps:
       - name: Check whether this version is already on Nexus
@@ -117,7 +117,7 @@ jobs:
           NEXUS_KEY: ${{ secrets.NEXUSMODS_API_KEY }}
         run: |
           set -euo pipefail
-          [[ -n "$NEXUS_KEY" && "$FILE_ID" =~ ^[0-9A-Za-z_-]+$ ]] || { echo "Configure the Nexus API secret and the platform file ID."; exit 1; }
+          [[ -n "$NEXUS_KEY" ]] || { echo "Set the NEXUSMODS_API_KEY repository secret."; exit 1; }
           versions=$(curl --fail-with-body --silent --show-error --retry 3 -H "apikey: $NEXUS_KEY" "https://api.nexusmods.com/v3/mod-files/$FILE_ID/versions")
           present=$(jq -er --arg version "$VERSION" '.data.versions | map(.version == $version) | any | tostring' <<<"$versions")
           echo "present=$present" >> "$GITHUB_OUTPUT"
@@ -138,4 +138,4 @@ jobs:
           version: ${{ env.VERSION }}
           category: main
           allow_mod_manager_download: 'false'
-          update_mod_version: ${{ matrix.variable == 'NEXUS_WINDOWS_FILE_ID' && needs.package.outputs.latest == 'True' }}
+          update_mod_version: ${{ matrix.platform == 'Windows x64' && needs.package.outputs.latest == 'True' }}

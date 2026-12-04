@@ -210,7 +210,7 @@ For a GitHub release, build the Windows binaries with `cargo build --release --l
 
 The **Publish to Nexus Mods** workflow mirrors a published GitHub release. The Windows ZIP includes the editor, CLI and any other Windows executables attached to the release. For releases missing the CLI asset, the workflow builds it from the matching tag. The macOS download uses the published Apple Silicon ZIP. **Run workflow** accepts an existing release tag and checks each platform for that version before uploading.
 
-For initial setup, create a **Sect Forge** page under **Total War: Three Kingdoms** using the [listing text](docs/nexus-mods.md). Add a main file for each platform and open the Files tab’s **Advanced** view to find their file IDs. Under GitHub **Settings → Secrets and variables → Actions**, set the repository variables `NEXUS_WINDOWS_FILE_ID` and `NEXUS_MACOS_FILE_ID`, and the repository secret `NEXUSMODS_API_KEY`. [Nexus Mods upload action](https://github.com/Nexus-Mods/upload-action#how-to-find-the-file-id--mod-id)
+The workflow targets the Windows and macOS main files on [Sect Forge’s Nexus page](https://www.nexusmods.com/totalwarthreekingdoms/mods/268). Store the publishing account’s key as the repository secret `NEXUSMODS_API_KEY` under **Settings → Secrets and variables → Actions**. The platform file IDs are in the workflow. [Listing text](docs/nexus-mods.md) · [Nexus Mods upload action](https://github.com/Nexus-Mods/upload-action#how-to-find-the-file-id--mod-id)
 
 ### Experimental macOS build
 
