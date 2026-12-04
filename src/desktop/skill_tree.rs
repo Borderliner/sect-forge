@@ -2,11 +2,12 @@
 //! five round skills joined by arrows, with a game-style card on hover.
 
 use gpui::{
-    AnyElement, Context, Div, ObjectFit, Stateful, WeakEntity, Window, div, prelude::*, px, rgb,
+    AnyElement, Context, Div, FontWeight, ObjectFit, SharedString, Stateful, WeakEntity, Window,
+    div, prelude::*, px, rgb,
 };
 
 use super::{
-    CLASSES, Editor, GOLD, INK, LINE, PAPER, Popup, caption, col, control, picture, row_ui,
+    CLASSES, Editor, GOLD, INK, LINE, PAPER, Popup, caption, col, picture, row_ui,
     ui_length,
 };
 use crate::{
@@ -19,7 +20,7 @@ use crate::{
 
 /// Node size and the gaps between columns and rows, at the default text size.
 const NODE: f32 = 58.;
-const ROW_GAP: f32 = 30.;
+const ROW_GAP: f32 = 24.;
 const IDLE_LINK: u32 = 0x5a5a52;
 const DESCRIPTION: u32 = 0xc8a85a;
 
@@ -57,48 +58,77 @@ impl Editor {
         Some((catalog, preset, saved))
     }
 
-    pub(super) fn skill_tree_panel(&self, width: f32, cx: &mut Context<Self>) -> Div {
-        let mut tabs = row_ui().gap_1().items_center();
-        for (kind, title) in [
-            (SheetTab::Skills, "Skills"),
-            (SheetTab::Military, "Military"),
-        ] {
-            tabs = tabs.child(
-                control(format!("sheet-tab-{title}"), self.sheet_tab == kind)
-                    .h(ui_length(24.))
-                    .px_2()
-                    .child(title)
-                    .on_click(cx.listener(move |s, _, _, cx| {
-                        s.sheet_tab = kind;
-                        cx.notify();
-                    })),
-            );
-        }
-        let popup = match self.sheet_tab {
-            SheetTab::Skills => Popup::Skills,
-            SheetTab::Military => Popup::Military,
+    /// The Skills and Military tabs on the character sheet, each half the sheet's width.
+    /// There is no Edit button: clicking a skill or a unit slot opens its picker.
+    fn sheet_tabs(&self, width: f32, cx: &mut Context<Self>) -> Div {
+        let read_only = self.character_read_only();
+        let tab = |kind: SheetTab, title: &'static str, cx: &mut Context<Self>| {
+            let active = self.sheet_tab == kind;
+            row_ui()
+                .id(SharedString::from(format!("sheet-tab-{title}")))
+                .when(read_only, |header| {
+                    header.tooltip(|window, cx| {
+                        gpui_component::tooltip::Tooltip::new(
+                            "To change, click the Edit button to enter Edit mode",
+                        )
+                        .build(window, cx)
+                    })
+                })
+                .flex_1()
+                .min_w_0()
+                .h(ui_length(34.))
+                .gap_2()
+                .items_center()
+                .justify_center()
+                .cursor_pointer()
+                .rounded_t(px(4.))
+                .border_b_2()
+                .map(|header| {
+                    if active {
+                        header.bg(rgb(super::LIFT)).border_color(rgb(GOLD))
+                    } else {
+                        header
+                            .border_color(rgb(LINE))
+                            .hover(|style| style.bg(rgb(super::CARD)))
+                    }
+                })
+                .child(
+                    div()
+                        .text_size(ui_length(13.))
+                        .font_weight(FontWeight::EXTRA_BOLD)
+                        .text_color(rgb(if active { GOLD } else { super::MUTED }))
+                        .child(title.to_uppercase()),
+                )
+                .on_click(cx.listener(move |this, _, _, cx| {
+                    this.sheet_tab = kind;
+                    cx.notify();
+                }))
         };
-        if !self.character_read_only() {
-            tabs = tabs.child(
-                control("edit-sheet-tab", false)
-                    .h(ui_length(22.))
-                    .px_2()
-                    .text_size(ui_length(11.))
-                    .child("Edit")
-                    .on_click(cx.listener(move |s, _, window, cx| s.open_popup(popup, window, cx))),
-            );
-        }
-        let panel = col().gap_1().child(tabs);
-        match self.sheet_tab {
-            SheetTab::Skills => panel.child(self.skill_board(width, false, cx)),
-            SheetTab::Military => panel.child(self.retinue_overview(
-                width.clamp(
-                    1.,
-                    super::attribute_preview::SHEET_DETAILS_WIDTH * self.text_size.factor(),
-                ),
-                cx,
-            )),
-        }
+        row_ui()
+            .w(px(width))
+            .max_w_full()
+            .gap(px(20. * self.text_size.factor()))
+            .items_end()
+            .child(tab(SheetTab::Skills, "Skills", cx))
+            .child(tab(SheetTab::Military, "Military", cx))
+    }
+
+    /// The tabbed panel under the attributes: the skill tree or the retinue. Both keep at
+    /// least the tree's height so switching tabs doesn't move the sheet.
+    pub(super) fn skill_tree_panel(&self, width: f32, cx: &mut Context<Self>) -> Div {
+        let factor = self.text_size.factor();
+        let sheet_width =
+            width.clamp(1., super::attribute_preview::SHEET_DETAILS_WIDTH * factor);
+        let tree_height = (3. * NODE + 2. * ROW_GAP) * factor;
+        let content = match self.sheet_tab {
+            SheetTab::Skills => self.skill_board(width, false, cx),
+            SheetTab::Military => self.retinue_overview(sheet_width, cx).into_any_element(),
+        };
+        col()
+            .pt_2()
+            .gap_3()
+            .child(self.sheet_tabs(sheet_width, cx))
+            .child(div().min_h(px(tree_height)).child(content))
     }
 
     pub(super) fn picker_node<'a>(

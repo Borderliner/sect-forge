@@ -210,15 +210,16 @@ pub(super) enum SortKey {
     Stat(Attribute),
 }
 
-/// The sort buttons in order, with their labels.
+/// The sort buttons in order, with their labels. Name comes last so each button sits under
+/// its match in the class row: All over Total, each class over its primary attribute.
 const SORT_KEYS: [(&str, SortKey); 7] = [
-    ("Name", SortKey::Name),
     ("Total", SortKey::Total),
     ("Expertise", SortKey::Stat(Attribute::Expertise)),
     ("Resolve", SortKey::Stat(Attribute::Resolve)),
     ("Cunning", SortKey::Stat(Attribute::Cunning)),
     ("Instinct", SortKey::Stat(Attribute::Instinct)),
     ("Authority", SortKey::Stat(Attribute::Authority)),
+    ("Name", SortKey::Name),
 ];
 
 /// On the Officer Library page the sort and class buttons share one width, and their
@@ -797,14 +798,12 @@ impl Editor {
 
     /// Sort buttons for an officer list, shared by the Officer Library and Starting
     /// officers. A first click sorts ascending; clicking the active button again flips the
-    /// direction. `current` is the list's sort and `set` stores a new one. `with_name`
-    /// adds a Name button first.
+    /// direction. `current` is the list's sort and `set` stores a new one.
     pub(super) fn officer_sort_buttons(
         &self,
         scope: &str,
         current: OfficerSort,
         set: fn(&mut Editor, OfficerSort),
-        with_name: bool,
         cx: &mut Context<Self>,
     ) -> Div {
         row_ui()
@@ -819,7 +818,6 @@ impl Editor {
             .children(
                 SORT_KEYS
                     .into_iter()
-                    .filter(|(_, key)| with_name || *key != SortKey::Name)
                     .map(|(label, stat)| {
                         let active = current.filter(|(key, _)| *key == stat);
                         let text = match active {
@@ -991,17 +989,16 @@ impl Editor {
                 "Every character from every project. The Roster uses these same characters, so an edit shows wherever a character is used."
             }))
             .child(self.search_box())
-            .child(self.officer_sort_buttons(
-                "library",
-                self.library_sort,
-                |s, sort| s.library_sort = sort,
-                true,
-                cx,
-            ))
             .child(self.class_filter(
                 "library",
                 self.library_class,
                 Editor::set_library_class,
+                cx,
+            ))
+            .child(self.officer_sort_buttons(
+                "library",
+                self.library_sort,
+                |s, sort| s.library_sort = sort,
                 cx,
             ))
             .child(self.pagination(Catalog::Characters, page, cx))
@@ -1069,49 +1066,57 @@ impl Editor {
         let in_court = self.saved_officer_position(id).is_some();
         let full = self.config.officer_count() >= MAX_OFFICERS;
         let full_for_promotion = full && !in_court && !self.config.founder_pending;
-        let add_label = if is_founder {
-            "Current founder"
+        // The founder and court members wear a badge where their add or promote button was.
+        let mut buttons = Vec::new();
+        if is_founder {
+            buttons.push(super::officer_card::founder_badge());
         } else if in_court {
-            "In court"
+            buttons.push(super::officer_card::in_court_badge());
         } else {
-            "Add to court"
-        };
-        let buttons = vec![
-            Button::new(SharedString::from(format!("add-saved-{id}")))
-                .small()
-                .compact()
-                .label(add_label)
-                .disabled(full || is_founder || in_court)
-                .when(full && !is_founder && !in_court, |button| {
-                    button.tooltip(format!(
-                        "This project's starting court is full ({MAX_OFFICERS} officers)."
-                    ))
-                })
-                .on_click(cx.listener(move |s, _, _, cx| {
-                    cx.stop_propagation();
-                    s.add_saved_officer(id, cx)
-                }))
-                .into_any_element(),
-            Button::new(SharedString::from(format!("promote-saved-{id}")))
-                .small()
-                .compact()
-                .label("Make founder")
-                .tooltip(if full_for_promotion {
-                    "Free a court slot for the current founder first."
-                } else {
-                    "The current founder moves to the starting court."
-                })
-                .disabled(is_founder || full_for_promotion)
-                .on_click(cx.listener(move |s, _, _, cx| {
-                    cx.stop_propagation();
-                    if let Some(saved) = s.saved_officers.get(id) {
-                        let index = s.saved_officer_position(id);
-                        let mut officer = index.map_or(saved, |i| &s.config.officers[i]).clone();
-                        officer.library_id = Some(id);
-                        s.promote_officer(officer, index, cx);
-                    }
-                }))
-                .into_any_element(),
+            buttons.push(
+                Button::new(SharedString::from(format!("add-saved-{id}")))
+                    .small()
+                    .compact()
+                    .label("Add to court")
+                    .disabled(full)
+                    .when(full, |button| {
+                        button.tooltip(format!(
+                            "This project's starting court is full ({MAX_OFFICERS} officers)."
+                        ))
+                    })
+                    .on_click(cx.listener(move |s, _, _, cx| {
+                        cx.stop_propagation();
+                        s.add_saved_officer(id, cx)
+                    }))
+                    .into_any_element(),
+            );
+        }
+        if !is_founder {
+            buttons.push(
+                Button::new(SharedString::from(format!("promote-saved-{id}")))
+                    .small()
+                    .compact()
+                    .label("Make founder")
+                    .tooltip(if full_for_promotion {
+                        "Free a court slot for the current founder first."
+                    } else {
+                        "The current founder moves to the starting court."
+                    })
+                    .disabled(full_for_promotion)
+                    .on_click(cx.listener(move |s, _, _, cx| {
+                        cx.stop_propagation();
+                        if let Some(saved) = s.saved_officers.get(id) {
+                            let index = s.saved_officer_position(id);
+                            let mut officer =
+                                index.map_or(saved, |i| &s.config.officers[i]).clone();
+                            officer.library_id = Some(id);
+                            s.promote_officer(officer, index, cx);
+                        }
+                    }))
+                    .into_any_element(),
+            );
+        }
+        buttons.extend([
             Button::new(SharedString::from(format!("clone-saved-{id}")))
                 .small()
                 .compact()
@@ -1130,12 +1135,12 @@ impl Editor {
                     s.confirm_delete_saved_officer(id, window, cx)
                 }))
                 .into_any_element(),
-        ];
-        // The same card as Starting officers, with the library's own buttons.
+        ]);
+        // The same card as the Court list, with the library's own buttons.
         self.roster_card(
             &format!("saved-{id}"),
             officer,
-            Some(super::founder_options::CardOpens::Library(id)),
+            Some(super::officer_card::CardOpens::Library(id)),
             buttons,
             cx,
         )

@@ -54,6 +54,7 @@ mod portrait_picker;
 mod unit_tooltip;
 use portrait_picker::{Gallery, PortraitFilters};
 mod name_generator;
+mod officer_card;
 mod officer_library;
 mod relationship_editor;
 mod skill_editor;

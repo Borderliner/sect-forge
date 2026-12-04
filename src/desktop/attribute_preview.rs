@@ -623,9 +623,6 @@ impl Editor {
         } else {
             defaults
         };
-        if stats.is_some_and(|s| s.rolled_traits) {
-            block = block.child(caption("Campaign rolls traits"));
-        }
         let rows = ORDER.map(|i| {
             let attribute = Attribute::ALL[i];
             let points = stats.map(|s| s.total[i]);
@@ -917,8 +914,12 @@ impl Editor {
 
     /// The character's starting traits. Hovering one shows its details.
     fn trait_column(&self, cx: &mut Context<Self>) -> Div {
+        let rolled = self
+            .current_attributes()
+            .is_ok_and(|stats| stats.rolled_traits);
         self.trait_list(
             &self.character().starting_traits,
+            rolled,
             !self.character_read_only(),
             "sheet",
             cx,
@@ -926,10 +927,13 @@ impl Editor {
     }
 
     /// Traits as the character sheet lists them; hovering one shows its card. With
-    /// `editable`, an Edit button opens the trait browser.
+    /// `editable`, an Edit button opens the trait browser. `rolled` says the campaign rolls
+    /// this character's traits, noted here rather than under the attributes so it doesn't
+    /// add a line to the sheet.
     pub(super) fn trait_list(
         &self,
         picks: &[String],
+        rolled: bool,
         editable: bool,
         scope: &str,
         cx: &mut Context<Self>,
@@ -969,7 +973,11 @@ impl Editor {
                     }),
             )
             .when(picks.is_empty(), |column| {
-                column.child(caption("Campaign defaults"))
+                column.child(caption(if rolled {
+                    "Campaign rolls traits"
+                } else {
+                    "Campaign defaults"
+                }))
             })
             .children(picks.iter().map(|key| {
                 let item = traits.and_then(|traits| traits.iter().find(|item| &item.key == key));
