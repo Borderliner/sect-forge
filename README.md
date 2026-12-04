@@ -204,7 +204,13 @@ pwsh -File tools/version.ps1 minor  # Compatible feature
 pwsh -File tools/version.ps1 major  # Breaking change
 ```
 
-For a GitHub release, build both release binaries with `cargo build --release --locked --bins`. Run `pwsh -File tools/update-manifest.ps1` and upload the generated `sect-forge-update.json` alongside `sect-forge.exe`.
+For a GitHub release, build the Windows binaries with `cargo build --release --locked --bins`. Attach `sect-forge.exe` and `sect-forge-cli.exe`. When publishing an Apple Silicon build, attach `Sect-Forge-macOS-arm64.zip` and pass its path to `pwsh -File tools/update-manifest.ps1 -MacArchive <path>`. For Windows alone, run the script without arguments. Attach the resulting `sect-forge-update.json` before publishing.
+
+### Nexus Mods releases
+
+The **Publish to Nexus Mods** workflow mirrors a published GitHub release. The Windows ZIP includes the editor, CLI and any other Windows executables attached to the release. For releases missing the CLI asset, the workflow builds it from the matching tag. The macOS download uses the published Apple Silicon ZIP. **Run workflow** accepts an existing release tag and checks each platform for that version before uploading.
+
+For initial setup, create a **Sect Forge** page under **Total War: Three Kingdoms** using the [listing text](docs/nexus-mods.md). Add a main file for each platform and open the Files tab’s **Advanced** view to find their file IDs. Under GitHub **Settings → Secrets and variables → Actions**, set the repository variables `NEXUS_WINDOWS_FILE_ID` and `NEXUS_MACOS_FILE_ID`, and the repository secret `NEXUSMODS_API_KEY`. [Nexus Mods upload action](https://github.com/Nexus-Mods/upload-action#how-to-find-the-file-id--mod-id)
 
 ### Experimental macOS build
 

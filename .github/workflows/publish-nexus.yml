@@ -1,0 +1,141 @@
+name: Publish to Nexus Mods
+
+on:
+  release:
+    types: [published]
+  workflow_dispatch:
+    inputs:
+      tag:
+        description: Published GitHub release tag to mirror
+        type: string
+        required: true
+
+permissions:
+  contents: read
+
+concurrency:
+  group: nexus-${{ inputs.tag || github.event.release.tag_name }}
+  cancel-in-progress: false
+
+env:
+  TAG: ${{ inputs.tag || github.event.release.tag_name }}
+
+jobs:
+  package:
+    runs-on: windows-latest
+    outputs:
+      version: ${{ steps.release.outputs.version }}
+      mac: ${{ steps.release.outputs.mac }}
+      latest: ${{ steps.release.outputs.latest }}
+    steps:
+      - name: Fetch and verify published executables
+        id: release
+        shell: pwsh
+        env:
+          GH_TOKEN: ${{ github.token }}
+        run: |
+          $ErrorActionPreference = 'Stop'
+          if ($env:TAG -notmatch '^v(\d+\.\d+\.\d+(?:-[0-9A-Za-z.-]+)?)$') { throw 'Expected a version tag such as v0.43.3.' }
+          $version = $Matches[1]
+          $release = gh api "repos/$env:GITHUB_REPOSITORY/releases/tags/$env:TAG" | ConvertFrom-Json
+          if ($LASTEXITCODE -or !$release -or $release.draft) { throw 'A published release is required.' }
+          $latest = gh api "repos/$env:GITHUB_REPOSITORY/releases/latest" --jq .tag_name
+          if ($LASTEXITCODE) { throw 'Could not identify the latest stable release.' }
+          $assets = @($release.assets | Where-Object { $_.name -like '*.exe' -or $_.name -ceq 'Sect-Forge-macOS-arm64.zip' })
+          if ('sect-forge.exe' -cnotin $assets.name) { throw 'Windows editor is missing from this release.' }
+          New-Item -ItemType Directory -Path downloads, packages | Out-Null
+          foreach ($asset in $assets) {
+            if ($asset.name -notmatch '^[a-zA-Z0-9_.-]+$') { throw 'Unexpected asset filename.' }
+            gh release download $env:TAG --repo $env:GITHUB_REPOSITORY --pattern $asset.name --dir downloads
+            if ($LASTEXITCODE) { throw "Download failed for $($asset.name)." }
+            $file = Get-Item -LiteralPath (Join-Path downloads $asset.name)
+            $sha = (Get-FileHash -LiteralPath $file.FullName).Hash.ToLowerInvariant()
+            if ($file.Length -ne $asset.size -or "sha256:$sha" -ne $asset.digest) { throw "Release checksum mismatch for $($asset.name)." }
+          }
+          "version=$version" >> $env:GITHUB_OUTPUT
+          "latest=$($latest -ceq $env:TAG)" >> $env:GITHUB_OUTPUT
+          "mac=$('Sect-Forge-macOS-arm64.zip' -cin $assets.name)" >> $env:GITHUB_OUTPUT
+          "has_cli=$('sect-forge-cli.exe' -cin $assets.name)" >> $env:GITHUB_OUTPUT
+
+      - name: Check out the matching source if the CLI was not attached
+        if: steps.release.outputs.has_cli != 'True'
+        uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          ref: ${{ env.TAG }}
+          path: source
+          persist-credentials: false
+
+      - name: Build the matching Windows CLI
+        if: steps.release.outputs.has_cli != 'True'
+        working-directory: source
+        shell: pwsh
+        run: |
+          cargo build --release --locked --no-default-features --bin sect-forge-cli
+          if ($LASTEXITCODE) { exit $LASTEXITCODE }
+          $actual = & ./target/release/sect-forge-cli.exe --version
+          if ($LASTEXITCODE -or $actual -ne "sect-forge $($env:TAG.Substring(1))") { throw 'CLI version does not match the release.' }
+          Copy-Item ./target/release/sect-forge-cli.exe ../downloads/
+
+      - name: Package the platform downloads
+        shell: pwsh
+        run: |
+          Compress-Archive -Path downloads/*.exe -DestinationPath packages/Sect-Forge-Windows-x64.zip
+          if (Test-Path downloads/Sect-Forge-macOS-arm64.zip) {
+            Move-Item -LiteralPath downloads/Sect-Forge-macOS-arm64.zip -Destination packages/
+          }
+
+      - uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
+        with:
+          name: nexus-packages
+          path: packages/*.zip
+          compression-level: 0
+          if-no-files-found: error
+
+  publish:
+    needs: package
+    runs-on: ubuntu-latest
+    strategy:
+      fail-fast: false
+      matrix:
+        include:
+          - platform: Windows x64
+            archive: Sect-Forge-Windows-x64.zip
+            variable: NEXUS_WINDOWS_FILE_ID
+          - platform: macOS Apple Silicon
+            archive: Sect-Forge-macOS-arm64.zip
+            variable: NEXUS_MACOS_FILE_ID
+    env:
+      HAS_PACKAGE: ${{ matrix.variable == 'NEXUS_WINDOWS_FILE_ID' || needs.package.outputs.mac == 'True' }}
+      FILE_ID: ${{ vars[matrix.variable] }}
+      VERSION: ${{ needs.package.outputs.version }}
+    steps:
+      - name: Check whether this version is already on Nexus
+        id: existing
+        if: env.HAS_PACKAGE == 'true'
+        shell: bash
+        env:
+          NEXUS_KEY: ${{ secrets.NEXUSMODS_API_KEY }}
+        run: |
+          set -euo pipefail
+          [[ -n "$NEXUS_KEY" && "$FILE_ID" =~ ^[0-9A-Za-z_-]+$ ]] || { echo "Configure the Nexus API secret and the platform file ID."; exit 1; }
+          versions=$(curl --fail-with-body --silent --show-error --retry 3 -H "apikey: $NEXUS_KEY" "https://api.nexusmods.com/v3/mod-files/$FILE_ID/versions")
+          present=$(jq -er --arg version "$VERSION" '.data.versions | map(.version == $version) | any | tostring' <<<"$versions")
+          echo "present=$present" >> "$GITHUB_OUTPUT"
+
+      - uses: actions/download-artifact@9000827ccba6bdab643e8b6fd33ac0654aef8333 # v8.0.2
+        if: env.HAS_PACKAGE == 'true' && steps.existing.outputs.present == 'false'
+        with:
+          name: nexus-packages
+
+      - name: Upload ${{ matrix.platform }}
+        if: env.HAS_PACKAGE == 'true' && steps.existing.outputs.present == 'false'
+        uses: Nexus-Mods/upload-action@98532f7670c27cbecc78fae03fa3e278147827e2 # v1.0.0-beta.11
+        with:
+          api_key: ${{ secrets.NEXUSMODS_API_KEY }}
+          file_id: ${{ env.FILE_ID }}
+          filename: ${{ matrix.archive }}
+          display_name: Sect Forge ${{ matrix.platform }}
+          version: ${{ env.VERSION }}
+          category: main
+          allow_mod_manager_download: 'false'
+          update_mod_version: ${{ matrix.variable == 'NEXUS_WINDOWS_FILE_ID' && needs.package.outputs.latest == 'True' }}
