@@ -1885,7 +1885,15 @@ impl Editor {
                 .p_3()
                 .gap_1()
                 .child(caption("190 CE · CAMPAIGN PREVIEW").text_color(rgb(0xe9d3a4)))
-                .child(self.heading(title.to_owned(), 38.))
+                .child(
+                    div()
+                        .w_full()
+                        .text_size(ui_length(21.))
+                        .line_height(ui_length(25.))
+                        .font_weight(gpui::FontWeight::BOLD)
+                        .text_color(rgb(PAPER))
+                        .child(title.to_owned()),
+                )
         };
         col()
             .w(relative(0.40))
@@ -1896,13 +1904,12 @@ impl Editor {
             .border_1()
             .border_color(rgb(LINE))
             .child(
-                div()
+                col()
                     .relative()
                     .w_full()
-                    .h(if founder_present {
-                        art_height
-                    } else {
-                        px(90. * self.text_size.factor())
+                    .when(founder_present, |art| art.h(art_height))
+                    .when(!founder_present, |art| {
+                        art.min_h(ui_length(90.)).justify_end()
                     })
                     .flex_shrink_0()
                     .overflow_hidden()
@@ -1952,7 +1959,7 @@ impl Editor {
                             })
                     })
                     .when(!founder_present, |art| {
-                        art.child(title_block().absolute().bottom_0().bg(linear_gradient(
+                        art.child(title_block().bg(linear_gradient(
                             180.,
                             linear_color_stop(rgba(0x00000000), 0.),
                             linear_color_stop(rgba(0x000000aa), 1.),
