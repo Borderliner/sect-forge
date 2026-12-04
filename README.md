@@ -12,6 +12,7 @@
 
 <p align="center">
   <a href="https://github.com/Borderliner/sect-forge/releases/latest"><strong>Download for Windows</strong></a> &nbsp;·&nbsp;
+  <a href="docs/README.md"><strong>Illustrated tutorial</strong></a> &nbsp;·&nbsp;
   <a href="#quick-start">Quick start</a> &nbsp;·&nbsp;
   <a href="#screenshots">Screenshots</a> &nbsp;·&nbsp;
   <a href="#play-a-sect-cult-or-warlord">Campaigns</a> &nbsp;·&nbsp;
@@ -27,32 +28,34 @@
   </tr>
 </table>
 
-![Sect Forge faction editor with custom colours, campaign rules, and a founder preview](docs/media/faction-identity.jpg)
+![Identity page for the Keepers of the Orchid Ford, with faction colours and Han Ruilan’s AW founder portrait](docs/media/faction-identity.jpg)
 
 ## Quick start
 
-1. **Set your identity.** Download `sect-forge.exe` from the [latest release](https://github.com/Borderliner/sect-forge/releases/latest) and launch it. Sect Forge finds your Steam installation and Workshop packs. Use **Game folder…** to point it at another installation. Choose **Vanilla**, **TROM**, or **190 Expanded** at the top of **Identity**. Pick a **Sect**, **Cult**, or **Warlord** playstyle, then name your faction and choose its colours. Switching previews equipment removals and any selections that need attention. If the starting city is unavailable, choose its replacement before applying the switch.
+1. **Set your identity.** Download and launch the Windows editor. Once the sidebar shows **Game connected**, select **Vanilla**, **TROM**, or **190 Expanded**, then choose **Sect**, **Cult**, or **Warlord**. Under **Banner**, enter a name or click **Reroll** and choose your colours. For a game installed elsewhere, select its installation with **Game folder…**. [Latest release](https://github.com/Borderliner/sect-forge/releases/latest)
 2. **Fill the founder's seat.** On **Identity** or **Roster**, select **Create founder**, **Choose from library**, or **Copy historical character**. **Create founder** and **Copy historical character** open the character sheet so you can edit the new founder's identity, portrait, attributes, career, traits, and equipment. A founder chosen from the library opens read-only; edit them in the **Officer Library**. Click **Choose founder** to seat them and add them to the library, or **Cancel** to leave the seat empty. A historical copy uses the selected campaign and Romance or Records loadout. The original character keeps their place in the campaign.
    Use **Roster** and **Relationships** in the sidebar to set up your court and starting ties.
 3. **Pick a settlement.** Choose a marker on the 190 CE map or search by name, owner, or settlement type. Use the mouse wheel or the **+** and **−** buttons to zoom. Warlord portraits, settlement markers, and their names grow with the map. Click the zoom percentage to return to 100%.
 4. **Export the pack.** Open **Review & export**, check the filename and campaign rules, and click **Export mod pack**. The default folder is `%LOCALAPPDATA%\SectForge\mods`. Enable the exported pack in your mod manager and start a fresh 190 CE campaign. **Save project…** stores your editable choices as JSON.
 
+Follow the illustrated tutorial to build the **Keepers of the Orchid Ford**, give their founder an AW Workshop portrait, and export a playable faction that starts at Danshui. [Create your first faction](docs/README.md)
+
 Sect Forge remembers the last folder where you opened or saved a project, separately from the pack export folder. Both can be mapped drives or Windows network shares.
 
 | Editor | What you can customize |
 | --- | --- |
-| **Identity** | Choose both faction colours from clickable swatches or enter their hex codes. |
-| **Founder** | Set the founder’s name, class, age (18–80), and five base attributes in **Personal details**. For founders and starting officers, each field shows its class default beside the editable value, including after an override. Browse playable male and female artwork in **Portrait**. |
+| **Identity** | Set the two banner colours using the swatches or hex codes. Reroll draws from 217 names for Sects and Warlords or 238 for Cults. You can also enter a custom faction name of up to 64 characters. |
+| **Founder** | Click **Edit** beside the name for personal details, including age (18–80). Choose a class across the top of the sheet and adjust the five base attributes beside their bars. Click the large illustration to open **Portrait**. |
 | **Career** | Search the selected campaign’s backgrounds by name, attribute, or bonus for your founder or any starting officer. Hover over the selected background at the top to see its effects. Try **reduced faction-wide army upkeep** to find careers such as Zhou Yu’s *Melodic Strategist*. Its −10% retinue upkeep applies faction-wide when serving as minister. Pick **Army upkeep (all units)** under **Stat or effect** to exclude discounts limited to specific troops. You can also filter by scope and by increases or decreases. **Lowest matching value** puts the largest reductions first. **Highest matching value** puts the largest increases first. |
 | **Skill tree** | Choose a class or historical preset such as Zhao Yun or Liu Bei for a founder or custom starting officer. Select a node to see its prerequisites and search for a replacement. Sect Forge checks the slot’s unlock path, rank, starting points, and duplicate skills. Swaps keep the node’s position and links. Romance and Records can use different trees. |
 | **Military** | On the officer sheet, open **Military** to inspect the class retinue. Choose **Edit** to select up to six units. |
-| **Starting attributes** | See live totals for Authority, Expertise, Resolve, Instinct, and Cunning while editing a founder or officer. Switch between Romance and Records or open **Show breakdown** to see the base, class and starting skills, career, traits, equipped items, and active set bonuses. If the game will roll an officer’s traits, the editor shows the known subtotal until you choose them. |
+| **Starting attributes** | Switch between **Romance** and **Records** on the character sheet. Hover over an attribute bar for the contributions from base values, skills, career, traits, gear and set bonuses. **Campaign rolls traits** means the total only includes known bonuses. |
 | **Starting officers** | Bring up to 99 custom and historical officers to your court on turn one. In **Roster**, choose **Recruit historical** to search the selected campaign by name, faction, or class. Living generals transfer with their existing equipment and history. Absent and deceased characters, including Empress He and later-born generals such as Jiang Wei, can be summoned as adults. Turn on **Start underage recruits as adults** to have selected children serve at age 18 from the opening turn. In the **Officer Library**, choose **Create officer** to design someone from scratch with a portrait, career, attributes, traits and equipment. |
 | **Historical templates** | In **Roster → Officer Library**, choose **Copy historical** to make an editable officer with a new name. Choose Romance or Records for the opening loadout. Sect Forge copies the portrait, class, rank, attributes, career, traits and equipment, and both modes’ skill trees. On turn one, copies of active officers can keep the original’s unspent skill points when they keep the original rank and skill preset. Copies keep the original’s personal armour permission and authored trait combinations when the selected campaign supports them. Sect Forge lists any gear and traits it skips. Characters absent in 190 use their generation templates. Both characters can appear in the campaign. |
 | **Officer library** | Every founder and officer is an Officer Library character. Create and edit characters in **Roster → Officer Library**. Edits are saved to the library as you make them, and every project that uses the character picks them up when it opens. Roster sheets open read-only. Choose **Edit** to change an officer, then save to the linked officer or create a separate library copy. Add a library character to the court or make one the founder. **Make founder** moves the previous founder into the court and preserves project relationships. Importing a new founder requires a free court slot for the previous founder. A character in the open project’s Roster can’t be deleted from the library. Legacy library revisions are grouped by name and gender and archived under `officers/archive` in the Sect Forge data folder. |
 | **Relationships** | Choose Friends, Oathsworn, Rivals, or Nemeses between the founder, starting officers, and historical characters. Your choice replaces the pair’s starting social history on turn one of a new campaign. Later events can change the bond. You can also add a spouse or assign parents and children. Assign a shared parent to create siblings. Set a custom officer’s age from **Roster** before assigning parentage. |
 | **Traits** | Choose up to three starting traits for each founder or officer, including one physical trait. The selected campaign supplies their names, icons, effects, class eligibility, and conflicts. Search for *Committed* or filter the List and Grid views by element, Good, or Bad. |
-| **Equipment** | All five slots stay pinned while you browse. Hover over an equipped item to see its stats. Select a slot to open its details or restore its campaign default. The weapon slot lists the types your founder’s or officer’s class can equip in the selected campaign. Unique armours that supply a 3D outfit show a note, including any gender or mode restrictions on that appearance. Filter by weapon type, class, game mode, rarity, or binding. **Can equip** shows items available to that character. Click a missing set piece to find it. |
+| **Equipment** | Click a slot beside the portrait. The picker shows the equipped item and its stats beside the alternatives. Filter by weapon type, class, mode, rarity or binding, then click **Equip**. **Can equip** limits the list to that character. Click a missing set piece to find it or **Use campaign default** to restore the slot. |
 | **Settlement** | Browse 88 base-game starts or open the installed 190 Expanded map to choose eligible settlements in Korea and the northwest. |
 
 In **Portrait**, choose **Workshop** to browse an art pack alongside the selected campaign. Choose **TROM** or **190 Expanded** under **Identity → Campaign** to match Workshop artwork to that campaign’s characters. The same picker works for the founder and starting officers.
@@ -61,7 +64,7 @@ Hover over a tile for a larger preview, then click to select it. The picker show
 
 Workshop packs can be found by filename or ID, or opened directly from disk. Complete image-only portraits can use their original artwork and unit card with a vanilla female 3D model. Exports that use Workshop artwork list the source pack as a dependency.
 
-In the character catalogs, scroll through results while the search, filters, and page buttons stay in place. Lists show up to 40 entries per page. Trait, career, and portrait grids show up to 60.
+Portraits, traits, careers, skills and equipment scroll in a single list with the filters above the results. Units have 60 entries per page. Workshop packs and the historical character picker have 40.
 
 Use **Text size** in the sidebar to choose 100%, 110%, 125%, or 150%. The change applies immediately across the editor and is remembered the next time you open Sect Forge.
 
@@ -74,23 +77,23 @@ Sect Forge checks for stable GitHub releases on startup. Click **Check for updat
 ![190 CE map showing historical warlords and available settlements, with Danshui selected](docs/media/starting-settlement.jpg)
 
 <details>
-<summary><strong>Warlord playstyles, founder portraits, and equipment</strong></summary>
+<summary><strong>Warlord playstyles, founder portraits, equipment, and attributes</strong></summary>
 
 ### Warlord playstyles
 
-![Warlord playstyle picker showing culture filters and Kong Rong’s Trade Monopoly](docs/media/warlord-playstyles.jpg)
+![Han Ruilan’s faction preview beside Kong Rong’s Trade Monopoly playstyle in the Han list](docs/media/warlord-playstyles.jpg)
 
 ### Founder portraits
 
-![Hovering over Diaochan shows her enlarged portrait while Cao Cao remains selected for the founder](docs/media/founder-portraits.jpg)
+![The Workshop portrait picker filtered to female officers, with Han Ruilan selected and her full-length AW illustration at right](docs/media/founder-portraits.jpg)
 
 ### Starting equipment
 
-![Founder equipment showing Ancestral Pledge equipped, its Records stats, and the missing armour for the Fireborn set](docs/media/founder-equipment.jpg)
+![The Commander’s weapon picker with equippable swords and axes and the equipped Jian’s stats](docs/media/founder-equipment.jpg)
 
 ### Starting attributes
 
-![Founder trait editor with Agile selected and the live Records attribute breakdown](docs/media/starting-attributes.jpg)
+![Han Ruilan’s editable officer sheet with five attribute bars, base values, equipment slots and the Skills panel](docs/media/starting-attributes.jpg)
 
 </details>
 
@@ -128,7 +131,7 @@ Enable one generated faction pack at a time. Other mods that replace the same ca
 
 Install both [190 Expanded’s Extra Regions](https://steamcommunity.com/sharedfiles/filedetails/?id=3240150507) and [190 Expanded Factions & Characters](https://steamcommunity.com/sharedfiles/filedetails/?id=2875547086), along with their Workshop requirements. Choose **190 Expanded** on **Identity**. The picker uses the installed map and offers eligible Han, unoccupied, and rebel-held settlements in Korea, the northwest, and the rest of the expanded campaign. The **Warlords** layer shows the installed campaign’s leaders in their faction colours, including the Korean kingdoms. Hover over a pin to identify its leader and faction. Hollow squares mark unavailable settlements, including other warlords’ cities. Only the coloured settlement dots and the results list can select a start.
 
-![The 190 Expanded settlement picker with Pyongyang selected on the Korean Peninsula](docs/media/190-expanded-map.jpg)
+![190 Expanded map with Pyongyang selected in Korea and historical warlord portraits across the campaign](docs/media/190-expanded-map.jpg)
 
 Place the generated `!!!sects_<name>_190_expanded.pack` above **Extra Regions** and **Factions & Characters** in your 190 Expanded load order. Start a new 190 CE campaign. The game creates the founder's opening army so it can take on more retinues and merge with other armies. Regenerate older packs and start a new campaign to apply this fix. 190 Expanded and TROM are distinct campaign bases.
 
@@ -166,11 +169,11 @@ Use `--game` to specify the installation and `--output` to choose an export fold
 | `warlord` | Source faction key for `"warlord"`, such as `"3k_main_faction_kong_rong"`. |
 | `sectMode` | `true` for the one-commandery rules. Defaults to `true`. |
 | `tromCompat` | `true` to build against TROM 5.2. |
-| `founderAge` | Starting age in years, from 18 to 80. Defaults to 18 when omitted. |
-| `founderTitle` | Optional title shown on campaign selection and loading screens, up to 64 characters. Leaving it blank uses the faction name. |
-| `legendaryFounder` | Marks the founder’s character template as unique and boosts the class’s default primary attribute by 80. Custom base values take precedence. The game’s Legendary badge requires a current attribute of at least 100. Defaults to `false`. |
-| `founderAttributes` | Optional values from 5 to 200 keyed by `authority`, `expertise`, `resolve`, `instinct`, and `cunning`. Omitted attributes use the class defaults. |
-| `startingCareer` | Optional career key, such as `3k_main_ceo_career_historical_zhao_yun`. |
+| `founder.age` | Starting age in years (18–80). Older files can use `founderAge`. |
+| `founder.title` | Optional title for campaign selection and loading screens, up to 64 characters. Leaving it blank uses the faction name. |
+| `founder.legendary` | Marks the founder’s character template as unique and boosts the default primary attribute by 80. Custom base values take precedence. The game’s Legendary badge requires a current attribute of at least 100. |
+| `founder.attributes` | Optional base values from 5 to 200 keyed by `authority`, `expertise`, `resolve`, `instinct`, and `cunning`. Omitted attributes use the class defaults. |
+| `startingCareer` | Optional career key on the founder or an officer, such as `3k_main_ceo_career_historical_zhao_yun`. |
 | `skillTrees` | Optional `romance` and `records` entries for either a founder or a custom officer. Each entry contains a `preset` skill set key and optional `replacements` mapping original node keys to new skill keys. |
 | `officers` | Up to 99 officer objects with `surname`, `forename`, `subtype`, `female`, and optional `age` (18–80). Character options include `artSet`, `portraitPack`, `legendary`, `attributes`, `startingCareer`, `startingTraits`, `startingAncillaries`. |
 | `historicalOfficers` | Historical character template keys selected in **Recruit historical**. These share the 99 starting places with custom officers. |
@@ -178,11 +181,11 @@ Use `--game` to specify the installation and `--output` to choose an export fold
 | `relationships` | An array of links. For example, `{"first":"founder","tie":"oathsworn","second":{"officer":0}}` makes the founder and the first officer Oathsworn. Use `{"historical":"<character template key>"}` for a campaign character. Valid ties are `spouse`, `parent`, `friend`, `oathsworn`, `rival`, and `nemesis`. |
 | `artSet`, `portraitPack` | Portrait key and optional source pack path. |
 | `portraitModel` | Optional `male` or `female` model for a Workshop illustration without a campaign character record. |
-| `subtype`, `startRegion` | Class and supported starting region keys, such as `3k_general_metal` and `3k_main_yizhou_island_capital`. |
+| `subtype`, `startRegion` | `subtype` is the character’s class key, such as `3k_general_metal`. `startRegion` belongs to the project, such as `3k_main_yizhou_island_capital` for Danshui. |
 | `startingTraits` | Array of trait keys, such as `3k_main_ceo_trait_personality_brave`. |
 | `startingAncillaries` | Map of slot to item key. Save a project from the editor to get the keys for your selected equipment. |
 
-The equipment map accepts `weapon`, `armour`, `mount`, `accessory`, and `follower`. Older projects can use `extra` for one accessory or follower. The Hepu scenario supplies campaign IDs and the base faction data.
+The editor saves the founder under `founder` and the court under `officers`. Both use the same character fields for portraits, career, skills, traits, retinue and equipment. Older projects with founder fields at the top level still open. The equipment map accepts `weapon`, `armour`, `mount`, `accessory`, and `follower`. Older projects can use `extra` for one accessory or follower. The Hepu scenario supplies campaign IDs and the base faction data.
 
 </details>
 
@@ -213,6 +216,7 @@ In **Actions → Build macOS app**, choose **Run workflow**. Leave the source re
 - `src/desktop.rs` and `src/desktop/` implement the editor. `src/main.rs` implements the CLI.
 - `src/export.rs`, `src/startpos.rs`, and `src/trom.rs` write the pack and its campaign starts.
 - `src/doctrines.rs`, `src/unlocks.rs`, and `src/script/` implement campaign progression.
+- The tutorial uses Han Ruilan and Wang Fangyue from AW’s Workshop portrait collection. [AW’s RGG+RBG (MTU ONLY)](https://steamcommunity.com/sharedfiles/filedetails/?id=3611429622)
 - The bundled database definitions are from [RPFM Schemas](https://github.com/Frodo45127/rpfm-schemas) under the [MIT license](src/data/rpfm-schemas.LICENSE).
 
 </details>
