@@ -42,6 +42,7 @@ mod campaign_setup;
 mod catalog;
 use campaign_setup::{Campaign, CampaignPreview};
 mod equipment_picker;
+mod flag_picker;
 mod folders;
 mod founder_options;
 mod founder_seat;
@@ -161,6 +162,7 @@ impl AssetSource for Artwork {
 struct Library {
     game: Arc<Game>,
     art_id: usize,
+    flags: Vec<flag_picker::Collection>,
     map_portraits: Vec<map_portraits::WarlordPin>,
     careers: Result<Vec<Career>, String>,
     trom_careers: Option<Result<Vec<Career>, String>>,
@@ -173,6 +175,7 @@ struct Library {
 
 struct ExpandedMap {
     map: expanded::CampaignMap,
+    flags: flag_picker::Collection,
     pins: Vec<map_portraits::WarlordPin>,
     art: [usize; 2],
     careers: Result<Vec<Career>, String>,
@@ -279,6 +282,7 @@ struct Editor {
     artwork: Artwork,
     heading_font: Option<GameHeadingFont>,
     library: Option<Library>,
+    flag_picker: flag_picker::Picker,
     expanded_map: Option<Result<ExpandedMap, String>>,
     expanded_loading: bool,
     campaign_preview: Option<CampaignPreview>,
@@ -562,6 +566,7 @@ impl Editor {
             artwork,
             heading_font,
             library: None,
+            flag_picker: Default::default(),
             expanded_map: None,
             expanded_loading: false,
             campaign_preview: None,
@@ -706,12 +711,14 @@ impl Editor {
             });
             report("Indexing artwork".into());
             let art_id = artwork.register(game.pack.clone());
+            let flags = flag_picker::collections(&game.pack, art_id, &artwork, &workshop);
             let class_text = game.class_descriptions();
             Ok::<_, anyhow::Error>((
                 path,
                 Library {
                     game,
                     art_id,
+                    flags,
                     map_portraits,
                     careers,
                     trom_careers,
@@ -733,6 +740,11 @@ impl Editor {
                             editor.game_path = Some(path);
                             if let Some(old) = editor.library.replace(library) {
                                 editor.artwork.discard(old.art_id);
+                                for collection in old.flags {
+                                    if collection.art != old.art_id {
+                                        editor.artwork.discard(collection.art);
+                                    }
+                                }
                                 for id in old.trom_art.into_iter().flatten() {
                                     editor.artwork.discard(id);
                                 }
@@ -980,6 +992,7 @@ impl Editor {
     fn change_page(&mut self, page: Page, window: &mut Window, cx: &mut Context<Self>) {
         self.end_library_edit(cx);
         if self.page != page {
+            self.flag_picker = Default::default();
             self.campaign_preview = None;
             if self.officer_editor.take().is_some() {
                 self.restore_portrait_source(cx);
@@ -1112,6 +1125,7 @@ impl Editor {
         cx: &mut Context<Self>,
     ) {
         // Opening a project ends any library edit; the stand-in is simply dropped.
+        self.flag_picker = Default::default();
         self.library_edit = None;
         self.roster_edit = false;
         self.founder_draft = None;
@@ -1358,7 +1372,8 @@ impl Editor {
                 .map_err(|error| format!("{error:#}"));
             let catalog = CharacterCatalog::read(&game, Some([&pack, &characters]))
                 .map_err(|error| format!("{error:#}"));
-            Ok::<_, anyhow::Error>(([pack, characters], map, pins, careers, catalog))
+            let flags = crate::flags::catalog(&characters, crate::flags::Source::Expanded);
+            Ok::<_, anyhow::Error>(([pack, characters], map, pins, careers, catalog, flags))
         });
         cx.spawn(async move |entity, cx| {
             let result = work.await;
@@ -1373,13 +1388,21 @@ impl Editor {
                     }
                     editor.expanded_loading = false;
                     editor.expanded_map = Some(match result {
-                        Ok((packs, map, pins, careers, catalog)) => Ok(ExpandedMap {
-                            map,
-                            pins,
-                            art: packs.map(|pack| editor.artwork.register(pack)),
-                            careers,
-                            catalog,
-                        }),
+                        Ok((packs, map, pins, careers, catalog, flags)) => {
+                            let art = packs.map(|pack| editor.artwork.register(pack));
+                            Ok(ExpandedMap {
+                                map,
+                                pins,
+                                art,
+                                flags: flag_picker::Collection {
+                                    source: crate::flags::Source::Expanded,
+                                    art: art[1],
+                                    flags,
+                                },
+                                careers,
+                                catalog,
+                            })
+                        }
                         Err(error) => Err(format!("{error:#}")),
                     });
                     if editor.config.expanded_compat {
@@ -1824,6 +1847,9 @@ impl Editor {
     }
 
     fn identity(&self, window: &mut Window, cx: &mut Context<Self>) -> AnyElement {
+        if self.flag_picker.open {
+            return self.flag_gallery(cx);
+        }
         let stacked = window.viewport_size().width < px(920. * self.text_size.factor());
         col().gap_3()
             .child(self.heading("Faction identity", 32.))
@@ -1831,9 +1857,9 @@ impl Editor {
             .child(row_ui().gap_3().items_start().when(stacked, |row| row.flex_col())
                 .child(col().flex_1().min_w_0().gap_3().when(stacked, |col| col.w_full().flex_none())
                     .child(panel().gap_2().child(self.heading("Campaign rules", 24.))
-                        .child(row_ui().gap_2().flex_wrap().children([Variant::Sect, Variant::Cult, Variant::Warlord].map(|variant| {
+                        .child(row_ui().gap_1().flex_wrap().children([Variant::Sect, Variant::Cult, Variant::Warlord].into_iter().chain(self.config.expanded_compat.then_some(Variant::Tribe)).map(|variant| {
                             let selected = self.config.variant == variant;
-                            control(format!("variant-{}", variant.label()), selected).flex_1().min_w_0().h_auto().px_3().py_1()
+                            control(format!("variant-{}", variant.label()), selected).flex_1().min_w(px(76.)).h_auto().px_2().py_1()
                                 .flex_col().items_start().gap_1()
                                 .child(self.heading(variant.label(), 21.))
                                 .on_click(cx.listener(move |this, _, _, cx| { this.select_variant(variant, cx); }))
@@ -1844,11 +1870,12 @@ impl Editor {
                                 }))
                         })))
                         .child(self.playstyle_briefing())
-                        .when(self.config.variant == Variant::Warlord, |panel| panel.child(self.warlord_picker(cx)))
-                        .child(self.toggle("sect-mode", "Sect Mode", if self.config.variant == Variant::Warlord { "Limit territorial control to one commandery." } else { "Hold one commandery and research paid alternatives to imported building materials." }, self.config.sect_mode,
+                        .when(matches!(self.config.variant, Variant::Warlord | Variant::Tribe), |panel| panel.child(self.warlord_picker(cx)))
+                        .child(self.toggle("sect-mode", "Sect Mode", if matches!(self.config.variant, Variant::Warlord | Variant::Tribe) { "Limit territorial control to one commandery." } else { "Hold one commandery and research paid alternatives to imported building materials." }, self.config.sect_mode,
                             |this, _| this.config.sect_mode = !this.config.sect_mode, cx)))
                     .child(panel().gap_2().child(self.heading("Banner", 24.))
                         .child(self.faction_name_field(cx))
+                        .child(self.flag_field(cx))
                         .child(row_ui().gap_2().child(self.colour_field(0, "Primary colour")).child(self.colour_field(1, "Secondary colour")))
                         .child(row_ui().gap_2().items_center().flex_wrap()
                             .children([("A34434","D3AD6C"), ("326151","D2BA78"), ("34496D","D0D7DD"), ("644F73","CEADD4"), ("3E422C","B4AF75")].map(|(primary, secondary)| {

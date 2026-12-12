@@ -736,15 +736,18 @@ pub fn customize(
         }
         world.splice(array + 2..array + 4, entry);
     }
-    let bytes = close_world(
-        outer,
-        &names,
-        &strings,
-        layout.compression,
-        &join(world, &world_names, &world_strings)?,
+    // Apply the chosen flag to the donor before compression. Campaign transplants
+    // already import its faction info and colours, including these references.
+    let flag = crate::flags::project_path(config, key);
+    let world = crate::flags::startpos(
+        join(world, &world_names, &world_strings)?,
+        key,
+        flag.as_deref(),
+        true,
     )?;
+    let bytes = close_world(outer, &names, &strings, layout.compression, &world)?;
     place_frontend_marker(
-        bytes,
+        crate::flags::startpos(bytes, key, flag.as_deref(), false)?,
         key,
         config.settlement().context("Missing starting settlement")?,
     )

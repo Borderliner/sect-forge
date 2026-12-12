@@ -305,6 +305,7 @@ pub enum Variant {
     Sect,
     Cult,
     Warlord,
+    Tribe,
 }
 
 impl Variant {
@@ -313,6 +314,7 @@ impl Variant {
             Self::Sect => "Sect",
             Self::Cult => "Cult",
             Self::Warlord => "Warlord",
+            Self::Tribe => "Tribe",
         }
     }
 
@@ -321,6 +323,7 @@ impl Variant {
             Self::Sect => "Win when your chosen patron claims an imperial throne.",
             Self::Cult => "Sack and withdraw from 30 different commandery cities.",
             Self::Warlord => "Follow the selected faction’s campaign progression.",
+            Self::Tribe => "Follow the tribe’s rise to imperial power.",
         }
     }
 }
@@ -347,6 +350,8 @@ pub struct Config {
     pub relationships: Vec<crate::relationships::Relationship>,
     pub primary_colour: String,
     pub secondary_colour: String,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub flag: Option<crate::flags::Flag>,
     #[serde(default)]
     pub faction_key: Option<String>,
     #[serde(default = "default_region", alias = "cityRegion")]
@@ -398,6 +403,8 @@ struct ConfigFile {
     primary_colour: String,
     secondary_colour: String,
     #[serde(default)]
+    flag: Option<crate::flags::Flag>,
+    #[serde(default)]
     faction_key: Option<String>,
     #[serde(default = "default_region", alias = "cityRegion")]
     start_region: String,
@@ -440,6 +447,7 @@ impl From<ConfigFile> for Config {
             relationships: file.relationships,
             primary_colour: file.primary_colour,
             secondary_colour: file.secondary_colour,
+            flag: file.flag,
             faction_key: file.faction_key,
             start_region: file.start_region,
             sect_mode: file.sect_mode,
@@ -490,6 +498,7 @@ impl Default for Config {
             relationships: Vec::new(),
             primary_colour: "A34434".into(),
             secondary_colour: "D3AD6C".into(),
+            flag: None,
             faction_key: None,
             start_region: default_region(),
             sect_mode: true,
@@ -626,10 +635,12 @@ impl Config {
     }
 
     pub fn warlord(&self) -> Option<&'static Warlord> {
-        if self.variant != Variant::Warlord {
-            return None;
-        }
-        WARLORDS
+        let choices = match self.variant {
+            Variant::Warlord => &*WARLORDS,
+            Variant::Tribe => &*TRIBES,
+            _ => return None,
+        };
+        choices
             .iter()
             .find(|entry| Some(&entry.faction) == self.warlord.as_ref())
     }
@@ -811,6 +822,16 @@ impl Config {
             "Invalid faction key {key}."
         );
         self.faction_key = Some(key);
+        if self.variant == Variant::Tribe {
+            ensure!(self.expanded_compat, "Tribes require 190 Expanded.");
+            ensure!(
+                self.warlord().is_some(),
+                "Choose one of the five 190 Expanded tribes."
+            );
+        }
+        if let Some(flag) = &self.flag {
+            flag.validate(self.expanded_compat)?;
+        }
         ensure!(
             self.variant != Variant::Warlord || self.warlord().is_some(),
             "Choose a 190 CE warlord playstyle."
@@ -870,7 +891,9 @@ impl Settlement {
 #[derive(Debug, Deserialize)]
 pub struct Warlord {
     pub name: String,
+    #[serde(default)]
     pub x: u16,
+    #[serde(default)]
     pub y: u16,
     pub primary: String,
     pub secondary: String,
@@ -909,6 +932,10 @@ pub static SETTLEMENTS: LazyLock<Vec<Settlement>> = LazyLock::new(|| {
 });
 pub static WARLORDS: LazyLock<Vec<Warlord>> =
     LazyLock::new(|| serde_json::from_str(include_str!("data/warlords.json")).unwrap());
+
+// The five horde factions use bandit character rules, even where their unit rosters differ.
+pub static TRIBES: LazyLock<Vec<Warlord>> =
+    LazyLock::new(|| serde_json::from_str(include_str!("data/tribes.json")).unwrap());
 
 pub(crate) struct LegacyEquipment {
     pub slot: &'static str,

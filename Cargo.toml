@@ -1,6 +1,6 @@
 [package]
 name = "sect-forge"
-version = "0.43.5"
+version = "0.44.0"
 edition = "2024"
 default-run = "sect-forge"
 
@@ -19,6 +19,8 @@ desktop = ["dep:async-channel", "dep:fastrand", "dep:gpui", "dep:gpui-component"
 
 [dependencies]
 anyhow = "1"
+base64 = "0.22"
+dds = "0.2"
 async-channel = { version = "2", optional = true }
 clap = { version = "4", features = ["derive"] }
 fastrand = { version = "2", optional = true }

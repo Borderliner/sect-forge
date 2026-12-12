@@ -92,7 +92,7 @@ pub(super) fn expanded(
         .collect()
 }
 
-fn render(mut pixels: RgbaImage) -> Arc<RenderImage> {
+pub(super) fn render(mut pixels: RgbaImage) -> Arc<RenderImage> {
     for pixel in pixels.pixels_mut() {
         pixel.0.swap(0, 2); // GPUI takes BGRA.
     }

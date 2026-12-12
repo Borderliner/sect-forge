@@ -665,7 +665,7 @@ pub fn tree(variant: Variant) -> &'static [[Doctrine; 12]; 3] {
     match variant {
         Variant::Sect => &SECT,
         Variant::Cult => &CULT,
-        Variant::Warlord => unreachable!("Warlords use the selected faction's reforms"),
+        Variant::Warlord | Variant::Tribe => unreachable!("Inherited faction reforms"),
     }
 }
 
@@ -741,7 +741,7 @@ fn influence_tiers(variant: Variant) -> &'static [InfluenceTier] {
     match variant {
         Variant::Sect => SECT_TIERS,
         Variant::Cult => CULT_TIERS,
-        Variant::Warlord => &[],
+        Variant::Warlord | Variant::Tribe => &[],
     }
 }
 

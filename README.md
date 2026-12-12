@@ -32,7 +32,7 @@
 
 ## Quick start
 
-1. **Set your identity.** Download and launch the Windows editor. Once the sidebar shows **Game connected**, select **Vanilla**, **TROM**, or **190 Expanded**, then choose **Sect**, **Cult**, or **Warlord**. Under **Banner**, enter a name or click **Reroll** and choose your colours. For a game installed elsewhere, select its installation with **Game folder…**. [Latest release](https://github.com/Borderliner/sect-forge/releases/latest)
+1. **Set your identity.** Download and launch the Windows editor. Once the sidebar shows **Game connected**, select **Vanilla**, **TROM**, or **190 Expanded**, then choose **Sect**, **Cult**, **Warlord**, or **Tribe** (190 Expanded only). Under **Banner**, enter a name or click **Reroll**, choose your colours and pick a flag. For a game installed elsewhere, select its installation with **Game folder…**. [Latest release](https://github.com/Borderliner/sect-forge/releases/latest)
 2. **Fill the founder's seat.** On **Identity** or **Roster**, select **Create founder**, **Choose from library**, or **Copy historical character**. **Create founder** and **Copy historical character** open the character sheet so you can edit the new founder's identity, portrait, attributes, career, traits, and equipment. A founder chosen from the library opens read-only; edit them in the **Officer Library**. Click **Choose founder** to seat them and add them to the library, or **Cancel** to leave the seat empty. A historical copy uses the selected campaign and Romance or Records loadout. The original character keeps their place in the campaign.
    Use **Roster** and **Relationships** in the sidebar to set up your court and starting ties.
 3. **Pick a settlement.** Choose a marker on the 190 CE map or search by name, owner, or settlement type. Use the mouse wheel or the **+** and **−** buttons to zoom. Warlord portraits, settlement markers, and their names grow with the map. Click the zoom percentage to return to 100%.
@@ -44,7 +44,7 @@ Sect Forge remembers the last folder where you opened or saved a project, separa
 
 | Editor | What you can customize |
 | --- | --- |
-| **Identity** | Set the two banner colours using the swatches or hex codes. Reroll draws from 217 names for Sects and Warlords or 238 for Cults. You can also enter a custom faction name of up to 64 characters. |
+| **Identity** | Choose a flag and set two banner colours with swatches or hex codes. Reroll draws from 217 names for Sects, Tribes and Warlords or 238 for Cults. You can also enter a custom faction name of up to 64 characters. |
 | **Founder** | Click **Edit** beside the name for personal details, including age (18–80). Choose a class across the top of the sheet and adjust the five base attributes beside their bars. Click the large illustration to open **Portrait**. |
 | **Career** | Search the selected campaign’s backgrounds by name, attribute, or bonus for your founder or any starting officer. Hover over the selected background at the top to see its effects. Try **reduced faction-wide army upkeep** to find careers such as Zhou Yu’s *Melodic Strategist*. Its −10% retinue upkeep applies faction-wide when serving as minister. Pick **Army upkeep (all units)** under **Stat or effect** to exclude discounts limited to specific troops. You can also filter by scope and by increases or decreases. **Lowest matching value** puts the largest reductions first. **Highest matching value** puts the largest increases first. |
 | **Skill tree** | Choose a class or historical preset such as Zhao Yun or Liu Bei for a founder or custom starting officer. Select a node to see its prerequisites and search for a replacement. Sect Forge checks the slot’s unlock path, rank, starting points, and duplicate skills. Swaps keep the node’s position and links. Romance and Records can use different trees. |
@@ -97,7 +97,15 @@ Sect Forge checks for stable GitHub releases on startup. Click **Check for updat
 
 </details>
 
-## Play a Sect, Cult, or Warlord
+## Choose a faction flag
+
+Open **Identity → Banner → Choose flag**. Search the vanilla collection or browse installed [Alternative Flags](https://steamcommunity.com/sharedfiles/filedetails/?id=1815453709) and [Reborn](https://steamcommunity.com/sharedfiles/filedetails/?id=2991341607) artwork. Reborn appears first when both are installed. Selecting **190 Expanded** also unlocks that campaign’s flags. Keep the chosen source installed when exporting the project again.
+
+**Presets** offers six designs in your faction colours. **Import PNG** lets you fit the entire image, crop it to fill the flag, zoom and reposition the emblem. Transparent areas show your primary colour. **Use flag** stores a 512 × 512 copy in your project. The export includes campaign icons and a battle standard for your faction. **Reset** restores the original banner or the selected tribe’s own flag.
+
+## Play a Sect, Cult, Warlord, or Tribe
+
+With **190 Expanded** selected, choose **Tribe** under **Campaign rules**. The five choices are Di, Wuhuan, Xianbei under Kuitou, Xianbei under Tuoba, and Xiongnu. Each uses its tribe’s recruitment rules and mobile settlement buildings. The two Xianbei choices share a roster and have different horde buildings. Your founder starts at the settlement you choose, and the original tribe stays on the map. Tribe support is experimental. Regenerate your pack after updating 190 Expanded so its horde scripts stay in sync.
 
 Choose **Warlord** under **Campaign rules** to browse 24 playstyles across the Han, Bandit, Yellow Turban, and Nanman families. The generated 190 CE campaign gives your founder a new faction with the selected warlord’s culture, recruitment permissions, reforms, building access, and faction rules. The historical warlord keeps their faction on the map. Warlord campaigns require the DLC that supplies the selected mechanics.
 

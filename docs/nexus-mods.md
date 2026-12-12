@@ -13,8 +13,11 @@ Build a sect at Danshui, lead a bandit cult or give your own founder the mechani
 - **Sect.** Choose a patron through diplomacy. Establish chapters and grow your influence while helping your patron claim an imperial throne.
 - **Cult.** Use the Bandit Network, take raid contracts and win by sacking 30 different commandery cities.
 - **Warlord.** Choose from 24 historical playstyles across the Han, Bandit, Yellow Turban and Nanman families. You need the DLC for the mechanics you choose. This mode is experimental.
+- **Tribe.** With 190 Expanded, lead Di, Wuhuan, Kuitou’s Xianbei, Tuoba’s Xianbei or Xiongnu. Each inherits its tribe’s roster and mobile settlement buildings. This mode is experimental.
 
 ### Make the court your own
+
+Choose a flag for your campaign and battle banners. Browse vanilla and installed 190 Expanded, Alternative Flags and Reborn artwork, use one of six designs in your colours, or import a PNG and frame the emblem.
 
 Choose a founder’s portrait, class, skills, attributes, background and starting equipment. Create companions or recruit historical officers, then set relationships such as friendship, rivalry and sworn brotherhood. Pick a starting settlement on the campaign map and give the faction its name and banner colours.
 

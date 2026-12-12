@@ -12,6 +12,8 @@ Choose **Vanilla → Sect** for this example. Under **Banner**, type **Keepers o
 
 ![Finished Identity page with the green and gold banner and Han Ruilan in the campaign preview](media/faction-identity.jpg)
 
+For a matching gold emblem, open **Banner → Choose flag → Presets** and pick **Lotus Seal**. You can also search the installed flag collections or select **Import PNG**. Choose **Fit** to keep an entire image or **Fill** to crop it, then use the arrows and zoom controls to frame the emblem. Click **Use flag** to keep it in the project.
+
 ## 2. Seat a founder and choose her portrait
 
 Click **Create founder** in the empty seat on **Identity** or **Roster**. On the character sheet, click the large illustration to open **Portrait**. Select **Workshop** and find the pack by filename or Workshop ID (`3611429622` for AW’s pack). **Open pack…** also lets you browse to a local `.pack` file.
@@ -67,6 +69,8 @@ These are the small campaign portraits written into the example’s exported pac
 Start a **new 190 CE campaign**, choose your custom faction on the faction-selection screen, and enter Romance or Records mode. On turn one, look for **Han Ruilan** and **Wang Fangyue** in court and **Danshui** as your seat. For the sect victory, your next task is to secure a patron through diplomacy. [Campaign rules and victory conditions](../README.md#play-a-sect-cult-or-warlord)
 
 ## Try a different campaign
+
+- **190 Expanded → Tribe** adds Di, Wuhuan, two Xianbei hosts and Xiongnu. Pick a tribe to see its units and horde building. Under **Banner**, use **Reset** to follow the tribe’s flag when switching between hosts.
 
 - **Warlord** on **Identity** opens the playstyle picker. Pick a family and a historical leader to see which mechanics your custom founder will inherit. [Warlord playstyles](media/warlord-playstyles.jpg)
 - **190 Expanded** uses the settlements and owners from your installed Expanded packs. Select that campaign base before picking a starting city. [Expanded map](media/190-expanded-map.jpg) · [Installation and load order](../README.md#190-expanded)

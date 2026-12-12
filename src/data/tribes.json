@@ -1,0 +1,52 @@
+[
+  {
+    "name": "Di",
+    "primary": "#B33B24",
+    "secondary": "#805835",
+    "portrait": "mod_faction_di",
+    "faction": "ironic_faction_di_tribes",
+    "family": "bandit",
+    "focus": "Di Pathfinders",
+    "description": "Field Di Marauders, Raiders, Horse Archers and Cataphracts. Pathfinders increase marching range and recovery."
+  },
+  {
+    "name": "Wuhuan",
+    "primary": "#D8251C",
+    "secondary": "#E8ECE3",
+    "portrait": "mod_faction_wuhuan",
+    "faction": "ironic_faction_wuhuan_tribes",
+    "family": "bandit",
+    "focus": "Grand Equine Entourage",
+    "description": "Raise Wuhuan Raiders, Lancers, Defenders and Horse Archers. The Wuhuan host marches farther and its herds supply mounts."
+  },
+  {
+    "name": "Xianbei · Kuitou",
+    "primary": "#E2B545",
+    "secondary": "#FFB400",
+    "portrait": "mod_faction_xianbei",
+    "faction": "ironic_faction_xianbei_kuitou",
+    "family": "bandit",
+    "focus": "Confederation Muster",
+    "description": "Lead Xianbei Riders, Horse Archers, Headhunters and Swordguard Cavalry. The muster improves relations and recovery away from home."
+  },
+  {
+    "name": "Xianbei · Tuoba",
+    "primary": "#76191A",
+    "secondary": "#000000",
+    "portrait": "mod_faction_xianbei_tuoba",
+    "faction": "ironic_faction_xianbei_tuoba",
+    "family": "bandit",
+    "focus": "Ordo Forges",
+    "description": "Lead Xianbei Riders, Horse Archers, Headhunters and Swordguard Cavalry. Ordo Forges improve armour penetration and produce equipment."
+  },
+  {
+    "name": "Xiongnu",
+    "primary": "#1E2A4E",
+    "secondary": "#7D765F",
+    "portrait": "mod_faction_xiongnu",
+    "faction": "ironic_faction_xiongnu_tribes",
+    "family": "bandit",
+    "focus": "The Chanyu’s Tents",
+    "description": "Recruit Xiongnu Cavalry, Noble Cavalry, Cataphracts and Rangers. The Chanyu’s Tents grant prestige and learning."
+  }
+]

@@ -5,6 +5,7 @@ pub mod config;
 mod doctrines;
 mod expanded;
 pub mod export;
+pub mod flags;
 pub mod game;
 pub mod portraits;
 pub mod relationships;

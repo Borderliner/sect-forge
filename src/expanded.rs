@@ -15,6 +15,41 @@ const REGION_PACK: (&str, &str) = ("3240150507", "!!190_expanded_region.pack");
 const CHARACTER_PACK: (&str, &str) = ("2875547086", "!!190_expanded_with_characters.pack");
 pub(crate) const REBELS: &str = "3k_dlc04_faction_rebels";
 
+/// 190 Expanded keeps both the horde eligibility list and the individual building
+/// lists local to its script. Add the custom key alongside the donor in each list.
+pub(crate) fn write_horde(
+    characters: &Pack,
+    output: &mut Pack,
+    donor: &str,
+    key: &str,
+) -> Result<()> {
+    let entries = regex::Regex::new(&format!(r#"\[\s*"{donor}"\s*\]\s*=\s*true\b"#))?;
+    for (path, expected) in [
+        (
+            "script/campaign/mod/horde_mechanic.lua",
+            if donor == "ironic_faction_wuhuan_tribes" {
+                3
+            } else {
+                2
+            },
+        ),
+        (
+            "script/campaign/mod/resources/war_and_alliance_resource_gain.lua",
+            1,
+        ),
+    ] {
+        let script = String::from_utf8(raw(characters, path)?)
+            .context("Read the 190 Expanded tribal mechanics")?;
+        ensure!(
+            entries.find_iter(&script).count() == expected,
+            "The installed 190 Expanded version has unexpected tribal rules in {path}. Check for an update to Sect Forge."
+        );
+        let patched = entries.replace_all(&script, format!(r#"$0, ["{key}"] = true"#));
+        game::add(output, path, patched.as_bytes())?;
+    }
+    Ok(())
+}
+
 pub(crate) fn packs(workshop: &[PathBuf]) -> Result<[PathBuf; 2]> {
     let find = |(id, file), title| {
         workshop

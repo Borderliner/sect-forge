@@ -98,7 +98,8 @@ pub fn build(game: &Game, config: Config, output: &Path, report: impl Fn(&str)) 
         None
     };
     let technology = if cult
-        || warlord.is_some_and(|entry| entry.family == crate::config::WarlordFamily::Bandit)
+        || (config.variant == Variant::Warlord
+            && warlord.is_some_and(|entry| entry.family == crate::config::WarlordFamily::Bandit))
     {
         if config.expanded_compat && config.settlement().is_none() {
             None
@@ -205,7 +206,10 @@ pub fn build(game: &Game, config: Config, output: &Path, report: impl Fn(&str)) 
             );
         }
     }
-    let warlord_sources = warlords::Sources::new(&game.pack, trom_pack);
+    let tribe_pack = (config.variant == Variant::Tribe)
+        .then(|| expanded_packs.as_ref().map(|[_, characters]| characters))
+        .flatten();
+    let warlord_sources = warlords::Sources::new(&game.pack, tribe_pack.or(trom_pack));
     let playstyle = warlord
         .map(|entry| warlord_sources.playstyle(entry))
         .transpose()?;
@@ -219,6 +223,14 @@ pub fn build(game: &Game, config: Config, output: &Path, report: impl Fn(&str)) 
     )?;
     let art = artwork.remove(&key).context("Missing founder artwork")?;
 
+    let flag_path = crate::flags::write(
+        &game.pack,
+        expanded_packs.as_ref().map(|[_, characters]| characters),
+        &mut pack,
+        &config,
+        &key,
+    )
+    .context("Prepare the faction flag")?;
     let mut donor_config = config.clone();
     let mut equipment_capacity = BTreeMap::new();
     if config.expanded_compat {
@@ -337,6 +349,7 @@ pub fn build(game: &Game, config: Config, output: &Path, report: impl Fn(&str)) 
         class.as_ref(),
         permission_group.as_deref(),
         playstyle.as_ref(),
+        flag_path.as_deref(),
     )?;
     let mut loc = localization(&config, site, &key);
     officers::write(
@@ -352,6 +365,9 @@ pub fn build(game: &Game, config: Config, output: &Path, report: impl Fn(&str)) 
     variant(&game.pack, &mut pack, &mut loc, &config, &key)?;
     if let Some(entry) = warlord {
         warlord_sources.write(&mut pack, entry, &key)?;
+        if let Some(characters) = tribe_pack {
+            expanded::write_horde(characters, &mut pack, &entry.faction, &key)?;
+        }
     } else {
         campaign_actions::write(&game.pack, &mut pack, &mut loc, config.variant, &key)?;
         doctrines::write(
@@ -399,7 +415,7 @@ pub fn build(game: &Game, config: Config, output: &Path, report: impl Fn(&str)) 
     let staged = stage.path().join(&filename);
     game::save(&mut pack, &staged)?;
     let saved = game::open_pack(&staged)?;
-    verify(&pack, &saved, &config, &recruits)?;
+    verify(&pack, &saved, &config, &recruits, flag_path.as_deref())?;
     if let Some(playstyle) = &playstyle {
         warlords::Sources::validate_pack(&saved, playstyle, &key)?;
     } else {
@@ -523,7 +539,13 @@ fn character_artwork(
     Ok(result)
 }
 
-fn verify(original: &Pack, saved: &Pack, config: &Config, recruits: &RecruitCatalog) -> Result<()> {
+fn verify(
+    original: &Pack,
+    saved: &Pack,
+    config: &Config,
+    recruits: &RecruitCatalog,
+    flag_path: Option<&str>,
+) -> Result<()> {
     ensure!(
         original.dependencies() == saved.dependencies(),
         "Saved pack dependencies differ from the export"
@@ -544,6 +566,9 @@ fn verify(original: &Pack, saved: &Pack, config: &Config, recruits: &RecruitCata
         );
         let (frontend, world) = trom::campaign_documents(&bytes)?;
         let key = config.key();
+        if let Some(path) = flag_path {
+            crate::flags::verify(&frontend, &world, &key, path)?;
+        }
         let founder = world.record("PERSISTENT_CHARACTER", 10, &format!("{key}_leader"))?;
         if !config.relationships.is_empty() {
             let mut roster =
@@ -685,6 +710,7 @@ fn faction_rows(
     class: Option<&Classes>,
     permission_group: Option<&str>,
     playstyle: Option<&warlords::Playstyle>,
+    flag_path: Option<&str>,
 ) -> Result<()> {
     let cult = config.variant == Variant::Cult;
     let donor = if let Some(playstyle) = playstyle {
@@ -781,6 +807,11 @@ fn faction_rows(
             }
             match table {
                 "factions" => {
+                    if field(row, "key") == key
+                        && let Some(path) = flag_path
+                    {
+                        crate::flags::faction(row, key, path);
+                    }
                     if let Some(donor) = &donor {
                         for name in [
                             "subculture",
@@ -1113,7 +1144,7 @@ fn variant(
             "Research warband reforms in the Bandit Network and take contracts for new raids.",
             config.variant.objective(),
         ],
-        Variant::Warlord => vec![
+        Variant::Warlord | Variant::Tribe => vec![
             config
                 .warlord()
                 .context("Missing warlord playstyle")?
@@ -1189,7 +1220,7 @@ fn variant(
             }
             "Sack 30 Cities"
         }
-        Variant::Warlord => config
+        Variant::Warlord | Variant::Tribe => config
             .warlord()
             .context("Missing warlord playstyle")?
             .focus
@@ -1359,7 +1390,7 @@ fn scripts(
         })
         .collect::<Vec<_>>()
         .join(", ");
-    let warlord = config.variant == Variant::Warlord;
+    let warlord = config.warlord().is_some();
     let gains = if warlord {
         String::new()
     } else {

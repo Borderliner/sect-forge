@@ -71,6 +71,15 @@ impl Changes {
 
     fn apply(self, project: &mut Config, target: Campaign, region: String) {
         (project.trom_compat, project.expanded_compat) = target.flags();
+        if !project.expanded_compat {
+            if project.variant == Variant::Tribe {
+                project.variant = Variant::Sect;
+                project.warlord = None;
+            }
+            if matches!(project.flag, Some(crate::flags::Flag::Expanded(_))) {
+                project.flag = None;
+            }
+        }
         project.start_region = region;
         for item in self.removed {
             project
@@ -190,6 +199,18 @@ impl Editor {
     fn campaign_changes(&self, target: Campaign) -> Result<Changes, &str> {
         let catalog = self.catalog_for(target)?;
         let mut changes = Changes::default();
+        if target != Campaign::Expanded {
+            if self.config.variant == Variant::Tribe {
+                changes
+                    .warnings
+                    .push("The tribe will switch to Sect rules.".into());
+            }
+            if matches!(self.config.flag, Some(crate::flags::Flag::Expanded(_))) {
+                changes
+                    .warnings
+                    .push("The Expanded flag will return to the default.".into());
+            }
+        }
         let members = (!self.config.founder_pending)
             .then_some((Seat::Founder, &self.config.founder))
             .into_iter()
@@ -499,6 +520,7 @@ impl Editor {
                 "Endow chapters, collect donations, and fund a patron’s claim to the throne."
             }
             Variant::Cult => "Take timed raid contracts and expand your Bandit Network.",
+            Variant::Tribe => "Build a mobile settlement in each army and pass it to an heir.",
             Variant::Warlord => self.config.warlord().map_or(
                 "Choose a 190 CE warlord to inherit their faction mechanics.",
                 |w| w.focus.as_str(),
@@ -526,6 +548,23 @@ impl Editor {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn leaving_expanded_resets_only_expanded_rules_and_flags() {
+        use crate::flags::{Design, Flag};
+        let mut project: Config =
+            serde_json::from_str(include_str!("../../configs/white_lotus.json")).unwrap();
+        project.expanded_compat = true;
+        project.variant = Variant::Tribe;
+        project.warlord = Some(crate::config::TRIBES[0].faction.clone());
+        project.flag = Some(Flag::Expanded("mod_faction_di".into()));
+        Changes::default().apply(&mut project, Campaign::Vanilla, HEPU.into());
+        assert_eq!(project.variant, Variant::Sect);
+        assert!(project.flag.is_none() && project.warlord.is_none());
+        project.flag = Some(Flag::Design(Design::Plum));
+        Changes::default().apply(&mut project, Campaign::Trom, HEPU.into());
+        assert_eq!(project.flag, Some(Flag::Design(Design::Plum)));
+    }
 
     #[test]
     fn preview_requires_an_eligible_replacement_only_when_the_city_is_lost() {

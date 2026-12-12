@@ -1,6 +1,6 @@
 use gpui::{AnyElement, Context, ObjectFit, SharedString, div, prelude::*, px, rgb};
 
-use crate::config::{Variant, WARLORDS, Warlord, WarlordFamily};
+use crate::config::{TRIBES, Variant, WARLORDS, Warlord, WarlordFamily};
 
 use super::{
     Editor, GOLD, LINE, MUTED, PAPER, body, caption, col, colour, control, picture, row_ui,
@@ -12,7 +12,11 @@ impl Editor {
             return;
         }
         self.config.variant = variant;
-        if variant == Variant::Warlord && self.config.warlord.is_none() {
+        if variant == Variant::Tribe {
+            self.config.warlord = Some(TRIBES[0].faction.clone());
+            self.config.sect_mode = false;
+        } else if variant == Variant::Warlord && self.config.warlord().is_none() {
+            self.config.warlord = None;
             self.config.sect_mode = false;
         }
         if let Some(entry) = self.config.warlord() {
@@ -28,6 +32,56 @@ impl Editor {
 
     pub(super) fn warlord_picker(&self, cx: &mut Context<Self>) -> AnyElement {
         let selected = self.config.warlord();
+        if self.config.variant == Variant::Tribe {
+            return col()
+                .gap_1()
+                .child(
+                    row_ui()
+                        .flex_wrap()
+                        .gap_1()
+                        .children(TRIBES.iter().map(|entry| {
+                            let active = selected.is_some_and(|s| s.faction == entry.faction);
+                            let flag = self
+                                .expanded_map
+                                .as_ref()
+                                .and_then(|v| v.as_ref().ok())
+                                .map(|map| {
+                                    super::asset(
+                                        map.art[1],
+                                        &format!("ui/flags/{}/mon_64.png", entry.portrait),
+                                    )
+                                });
+                            control(entry.faction.clone(), active)
+                                .px_2()
+                                .gap_1()
+                                .child(div().size(px(26.)).child(picture(
+                                    flag,
+                                    "",
+                                    ObjectFit::Contain,
+                                )))
+                                .child(entry.name.clone())
+                                .on_click(
+                                    cx.listener(move |this, _, _, cx| {
+                                        this.select_warlord(entry, cx)
+                                    }),
+                                )
+                                .on_key_down(cx.listener(
+                                    move |this, event: &gpui::KeyDownEvent, _, cx| {
+                                        if matches!(event.keystroke.key.as_str(), "enter" | "space")
+                                        {
+                                            this.select_warlord(entry, cx);
+                                        }
+                                    },
+                                ))
+                        })),
+                )
+                .when_some(selected, |panel, tribe| {
+                    panel
+                        .child(caption(tribe.focus.clone()).text_color(rgb(GOLD)))
+                        .child(body(tribe.description.clone()))
+                })
+                .into_any_element();
+        }
         let family = self.playstyle_family;
         let mut entries = WARLORDS
             .iter()

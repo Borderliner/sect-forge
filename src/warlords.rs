@@ -478,7 +478,12 @@ pub fn startpos(bytes: &[u8], generated: &[u8], donor: &Warlord, key: &str) -> R
         "FACTION_FEATURE_SET_MANAGER",
         "FACTION_TECHNOLOGY_MANAGER",
     ] {
-        if kind == "FACTION_TECHNOLOGY_MANAGER" && donor.family == WarlordFamily::Bandit {
+        if kind == "FACTION_TECHNOLOGY_MANAGER"
+            && donor.family == WarlordFamily::Bandit
+            && !crate::config::TRIBES
+                .iter()
+                .any(|t| t.faction == donor.faction)
+        {
             continue;
         }
         let from = source.one(origin, kind)?;
