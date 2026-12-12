@@ -1,8 +1,6 @@
 name: Publish to Nexus Mods
 
 on:
-  release:
-    types: [published]
   workflow_dispatch:
     inputs:
       tag:
@@ -14,11 +12,11 @@ permissions:
   contents: read
 
 concurrency:
-  group: nexus-${{ inputs.tag || github.event.release.tag_name }}
+  group: nexus-${{ inputs.tag }}
   cancel-in-progress: false
 
 env:
-  TAG: ${{ inputs.tag || github.event.release.tag_name }}
+  TAG: ${{ inputs.tag }}
 
 jobs:
   package:

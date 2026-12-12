@@ -216,9 +216,9 @@ For a GitHub release, build the Windows binaries with `cargo build --release --l
 
 ### Nexus Mods releases
 
-The **Publish to Nexus Mods** workflow mirrors a published GitHub release. The Windows ZIP includes the editor, CLI and any other Windows executables attached to the release. For releases missing the CLI asset, the workflow builds it from the matching tag. The macOS download uses the published Apple Silicon ZIP. **Run workflow** accepts an existing release tag and checks each platform for that version before uploading.
+Upload releases directly through the Nexus Mods API using the published GitHub assets for the same tag. Check their SHA-256 digests, package the Windows editor and CLI together, and upload the Apple Silicon ZIP unchanged. Check each main file for the version before uploading and confirm both versions afterward.
 
-The workflow targets the Windows and macOS main files on [Sect Forge’s Nexus page](https://www.nexusmods.com/totalwarthreekingdoms/mods/268). Store the publishing account’s key as the repository secret `NEXUSMODS_API_KEY` under **Settings → Secrets and variables → Actions**. The platform file IDs are in the workflow. [Listing text](docs/nexus-mods.md) · [Nexus Mods upload action](https://github.com/Nexus-Mods/upload-action#how-to-find-the-file-id--mod-id)
+The [Sect Forge Nexus page](https://www.nexusmods.com/totalwarthreekingdoms/mods/268) uses file ID `8521248` for Windows and `8521251` for macOS. Publishing on GitHub no longer triggers a second upload. The **Publish to Nexus Mods** workflow is manual only and requires the `NEXUSMODS_API_KEY` repository secret. [Listing text](docs/nexus-mods.md) · [Nexus Mods file IDs](https://github.com/Nexus-Mods/upload-action#how-to-find-the-file-id--mod-id)
 
 ### Experimental macOS build
 
