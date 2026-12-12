@@ -24,6 +24,8 @@ pub(crate) struct Skill {
     pub description: String,
     pub icon: Option<(usize, String)>,
     pub rank: i64,
+    /// Personal battle abilities unlocked at any level of this skill.
+    pub battle_abilities: BTreeSet<String>,
     levels: i64,
 }
 
@@ -41,6 +43,7 @@ pub(crate) struct SkillEffect {
 
 /// A battle ability as the game's ability card describes it.
 pub(crate) struct Ability {
+    requires_effect_enabling: bool,
     pub title: String,
     /// The ability type, such as "Melee Attack".
     pub kind: String,
@@ -271,7 +274,7 @@ impl Game {
                 .and_modify(|max: &mut i64| *max = (*max).max(level))
                 .or_insert(level);
         }
-        let skills: BTreeMap<_, _> = source
+        let mut skills: BTreeMap<_, _> = source
             .effective(SKILLS, &["key"])?
             .into_iter()
             .map(|r| {
@@ -303,6 +306,7 @@ impl Game {
                         description: label("localised_description"),
                         icon,
                         rank: r["unlocked_at_rank"].as_i64().unwrap_or_default(),
+                        battle_abilities: BTreeSet::new(),
                         levels: levels.get(key).copied().unwrap_or(1).max(1),
                     },
                 )
@@ -374,7 +378,7 @@ impl Game {
             }
         }
         let abilities = self.abilities(&source, overlays)?;
-        let effects = self.skill_effects(&source, overlays, &abilities)?;
+        let effects = self.skill_effects(&source, overlays, &abilities, &mut skills)?;
         Ok(SkillCatalog {
             presets,
             skills,
@@ -393,23 +397,22 @@ impl Game {
         source: &Sources,
         overlays: &[&Pack],
         abilities: &BTreeMap<String, Ability>,
+        skills: &mut BTreeMap<String, Skill>,
     ) -> Result<BTreeMap<(String, i64), Vec<SkillEffect>>> {
-        // Effects that enable a battle ability, so the line can show that ability's card.
-        let enables: BTreeMap<String, String> = source
-            .effective(
-                "effect_bonus_value_unit_ability_junctions",
-                &["effect", "bonus_value_id", "unit_ability"],
-            )?
-            .into_iter()
-            .filter(|row| field(row, "bonus_value_id") == "enable")
-            .filter(|row| abilities.contains_key(field(row, "unit_ability")))
-            .map(|row| {
-                (
-                    field(&row, "effect").to_owned(),
-                    field(&row, "unit_ability").to_owned(),
-                )
-            })
-            .collect();
+        let mut enables = BTreeMap::<String, Vec<&str>>::new();
+        for row in source.effective(
+            "effect_bonus_value_unit_ability_junctions",
+            &["effect", "bonus_value_id", "unit_ability"],
+        )? {
+            if field(&row, "bonus_value_id") == "enable"
+                && let Some((key, _)) = abilities.get_key_value(field(&row, "unit_ability"))
+            {
+                enables
+                    .entry(field(&row, "effect").to_owned())
+                    .or_default()
+                    .push(key);
+            }
+        }
         let mut labels = self.effect_labels();
         for path in [super::ceo::SCOPE_LOC, super::ceo::REPLACEMENT_LOC] {
             labels.extend(
@@ -452,6 +455,18 @@ impl Game {
             &["character_skill_key", "level", "effect_key"],
         )? {
             let effect = field(&row, "effect_key");
+            let granted = enables.get(effect).map_or(&[][..], Vec::as_slice);
+            // Unit eligibility must survive missing translations and hidden tooltip lines.
+            // Shared generic units can only safely receive effect-gated abilities.
+            if field(&row, "effect_scope") == "character_to_character_own"
+                && let Some(skill) = skills.get_mut(field(&row, "character_skill_key"))
+            {
+                for &key in granted {
+                    if abilities[key].requires_effect_enabling {
+                        skill.battle_abilities.insert(key.to_owned());
+                    }
+                }
+            }
             let Some(template) = labels.get(&format!("effects_description_{effect}")) else {
                 continue;
             };
@@ -475,7 +490,7 @@ impl Game {
                 .any(|line| line.label == label && line.scope == scope)
             {
                 let (icon, priority) = icons.get(effect).cloned().unwrap_or((None, 0));
-                let ability = enables.get(effect).cloned();
+                let ability = granted.last().map(|key| (*key).to_owned());
                 // As in the game, an ability line shows the ability's own icon.
                 let icon = ability
                     .as_ref()
@@ -628,6 +643,8 @@ impl Game {
             abilities.insert(
                 key.to_owned(),
                 Ability {
+                    requires_effect_enabling: row["requires_effect_enabling"].as_bool()
+                        == Some(true),
                     title: text(format!("unit_abilities_onscreen_name_{key}"))
                         .unwrap_or_else(|| words(key)),
                     kind: text(format!("unit_ability_types_onscreen_name_{kind_key}"))
@@ -898,6 +915,7 @@ mod tests {
                         description: String::new(),
                         icon: None,
                         rank,
+                        battle_abilities: BTreeSet::new(),
                         levels: 1,
                     },
                 )

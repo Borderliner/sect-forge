@@ -137,11 +137,9 @@ pub fn build(game: &Game, config: Config, output: &Path, report: impl Fn(&str)) 
         starting_loadout(game, &config, campaign_packs, skill_catalog.as_ref())?;
     let founder_key = format!("{key}_leader");
     let opening_skills = if let Some(catalog) = &skill_catalog {
+        let sources = unlocks::Sources::new(&game.pack, campaign_packs.into_iter().flatten());
         let budgets = if historical_builds.is_some() {
-            skill_trees::rank_budgets(&unlocks::Sources::new(
-                &game.pack,
-                campaign_packs.into_iter().flatten(),
-            ))?
+            skill_trees::rank_budgets(&sources)?
         } else {
             BTreeMap::new()
         };
@@ -176,7 +174,7 @@ pub fn build(game: &Game, config: Config, output: &Path, report: impl Fn(&str)) 
                 balances,
             )?;
         }
-        trees.write(&game.pack, &mut pack, &key)?
+        trees.write(&game.pack, &sources, &mut pack, &key)?
     } else {
         BTreeMap::new()
     };

@@ -23,11 +23,14 @@ pub(super) struct OpeningSkills {
 
 pub(super) type OpeningSkillPlans = BTreeMap<String, BTreeMap<Mode, OpeningSkills>>;
 
+const UNIT_ABILITIES: &str = "land_units_to_unit_abilites_junctions";
+
 #[derive(Default)]
 pub(super) struct SkillTrees {
     sets: Vec<Row>,
     nodes: Vec<Row>,
     links: Vec<Row>,
+    unit_abilities: BTreeMap<String, BTreeSet<String>>,
     pub opening: OpeningSkillPlans,
 }
 
@@ -74,12 +77,23 @@ impl SkillTrees {
             set(&mut set_row, "game_mode", mode.key());
             self.sets.push(set_row);
             let mut ids = BTreeMap::new();
+            let unit = mode.generic_unit(build.element());
             for (index, node) in preset.nodes(mode).enumerate() {
                 let mut row = node.row.clone();
                 let id = format!("{key}_{index}");
                 set(&mut row, "key", id.as_str());
                 set(&mut row, "character_skill_node_set_key", key.as_str());
-                set(&mut row, "character_skill_key", node.chosen(Some(project)));
+                let chosen = node.chosen(Some(project));
+                set(&mut row, "character_skill_key", chosen);
+                // Include later unlocks as well as the character's opening skills.
+                if let Some(skill) = catalog.skills.get(chosen)
+                    && !skill.battle_abilities.is_empty()
+                {
+                    self.unit_abilities
+                        .entry(unit.clone())
+                        .or_default()
+                        .extend(skill.battle_abilities.iter().cloned());
+                }
                 set(
                     &mut row,
                     "points_on_creation",
@@ -109,11 +123,48 @@ impl SkillTrees {
         Ok(())
     }
 
-    pub fn write(self, retail: &Pack, pack: &mut Pack, faction: &str) -> Result<OpeningSkillPlans> {
+    // A learned skill enables its effect, but the battle UI also requires the
+    // corresponding land unit to list the ability. Preserve existing mod links.
+    fn missing_abilities(&self, sources: &Sources<'_>) -> Result<Vec<Row>> {
+        if self.unit_abilities.is_empty() {
+            return Ok(Vec::new());
+        }
+        let units = sources.effective("main_units", &["unit"])?;
+        let mut missing = BTreeSet::new();
+        for (unit, abilities) in &self.unit_abilities {
+            let land = units
+                .iter()
+                .find(|row| field(row, "unit") == unit)
+                .map(|row| field(row, "land_unit"))
+                .filter(|land| !land.is_empty())
+                .with_context(|| format!("Missing battle unit for {unit}"))?;
+            missing.extend(abilities.iter().map(|ability| (land, ability.as_str())));
+        }
+        let existing = sources.effective(UNIT_ABILITIES, &["ability", "land_unit"])?;
+        for row in &existing {
+            missing.remove(&(field(row, "land_unit"), field(row, "ability")));
+        }
+        Ok(missing
+            .into_iter()
+            .map(|(unit, ability)| {
+                super::row! { "land_unit": unit, "ability": ability }
+            })
+            .collect())
+    }
+
+    pub fn write(
+        self,
+        retail: &Pack,
+        sources: &Sources<'_>,
+        pack: &mut Pack,
+        faction: &str,
+    ) -> Result<OpeningSkillPlans> {
+        let abilities = self.missing_abilities(sources)?;
         for (table, rows) in [
             (skills::SETS, self.sets),
             (skills::NODES, self.nodes),
             (skills::LINKS, self.links),
+            (UNIT_ABILITIES, abilities),
         ] {
             game::add_rows_like(
                 pack,
@@ -281,4 +332,103 @@ pub(super) fn patch_founder(
     let learned = edit.array_like(block, &learned)?;
     edit.replace(block, learned);
     trom::finish_campaign(Edit::new(&frontend), edit)
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use crate::{export::row, game::add_rows};
+
+    #[test]
+    fn battle_links_follow_campaign_units_and_skip_existing_abilities() -> Result<()> {
+        let mut game = game::new_pack("base.pack");
+        let mut campaign = game::new_pack("campaign.pack");
+        add_rows(
+            &mut game,
+            "main_units",
+            "data__",
+            vec![row! { "unit": "hero", "land_unit": "base" }],
+        )?;
+        add_rows(
+            &mut campaign,
+            "main_units",
+            "mod",
+            vec![row! { "unit": "hero", "land_unit": "champion" }],
+        )?;
+        add_rows(
+            &mut campaign,
+            UNIT_ABILITIES,
+            "mod",
+            vec![
+                row! { "land_unit": "champion", "ability": "existing" },
+                row! { "land_unit": "another", "ability": "strike" },
+            ],
+        )?;
+        let sources = Sources::new(&game, [&campaign]);
+        let mut trees = SkillTrees::default();
+        assert!(trees.missing_abilities(&sources)?.is_empty());
+        trees.unit_abilities.insert(
+            "hero".into(),
+            BTreeSet::from(["existing".into(), "strike".into()]),
+        );
+        assert_eq!(
+            trees.missing_abilities(&sources)?,
+            [row! { "land_unit": "champion", "ability": "strike" },]
+        );
+        Ok(())
+    }
+
+    #[test]
+    #[ignore = "requires installed Three Kingdoms"]
+    fn earth_shattering_strike_for_swapped_and_historical_trees() -> Result<()> {
+        let game =
+            game::Game::open(&game::discover_game().context("Three Kingdoms installation")?)?;
+        let catalog = game.skill_trees(&[])?;
+        let sources = Sources::new(&game.pack, []);
+        let mut trees = SkillTrees::default();
+        let mut build = CharacterBuild::default();
+        let generic = "3k_main_skillset_generic_minister_wood";
+        let strike = "3k_main_skill_special_ability_wood_earth_shattering_strike";
+        build.skill_trees.insert(
+            Mode::Romance,
+            SkillTree {
+                preset: generic.into(),
+                replacements: BTreeMap::from([(format!("{generic}_2A_romance"), strike.into())]),
+                starting_points: BTreeMap::new(),
+            },
+        );
+        trees.copy(&catalog, &build, "founder", 1, BTreeMap::new())?;
+        trees.copy(&catalog, &build, "second_champion", 1, BTreeMap::new())?;
+        // The officer uses the full historical tree on a different class. The
+        // battle unit must come from the recipient, even for later unlocks.
+        build.subtype = "3k_general_fire".into();
+        build.skill_trees.insert(
+            Mode::Romance,
+            SkillTree {
+                preset: "3k_main_skillset_historical_xu_chu".into(),
+                replacements: BTreeMap::new(),
+                starting_points: BTreeMap::new(),
+            },
+        );
+        trees.copy(&catalog, &build, "officer", 1, BTreeMap::new())?;
+        let mut pack = game::new_pack("skills.pack");
+        trees.write(&game.pack, &sources, &mut pack, "test")?;
+        let rows = game::rows_at(&pack, &db_path(UNIT_ABILITIES, "test"))?;
+        let linked = |ability: &str| {
+            rows.iter()
+                .filter(|r| field(r, "ability") == ability)
+                .map(|r| field(r, "land_unit"))
+                .collect::<Vec<_>>()
+        };
+        assert_eq!(
+            linked("3k_main_ability_earth_shattering_strike"),
+            ["3k_main_hero_fire_generic", "3k_main_hero_wood_generic"]
+        );
+        assert!(linked("3k_main_ability_binding_fury").is_empty());
+        assert_eq!(
+            linked("3k_main_ability_stalwart_defender"),
+            ["3k_main_hero_fire_generic"]
+        );
+        Ok(())
+    }
 }

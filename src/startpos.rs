@@ -79,6 +79,17 @@ impl Mode {
         }
     }
 
+    fn general_role(self) -> &'static str {
+        match self {
+            Self::Romance => "hero",
+            Self::Historical => "general",
+        }
+    }
+
+    pub(crate) fn generic_unit(self, element: &str) -> String {
+        format!("3k_main_{}_{element}_generic", self.general_role())
+    }
+
     pub(crate) fn index(self) -> usize {
         match self {
             Self::Historical => 0,
@@ -519,12 +530,9 @@ fn patch_class(
     class: &ClassStart,
 ) -> Result<()> {
     let layout = &LAYOUTS[mode.index()];
-    let role = match mode {
-        Mode::Romance => "hero",
-        Mode::Historical => "general",
-    };
-    let old_unit = format!("3k_main_{role}_wood_generic");
-    let new_unit = format!("3k_main_{role}_{element}_generic");
+    let role = mode.general_role();
+    let old_unit = mode.generic_unit("wood");
+    let new_unit = mode.generic_unit(element);
     let old_retinue = format!("3k_main_{role}_generic_wood");
     let old_ability = match mode {
         Mode::Romance => "3k_main_skill_special_ability_wood_binding_fury",
