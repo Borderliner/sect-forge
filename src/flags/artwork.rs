@@ -275,7 +275,9 @@ pub(super) fn write_campaign(
         &format!("{directory}/ui_flag.dds"),
         &encode_dds(&cloth)?,
     )?;
-    let tassle = RgbaImage::from_pixel(512, 512, colour(&config.secondary_colour, [211, 173, 108]));
+    // Declarations and battle previews draw this layer over the whole flag.
+    // The streamers are already painted on the cloth.
+    let tassle = RgbaImage::new(cloth.width(), cloth.height());
     add(
         output,
         &format!("{directory}/ui_flag_tassle.dds"),

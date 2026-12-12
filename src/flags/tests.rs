@@ -61,10 +61,19 @@ fn imported_png_is_portable_and_matches_export_preview() -> Result<()> {
     }
     for file in ["ui_flag", "ui_flag_tassle"] {
         let bytes = raw(&output, &format!("ui/flags/test/{file}.dds"))?;
-        assert_eq!(
-            dds::Decoder::new(bytes.as_slice())?.main_size(),
-            dds::Size::new(512, 512)
-        );
+        let mut decoder = dds::Decoder::new(bytes.as_slice())?;
+        let size = decoder.main_size();
+        assert_eq!(size, dds::Size::new(512, 512));
+        let mut layer = RgbaImage::new(512, 512);
+        decoder.read_surface(
+            dds::ImageViewMut::new(layer.as_mut(), size, dds::ColorFormat::RGBA_U8).unwrap(),
+        )?;
+        if file == "ui_flag_tassle" {
+            assert!(layer.pixels().all(|pixel| pixel[3] == 0));
+        } else {
+            assert_eq!(layer.get_pixel(160, 210)[3], 255);
+            assert_eq!(layer.get_pixel(0, 0)[3], 0);
+        }
     }
     Ok(())
 }
